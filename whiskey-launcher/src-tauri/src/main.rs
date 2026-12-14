@@ -126,6 +126,10 @@ struct WhiskeyConfig {
     anti_freeze_wait: bool,
     #[serde(default = "default_true")]
     streamline_vram_guard: bool,
+    #[serde(default)]
+    async_heap_reap: bool,
+    #[serde(default)]
+    dstorage_burst: bool,
 
     // Advanced
     no_tearing: bool,
@@ -226,6 +230,8 @@ impl Default for WhiskeyConfig {
             rt_efficiency: false,
             anti_freeze_wait: true,
             streamline_vram_guard: true,
+            async_heap_reap: false,
+            dstorage_burst: false,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -1169,6 +1175,12 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     }
     if cfg.streamline_vram_guard {
         cmd.env("LARP_STREAMLINE_VRAM_GUARD", "1");
+    }
+    if cfg.async_heap_reap {
+        cmd.env("WHISKEY_ASYNC_HEAP_REAP", "1");
+    }
+    if cfg.dstorage_burst {
+        cmd.env("WHISKEY_DSTORAGE_BURST", "1");
     }
     if cfg.pipeline_workers != "Auto" {
         if let Ok(w) = cfg.pipeline_workers.trim().parse::<u32>() {

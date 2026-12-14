@@ -869,6 +869,20 @@
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-sl-vram-guard" /><span class="slider"></span></label>
                 </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Background GPU Heap Teardown <button type="button" class="info-btn" data-info="async_heap_reap">i</button></span>
+                    <small>Offloads idle GPU heap cleanup to a low-priority background thread to smooth driving frame-time spikes.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-async-heap-reap" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">DirectStorage Burst Unpack (+2 Workers) <button type="button" class="info-btn" data-info="dstorage_burst">i</button></span>
+                    <small>Adds 2 extra low-priority SIMD texture unpack workers for faster city asset streaming at high speed.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-dstorage-burst" /><span class="slider"></span></label>
+                </div>
               </div>
 
               <div class="card">

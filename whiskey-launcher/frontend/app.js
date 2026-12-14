@@ -281,6 +281,16 @@ const INFO_DOCS = {
     body: "Automatically reserves 512 MB of VRAM headroom on 6 GB class GPUs when Streamline Frame Generation (2x/3x/4x) is active, stopping Windows WDDM from spilling ~1 GB into Shared System RAM over PCIe. Inactive on 8 GB+ GPUs or Native NGX.",
     rec: "Recommended: On (essential for 6 GB VRAM + Streamline 3x MFG).",
   },
+  async_heap_reap: {
+    title: "Background GPU Heap Teardown (WHISKEY_ASYNC_HEAP_REAP)",
+    body: "Moves idle D3D12 heap release off the render sweep thread onto a low-priority background reaper thread, automatically bypassing under memory pressure so VRAM is freed immediately when tight.",
+    rec: "Optional: Try On if you feel micro-hitches during long drives.",
+  },
+  dstorage_burst: {
+    title: "DirectStorage Burst Unpack (WHISKEY_DSTORAGE_BURST)",
+    body: "Spawns 2 additional low-priority DirectStorage worker threads alongside Whiskey's 2× faster SIMD BCPack decoder to accelerate texture & world streaming when entering dense districts.",
+    rec: "Optional: Great on 8+ thread CPUs with NVMe SSDs.",
+  },
   optimize_6gb_vram: {
     title: "6 GB VRAM Optimization",
     body: "Activates Tier-A ray tracing & roughness trims to prevent VRAM overflow on 6 GB GPUs.",
@@ -471,6 +481,8 @@ function populateForm() {
   setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines !== false);
   setChk("cfg-anti-freeze", cfg.anti_freeze_wait !== false);
   setChk("cfg-sl-vram-guard", cfg.streamline_vram_guard !== false);
+  setChk("cfg-async-heap-reap", !!cfg.async_heap_reap);
+  setChk("cfg-dstorage-burst", !!cfg.dstorage_burst);
   setChk("cfg-12gb", cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb);
   setVal("cfg-kept-mips", cfg.kept_mips_mb);
@@ -853,6 +865,16 @@ const INFO_DOCS_ID = {
     title: "Streamline VRAM Guard (Anti-Spill)",
     body: "Menyisakan ruang aman 512 MB di GPU 6 GB khusus saat Streamline Frame Generation (2x/3x/4x) aktif, supaya VRAM tidak tembus batas WDDM dan tumpah ~1 GB ke Shared RAM lewat PCIe. Otomatis tidak aktif di GPU 8 GB+ atau Native NGX.",
     rec: "Rekomendasi: On (wajib untuk GPU 6 GB + Streamline 3x MFG).",
+  },
+  async_heap_reap: {
+    title: "Background GPU Heap Teardown",
+    body: "Memindahkan proses pelepasan heap D3D12 yang menganggur ke thread background prioritas rendah supaya tidak bikin micro-stutter saat ngebut. Otomatis dibypass jika memori sedang mepet.",
+    rec: "Opsional: Coba nyalakan kalau terasa stutter halus saat berkendara lama.",
+  },
+  dstorage_burst: {
+    title: "DirectStorage Burst Unpack (+2 Workers)",
+    body: "Menambah 2 worker dekompresi tekstur SIMD prioritas rendah untuk mempercepat loading aset kota saat melaju kencang.",
+    rec: "Opsional: Cocok untuk CPU 8+ thread dengan SSD NVMe.",
   },
   optimize_6gb_vram: {
     title: "Optimasi 6 GB VRAM",
@@ -2461,6 +2483,8 @@ async function init() {
   bindChk("cfg-keep-drawn", "keep_drawn_pipelines");
   bindChk("cfg-anti-freeze", "anti_freeze_wait");
   bindChk("cfg-sl-vram-guard", "streamline_vram_guard");
+  bindChk("cfg-async-heap-reap", "async_heap_reap");
+  bindChk("cfg-dstorage-burst", "dstorage_burst");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");

@@ -625,6 +625,15 @@ fn scheduler() -> Option<&'static Scheduler> {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 64))
             .unwrap_or(default_workers);
+        let burst_extra = if std::env::var("WHISKEY_DSTORAGE_BURST")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+        {
+            2
+        } else {
+            0
+        };
+        let workers = (workers + burst_extra).min(parallelism.clamp(4, 16));
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()

@@ -680,10 +680,61 @@ pub(crate) fn trim_idle() {
             reap_expired_pc_locked(&mut pools[kind as usize], now, force, &mut released);
         }
     }
-    for h in released {
+    if released.is_empty() {
+        return;
+    }
+    for h in &released {
         crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Pc, h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
-        drop(h);
+    }
+    if !pressure && async_heap_reap() {
+        offload_heap_release(released);
+    } else {
+        drop(released);
+    }
+}
+
+fn async_heap_reap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WHISKEY_ASYNC_HEAP_REAP")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("heaps: background WDDM heap teardown enabled (WHISKEY_ASYNC_HEAP_REAP=1)");
+        }
+        on
+    })
+}
+
+fn offload_heap_release(heaps: Vec<Heap>) {
+    use std::sync::{OnceLock, mpsc};
+    const REAPER_QUEUE: usize = 8;
+    static REAPER: OnceLock<Option<mpsc::SyncSender<Vec<Heap>>>> = OnceLock::new();
+    let worker = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<Vec<Heap>>(REAPER_QUEUE);
+        std::thread::Builder::new()
+            .name("whiskey-heap-reap".into())
+            .spawn(move || {
+                // SAFETY: lowers only this background reaper thread's priority so
+                // WDDM teardown never preempts title or render threads.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                rx.into_iter().for_each(drop);
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = worker {
+        if let Err(mpsc::TrySendError::Full(returned) | mpsc::TrySendError::Disconnected(returned)) = tx.try_send(heaps) {
+            drop(returned);
+        }
+    } else {
+        drop(heaps);
     }
 }
 
