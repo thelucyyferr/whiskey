@@ -1498,18 +1498,18 @@ if ($killed.Count -eq 0) { 'No optional background bloat running.' } else { "Fre
 
 #[tauri::command]
 fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
-    let (label, title, url, w, h) = match kind.as_str() {
+    let (label, title, mode, w, h) = match kind.as_str() {
         "prepare" => (
             "whiskey-prepare",
             "Whiskey — Preparing Shaders",
-            "index.html?mode=prepare",
+            "prepare",
             500.0,
             340.0,
         ),
         "update" => (
             "whiskey-update",
             "Whiskey — Check Update",
-            "index.html?mode=update",
+            "update",
             500.0,
             400.0,
         ),
@@ -1531,11 +1531,13 @@ fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
         };
     }
 
-    match WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
+    let init_js = format!("window.__WHISKEY_POPUP_MODE = '{mode}';");
+    match WebviewWindowBuilder::new(&app, label, WebviewUrl::App("index.html".into()))
         .title(title)
         .inner_size(w, h)
         .resizable(false)
         .center()
+        .initialization_script(&init_js)
         .build()
     {
         Ok(_) => ActionResult {

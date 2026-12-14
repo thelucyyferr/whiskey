@@ -237,28 +237,43 @@ body {
   min-width: 0;
 }
 
+/* Global dark sleek scrollbars (never ugly white Windows bars) */
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+}
+
 .subtab-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 12px 24px 10px;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 10px 20px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg-sidebar) 65%, transparent);
-  overflow-x: auto;
+  overflow: hidden;
+  scrollbar-width: none;
   flex-shrink: 0;
 }
+
+.subtab-bar::-webkit-scrollbar { display: none; }
 
 .subtab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 7px 14px;
+  gap: 6px;
+  padding: 6px 11px;
   border-radius: var(--r-pill);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;

@@ -1811,7 +1811,7 @@ async function init() {
     cfg = await invoke("load_config");
   }
 
-  const mode = new URLSearchParams(window.location.search).get("mode");
+  const mode = window.__WHISKEY_POPUP_MODE || new URLSearchParams(window.location.search).get("mode");
   if (mode === "prepare") {
     await initPrepareWindow();
     return;
