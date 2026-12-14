@@ -1694,32 +1694,70 @@ async fn apply_pagefile_setting(drive_letter: String, size_gb: u32) -> ActionRes
         };
     }
 
+    let tmp_ps1 = std::env::temp_dir().join("whiskey-set-pagefile.ps1");
+    let err_txt = std::env::temp_dir().join("whiskey-set-pagefile.err");
+    let _ = fs::remove_file(&err_txt);
+    let err_esc = err_txt.to_string_lossy().replace('\'', "''");
+
     let script = if size_gb == 0 {
-        r#"
-$cs = Get-CimInstance Win32_ComputerSystem
-Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true }
+        format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+try {{
+  $mm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+  Set-ItemProperty -Path $mm -Name 'PagingFiles' -Type MultiString -Value ([string[]]@('?:\pagefile.sys'))
+  try {{
+    $cs = Get-CimInstance Win32_ComputerSystem
+    Set-CimInstance -InputObject $cs -Property @{{ AutomaticManagedPagefile = $true }}
+  }} catch {{}}
+}} catch {{
+  Set-Content -Path '{err_esc}' -Value $_.Exception.Message -Encoding UTF8
+  exit 1
+}}
 "#
-        .to_string()
+        )
     } else {
         let mb = size_gb * 1024;
         format!(
             r#"
 $ErrorActionPreference = 'Stop'
-$vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='{dl}'"
-if (-not $vol) {{ throw "Drive {dl} not found." }}
-$freeMb = [math]::Floor($vol.FreeSpace / 1MB)
-if ($freeMb -lt ({mb} + 2048)) {{ throw "Not enough free space on {dl} (need at least {size_gb} GB + 2 GB headroom)." }}
-$cs = Get-CimInstance Win32_ComputerSystem
-if ($cs.AutomaticManagedPagefile) {{
-  Set-CimInstance -InputObject $cs -Property @{{ AutomaticManagedPagefile = $false }}
+try {{
+  $vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='{dl}'"
+  if (-not $vol) {{ throw "Drive {dl} not found." }}
+  $freeMb = [math]::Floor($vol.FreeSpace / 1MB)
+  $existingPfMb = 0
+  try {{
+    $pfCur = Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '{dl}\*' }}
+    if ($pfCur) {{
+      $existingPfMb = ($pfCur | Measure-Object -Property AllocatedBaseSize -Sum).Sum
+    }}
+  }} catch {{}}
+  $availMb = $freeMb + [int]$existingPfMb
+  if ($availMb -lt ({mb} + 2048)) {{
+    $availGb = [math]::Round($availMb / 1024, 1)
+    throw "Not enough space on {dl} ($availGb GB available including current pagefile; need {size_gb} GB + 2 GB headroom)."
+  }}
+  try {{
+    $cs = Get-CimInstance Win32_ComputerSystem
+    if ($cs.AutomaticManagedPagefile) {{
+      Set-CimInstance -InputObject $cs -Property @{{ AutomaticManagedPagefile = $false }}
+    }}
+  }} catch {{}}
+  $mm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'
+  $entry = '{dl}\pagefile.sys {mb} {mb}'
+  Set-ItemProperty -Path $mm -Name 'PagingFiles' -Type MultiString -Value ([string[]]@($entry))
+  $verify = (Get-ItemProperty -Path $mm -Name 'PagingFiles').PagingFiles
+  if (-not ($verify -contains $entry)) {{
+    throw "Windows rejected writing PagingFiles registry entry."
+  }}
+}} catch {{
+  Set-Content -Path '{err_esc}' -Value $_.Exception.Message -Encoding UTF8
+  exit 1
 }}
-Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue
-New-CimInstance -ClassName Win32_PageFileSetting -Property @{{ Name = '{dl}\pagefile.sys'; InitialSize = {mb}; MaximumSize = {mb} }} | Out-Null
 "#
         )
     };
 
-    let tmp_ps1 = std::env::temp_dir().join("whiskey-set-pagefile.ps1");
     if let Err(e) = fs::write(&tmp_ps1, script) {
         return ActionResult {
             ok: false,
@@ -1731,7 +1769,9 @@ New-CimInstance -ClassName Win32_PageFileSetting -Property @{{ Name = '{dl}\page
         "try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{p_esc}' -Verb RunAs -Wait -PassThru; if ($p.ExitCode -eq 0) {{ 'OK' }} else {{ 'EXIT_' + $p.ExitCode }} }} catch {{ $_.Exception.Message }}"
     );
     let out = run_ps(&launch_ps);
+    let detail_err = fs::read_to_string(&err_txt).unwrap_or_default().trim().to_string();
     let _ = fs::remove_file(&tmp_ps1);
+    let _ = fs::remove_file(&err_txt);
 
     if out == "OK" {
         if size_gb == 0 {
@@ -1746,6 +1786,11 @@ New-CimInstance -ClassName Win32_PageFileSetting -Property @{{ Name = '{dl}\page
                     "Pagefile configured on {dl}\\pagefile.sys ({size_gb} GB). Restart Windows to apply."
                 ),
             }
+        }
+    } else if !detail_err.is_empty() {
+        ActionResult {
+            ok: false,
+            message: format!("Pagefile error: {detail_err}"),
         }
     } else {
         ActionResult {
