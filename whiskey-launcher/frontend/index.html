@@ -1,0 +1,1106 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-accent="amber" data-radius="rounded" data-density="comfortable">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Whiskey</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <img src="whiskey-logo.png" alt="Whiskey" class="brand-img" />
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">Whiskey</div>
+          <div class="brand-ver" id="brand-ver">v0.3.0</div>
+        </div>
+      </div>
+
+      <nav class="nav" role="tablist">
+        <button class="nav-item active" data-tab="play">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><path d="M6.5 4.8a1 1 0 0 1 1.52-.85l8 5.2a1 1 0 0 1 0 1.7l-8 5.2a1 1 0 0 1-1.52-.85V4.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></span>
+          <span class="nav-label">Play</span>
+        </button>
+
+        <button class="nav-item" data-tab="system">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><rect x="5" y="5" width="10" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 2.5v2.5M12 2.5v2.5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span>
+          <span class="nav-label">System</span>
+          <span class="nav-badge warn" id="badge-system" hidden>0</span>
+        </button>
+
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><path d="M3.5 6h7M14.5 6h2M3.5 10h2M9.5 10h7M3.5 14h9M16.5 14h0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12.5" cy="6" r="2" stroke="currentColor" stroke-width="1.7"/><circle cx="7.5" cy="10" r="2" stroke="currentColor" stroke-width="1.7"/><circle cx="14.5" cy="14" r="2" stroke="currentColor" stroke-width="1.7"/></svg></span>
+          <span class="nav-label">Settings</span>
+        </button>
+
+        <button class="nav-item" data-tab="addons">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><rect x="3" y="3" width="6" height="6" rx="2" stroke="currentColor" stroke-width="1.7"/><rect x="11" y="3" width="6" height="6" rx="2" stroke="currentColor" stroke-width="1.7"/><rect x="3" y="11" width="6" height="6" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M14 11.5v5M11.5 14h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+          <span class="nav-label">Add-ons</span>
+          <span class="nav-badge" id="badge-addons">0</span>
+        </button>
+
+        <button class="nav-item" data-tab="saves">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><path d="M4.5 3.5h8.7l2.8 2.8v9.2a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 3 15.5V5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M6.5 3.5v4h6v-4M6.5 16.5v-5h7v5" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></span>
+          <span class="nav-label">Saves</span>
+        </button>
+
+        <button class="nav-item" data-tab="console">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><rect x="2.5" y="3.5" width="15" height="13" rx="3" stroke="currentColor" stroke-width="1.7"/><path d="M6.2 8.2 8.8 10.5 6.2 12.8M10.5 12.8h3.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+          <span class="nav-label">Console</span>
+        </button>
+
+        <button class="nav-item" data-tab="appearance">
+          <span class="nav-ico"><svg viewBox="0 0 20 20" fill="none"><path d="M10 3a7 7 0 1 0 0 14 1.8 1.8 0 0 0 1.4-2.9 1.6 1.6 0 0 1 1.2-2.6H14a3 3 0 0 0 3-3A5.5 5.5 0 0 0 10 3Z" stroke="currentColor" stroke-width="1.6"/><circle cx="7" cy="8.5" r="1" fill="currentColor"/><circle cx="10" cy="6.8" r="1" fill="currentColor"/><circle cx="13" cy="8.5" r="1" fill="currentColor"/></svg></span>
+          <span class="nav-label">Appearance</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="side-link-btn" id="btn-check-update">
+          <svg viewBox="0 0 20 20" fill="none"><path d="M16 10a6 6 0 1 1-1.76-4.24M16 4v3.2h-3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Check Update</span>
+        </button>
+        <button class="side-link-btn ghost" id="btn-github">
+          <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M10 2a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.35c-2.23.48-2.7-1.08-2.7-1.08-.36-.93-.89-1.17-.89-1.17-.73-.5.06-.49.06-.49.8.06 1.23.83 1.23.83.72 1.22 1.88.87 2.34.67.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.96 0-.88.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.22 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.08-1.88 3.75-3.66 3.95.29.25.54.74.54 1.49v2.21c0 .21.15.46.55.38A8 8 0 0 0 10 2Z"/></svg>
+          <span>GitHub</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="workspace">
+      <!-- Top Sub-tab Bar (only visible inside Settings) -->
+      <header class="subtab-bar" id="settings-subtabs" hidden>
+        <button class="subtab active" data-subtab="graphics">
+          <svg viewBox="0 0 18 18" fill="none"><rect x="2" y="3" width="14" height="10" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M6 15.5h6M9 13v2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Graphics</span>
+        </button>
+        <button class="subtab" data-subtab="upscaling">
+          <svg viewBox="0 0 18 18" fill="none"><path d="M3 13 8 8l3 3 4-5M12 6h3v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Upscaling &amp; Frame Gen</span>
+        </button>
+        <button class="subtab" data-subtab="controls">
+          <svg viewBox="0 0 18 18" fill="none"><rect x="2" y="5" width="14" height="8" rx="4" stroke="currentColor" stroke-width="1.5"/><path d="M6 7.5v3M4.5 9h3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="12" cy="8.2" r=".9" fill="currentColor"/><circle cx="13.8" cy="9.8" r=".9" fill="currentColor"/></svg>
+          <span>Controls</span>
+        </button>
+        <button class="subtab" data-subtab="folders">
+          <svg viewBox="0 0 18 18" fill="none"><path d="M2.5 5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.8H14a1.5 1.5 0 0 1 1.5 1.5v6.2a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+          <span>Game &amp; Folders</span>
+        </button>
+        <button class="subtab" data-subtab="tuning">
+          <svg viewBox="0 0 18 18" fill="none"><path d="M9 2.5 15 6v6l-6 3.5L3 12V6l6-3.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M9 7v4M7 9h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Whiskey Tuning</span>
+        </button>
+        <button class="subtab" data-subtab="advanced">
+          <svg viewBox="0 0 18 18" fill="none"><path d="M6 5 2.5 9 6 13M12 5l3.5 4L12 13M10 3.5 8 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Advanced</span>
+        </button>
+      </header>
+
+      <main class="content">
+        <!-- ==================== TAB: PLAY ==================== -->
+        <section class="tab-panel active" id="tab-play">
+          <div class="hero-card">
+            <div class="hero-left">
+              <span class="hero-eyebrow">GRAND THEFT AUTO VI</span>
+              <h1>Ready to launch</h1>
+              <p class="subtitle" id="hero-subtitle">Checking hardware &amp; runtime…</p>
+            </div>
+            <div class="hero-pills" id="hero-pills">
+              <span class="status-pill" id="pill-console">Series S</span>
+              <span class="status-pill" id="pill-res">1080p</span>
+              <span class="status-pill" id="pill-upscaler">DLSS · 2x FG</span>
+            </div>
+          </div>
+
+          <div class="telemetry-grid">
+            <div class="metric-card">
+              <span class="metric-label">Graphics Card</span>
+              <strong class="metric-value" id="stat-gpu">—</strong>
+              <span class="metric-sub" id="stat-driver">—</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">System Memory</span>
+              <strong class="metric-value" id="stat-ram">—</strong>
+              <div class="ram-bar"><div class="ram-fill" id="ram-fill"></div></div>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Pagefile</span>
+              <strong class="metric-value" id="stat-pf">—</strong>
+              <span class="metric-sub" id="stat-commit">—</span>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">Shader Cache</span>
+              <strong class="metric-value" id="stat-cache">—</strong>
+              <span class="metric-sub" id="stat-disk">—</span>
+            </div>
+          </div>
+
+          <div class="alert-banner" id="alert-pf" hidden>
+            <div>
+              <strong>Windows Pagefile is off or too small</strong>
+              <p>On 12 GB RAM systems, set at least 16–24 GB on an internal SSD to prevent out-of-memory crashes.</p>
+            </div>
+            <button class="btn btn-soft" id="btn-open-pf-quick">Open Virtual Memory</button>
+          </div>
+
+          <div class="card-grid two-col">
+            <div class="card">
+              <div class="card-head">
+                <h2>Quick Launch Options</h2>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Console Profile <button type="button" class="info-btn" data-info="console">i</button></label>
+                <div class="seg-group" data-bind="console">
+                  <button type="button" class="seg-btn" data-val="series-s">Series S</button>
+                  <button type="button" class="seg-btn" data-val="series-x">Series X</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Resolution <button type="button" class="info-btn" data-info="resolution">i</button></label>
+                <select id="play-res" class="select-input">
+                  <option value="1280x720">1280 × 720 (720p)</option>
+                  <option value="1600x900">1600 × 900 (900p)</option>
+                  <option value="1920x1080">1920 × 1080 (1080p)</option>
+                  <option value="2560x1440">2560 × 1440 (1440p)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Frame Rate Cap <button type="button" class="info-btn" data-info="fps_cap">i</button></label>
+                <div class="seg-group" data-bind="fps_cap">
+                  <button type="button" class="seg-btn" data-val="30">30</button>
+                  <button type="button" class="seg-btn" data-val="40">40</button>
+                  <button type="button" class="seg-btn" data-val="60">60</button>
+                  <button type="button" class="seg-btn" data-val="Uncap">Uncap</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">After Launch <button type="button" class="info-btn" data-info="after_launch">i</button></label>
+                <div class="seg-group" data-bind="after_launch">
+                  <button type="button" class="seg-btn" data-val="minimize">Minimize</button>
+                  <button type="button" class="seg-btn" data-val="keep">Keep Open</button>
+                  <button type="button" class="seg-btn" data-val="close">Close</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <h2>Memory &amp; Session Guards</h2>
+              </div>
+              <div class="toggle-row">
+                <div>
+                  <span class="field-label">6 GB VRAM Optimization <button type="button" class="info-btn" data-info="optimize_6gb_vram">i</button></span>
+                  <small>Trims RT roughness &amp; keeps GPU pool stable on 6 GB cards.</small>
+                </div>
+                <label class="switch"><input type="checkbox" id="play-6gb" /><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div>
+                  <span class="field-label">Whiskey ≤12 GB RAM Mode <button type="button" class="info-btn" data-info="whiskey_low_ram_12gb">i</button></span>
+                  <small>Caps compile workers, trims DXCache &amp; protects commit limit.</small>
+                </div>
+                <label class="switch"><input type="checkbox" id="play-12gb" /><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div>
+                  <span class="field-label">Skip Intro Logos <button type="button" class="info-btn" data-info="skip_intro">i</button></span>
+                  <small>Boots straight into the main menu.</small>
+                </div>
+                <label class="switch"><input type="checkbox" id="play-skip-intro" /><span class="slider"></span></label>
+              </div>
+              <div class="action-row">
+                <button class="btn btn-soft" id="btn-trim-ram">Trim Background RAM</button>
+                <button class="btn btn-soft" id="btn-refresh-sys">Refresh Status</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: SYSTEM ==================== -->
+        <section class="tab-panel" id="tab-system">
+          <div class="page-header">
+            <div>
+              <h1>System Check</h1>
+              <p class="subtitle">What on this PC can slow the game down or cause crashes, and 1-click fixes.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-soft" id="btn-sys-recheck">Check Again</button>
+              <button class="btn btn-primary" id="btn-sys-apply-all">Apply Recommended</button>
+            </div>
+          </div>
+
+          <div class="card sys-summary-card">
+            <div class="sys-summary-top">
+              <strong id="sys-issues-title">Scanning hardware…</strong>
+              <span class="muted">Nothing changes on your PC until you press a fix button.</span>
+            </div>
+            <div class="sys-spec-grid" id="sys-spec-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="checks-list" id="sys-checks-list"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: SETTINGS ==================== -->
+        <section class="tab-panel" id="tab-settings">
+          <!-- Sub-tab: Graphics -->
+          <div class="subtab-panel active" id="subtab-graphics">
+            <div class="page-header">
+              <div>
+                <h1>Graphics</h1>
+                <p class="subtitle">Display output, HDR, HUD layout, performance panel, and picture effects.</p>
+              </div>
+              <button class="btn btn-soft" id="btn-reset-graphics">Reset Tab</button>
+            </div>
+
+            <div class="card-grid two-col">
+              <div class="card">
+                <h2>Display &amp; Output</h2>
+                <div class="form-row">
+                  <label class="field-label">Resolution <button type="button" class="info-btn" data-info="resolution">i</button></label>
+                  <select id="cfg-resolution" class="select-input">
+                    <option value="1280x720">1280 × 720 (720p)</option>
+                    <option value="1600x900">1600 × 900 (900p)</option>
+                    <option value="1664x936">1664 × 936 (936p)</option>
+                    <option value="1920x1080">1920 × 1080 (1080p)</option>
+                    <option value="2560x1440">2560 × 1440 (1440p)</option>
+                    <option value="3440x1440">3440 × 1440 (Ultrawide)</option>
+                    <option value="3840x2160">3840 × 2160 (4K)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Display Mode <button type="button" class="info-btn" data-info="display_mode">i</button></label>
+                  <div class="seg-group" data-bind="display_mode">
+                    <button type="button" class="seg-btn" data-val="borderless">Borderless</button>
+                    <button type="button" class="seg-btn" data-val="windowed">Windowed</button>
+                  </div>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">Stretch to Fill Window <button type="button" class="info-btn" data-info="stretch">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-stretch" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">HDR10 Output <button type="button" class="info-btn" data-info="hdr">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-hdr" /><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">HDR Paper White (nits) <button type="button" class="info-btn" data-info="hdr_paper_white">i</button></label>
+                  <select id="cfg-hdr-pw" class="select-input">
+                    <option value="100">100 nits</option>
+                    <option value="150">150 nits (Default)</option>
+                    <option value="200">200 nits</option>
+                    <option value="250">250 nits</option>
+                    <option value="300">300 nits</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Texture Detail <button type="button" class="info-btn" data-info="texture_detail">i</button></label>
+                  <div class="seg-group" data-bind="texture_detail">
+                    <button type="button" class="seg-btn" data-val="full">Full</button>
+                    <button type="button" class="seg-btn" data-val="1 level down">1 Down</button>
+                    <button type="button" class="seg-btn" data-val="2 levels down">2 Down</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Motion Blur <button type="button" class="info-btn" data-info="motion_blur">i</button></label>
+                  <div class="seg-group" data-bind="motion_blur">
+                    <button type="button" class="seg-btn" data-val="default">Default</button>
+                    <button type="button" class="seg-btn" data-val="off">Off</button>
+                    <button type="button" class="seg-btn" data-val="on">On</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Exposure (EV) <button type="button" class="info-btn" data-info="exposure">i</button></label>
+                  <select id="cfg-exposure" class="select-input">
+                    <option value="default">Default (0.0 EV)</option>
+                    <option value="-1.0">-1.0 EV</option>
+                    <option value="-0.5">-0.5 EV</option>
+                    <option value="-0.25">-0.25 EV</option>
+                    <option value="+0.25">+0.25 EV</option>
+                    <option value="+0.5">+0.5 EV</option>
+                    <option value="+1.0">+1.0 EV</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="card">
+                <h2>HUD &amp; Performance Overlay</h2>
+                <div class="form-row">
+                  <label class="field-label">HUD Placement <button type="button" class="info-btn" data-info="hud_placement">i</button></label>
+                  <select id="cfg-hud-place" class="select-input">
+                    <option value="default">Default</option>
+                    <option value="centered">Centered</option>
+                    <option value="screen edges">Screen Edges (Ultrawide)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">HUD Scale <button type="button" class="info-btn" data-info="hud_scale">i</button></label>
+                  <select id="cfg-hud-scale" class="select-input">
+                    <option value="default">Default (100%)</option>
+                    <option value="50%">50%</option>
+                    <option value="75%">75%</option>
+                    <option value="100%">100%</option>
+                    <option value="125%">125%</option>
+                    <option value="150%">150%</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Performance Panel (F9) <button type="button" class="info-btn" data-info="perf_overlay">i</button></label>
+                  <div class="seg-group" data-bind="perf_overlay">
+                    <button type="button" class="seg-btn" data-val="0">Off</button>
+                    <button type="button" class="seg-btn" data-val="mini">Compact</button>
+                    <button type="button" class="seg-btn" data-val="1">Full</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Panel Corner <button type="button" class="info-btn" data-info="panel_corner">i</button></label>
+                  <select id="cfg-panel-corner" class="select-input">
+                    <option value="top-left">Top Left</option>
+                    <option value="top-right">Top Right</option>
+                    <option value="bottom-left">Bottom Left</option>
+                    <option value="bottom-right">Bottom Right</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Panel Size <button type="button" class="info-btn" data-info="panel_scale">i</button></label>
+                  <select id="cfg-panel-scale" class="select-input">
+                    <option value="70">70%</option>
+                    <option value="80">80%</option>
+                    <option value="90">90%</option>
+                    <option value="100">100%</option>
+                    <option value="120">120%</option>
+                    <option value="140">140%</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Panel Opacity <button type="button" class="info-btn" data-info="panel_opacity">i</button></label>
+                  <select id="cfg-panel-opacity" class="select-input">
+                    <option value="0">0% (Transparent)</option>
+                    <option value="25">25%</option>
+                    <option value="50">50%</option>
+                    <option value="75">75%</option>
+                    <option value="100">100% (Solid)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Panel Theme <button type="button" class="info-btn" data-info="panel_color">i</button></label>
+                  <select id="cfg-panel-color" class="select-input">
+                    <option value="black">Black</option>
+                    <option value="graphite">Graphite</option>
+                    <option value="midnight">Midnight</option>
+                    <option value="brown">Whiskey Brown</option>
+                    <option value="navy">Navy</option>
+                    <option value="forest">Forest</option>
+                    <option value="wine">Wine</option>
+                  </select>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">In-Game Advisor Hints <button type="button" class="info-btn" data-info="advisor">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-advisor" /><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Upscaling & Frame Gen -->
+          <div class="subtab-panel" id="subtab-upscaling">
+            <div class="page-header">
+              <div>
+                <h1>Upscaling &amp; Frame Generation</h1>
+                <p class="subtitle">DLSS / FSR super resolution, sharpness, Frame Gen backend, and NVIDIA Reflex.</p>
+              </div>
+            </div>
+            <div class="card-grid two-col">
+              <div class="card">
+                <h2>Super Resolution</h2>
+                <div class="form-row">
+                  <label class="field-label">Upscaler <button type="button" class="info-btn" data-info="upscaler">i</button></label>
+                  <div class="seg-group" data-bind="upscaler">
+                    <button type="button" class="seg-btn" data-val="dlss">DLSS</button>
+                    <button type="button" class="seg-btn" data-val="fsr">FSR 3.1</button>
+                    <button type="button" class="seg-btn" data-val="off">Off</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Upscaler Quality / Scale <button type="button" class="info-btn" data-info="upscaler_scale">i</button></label>
+                  <select id="cfg-upscaler-scale" class="select-input">
+                    <option value="0.3333">Ultra Performance (33%)</option>
+                    <option value="0.5">Performance (50%)</option>
+                    <option value="0.5333">Balanced-Low (53.3%)</option>
+                    <option value="0.58">Balanced (58%)</option>
+                    <option value="0.667">Quality (66.7%)</option>
+                    <option value="0.77">Ultra Quality (77%)</option>
+                    <option value="1.0">Native AA (100%)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">DLSS Model Preset <button type="button" class="info-btn" data-info="dlss_preset">i</button></label>
+                  <select id="cfg-dlss-preset" class="select-input">
+                    <option value="Default">Default</option>
+                    <option value="J">Preset J (Transformer)</option>
+                    <option value="K">Preset K (Transformer Latest)</option>
+                    <option value="M">Preset M (Crisp Motion)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Sharpening <button type="button" class="info-btn" data-info="sharpening">i</button></label>
+                  <select id="cfg-sharpening" class="select-input">
+                    <option value="off">Off</option>
+                    <option value="0.1">0.1 (Subtle)</option>
+                    <option value="0.3">0.3</option>
+                    <option value="0.5">0.5 (Balanced)</option>
+                    <option value="0.7">0.7</option>
+                    <option value="1.0">1.0 (Max)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="card">
+                <h2>Frame Generation &amp; Latency</h2>
+                <div class="form-row">
+                  <label class="field-label">Frame Generation <button type="button" class="info-btn" data-info="frame_gen">i</button></label>
+                  <div class="seg-group" data-bind="frame_gen">
+                    <button type="button" class="seg-btn" data-val="off">Off</button>
+                    <button type="button" class="seg-btn" data-val="2x">2x</button>
+                    <button type="button" class="seg-btn" data-val="3x">3x</button>
+                    <button type="button" class="seg-btn" data-val="4x">4x</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Frame Generator <button type="button" class="info-btn" data-info="frame_generator">i</button></label>
+                  <select id="cfg-fg-gen" class="select-input">
+                    <option value="dlss">NVIDIA DLSS FG</option>
+                    <option value="fsr">AMD FSR FG</option>
+                    <option value="mvfg">MVFG (Any GPU)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Frame Gen Backend <button type="button" class="info-btn" data-info="fg_backend">i</button></label>
+                  <div class="seg-group" data-bind="fg_backend">
+                    <button type="button" class="seg-btn" data-val="ngx">Native NGX</button>
+                    <button type="button" class="seg-btn" data-val="streamline">Streamline</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">NVIDIA Reflex <button type="button" class="info-btn" data-info="reflex">i</button></label>
+                  <div class="seg-group" data-bind="reflex">
+                    <button type="button" class="seg-btn" data-val="off">Off</button>
+                    <button type="button" class="seg-btn" data-val="on">On</button>
+                    <button type="button" class="seg-btn" data-val="boost">Boost</button>
+                  </div>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">MFG Unlocker (3x/4x on RTX 40) <button type="button" class="info-btn" data-info="mfg_unlocker">i</button></span>
+                    <small>Install MFG Unlocker in the Add-ons tab first.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-mfg" /><span class="slider"></span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Controls -->
+          <div class="subtab-panel" id="subtab-controls">
+            <div class="page-header">
+              <div>
+                <h1>Controls</h1>
+                <p class="subtitle">Gamepad prompts, mouse camera sensitivity, driving camera, and DualSense haptics.</p>
+              </div>
+            </div>
+            <div class="card-grid two-col">
+              <div class="card">
+                <h2>Input &amp; Mouse</h2>
+                <div class="form-row">
+                  <label class="field-label">Input Mode <button type="button" class="info-btn" data-info="controls_mode">i</button></label>
+                  <div class="seg-group" data-bind="controls_mode">
+                    <button type="button" class="seg-btn" data-val="auto">Auto</button>
+                    <button type="button" class="seg-btn" data-val="mnk">Mouse &amp; KB</button>
+                    <button type="button" class="seg-btn" data-val="pad">Gamepad Only</button>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Button Prompts <button type="button" class="info-btn" data-info="prompts">i</button></label>
+                  <select id="cfg-prompts" class="select-input">
+                    <option value="auto">Auto</option>
+                    <option value="xbox">Xbox</option>
+                    <option value="playstation">PlayStation</option>
+                    <option value="keys">Keyboard &amp; Mouse</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Mouse Sensitivity <button type="button" class="info-btn" data-info="mouse_sens">i</button></label>
+                  <select id="cfg-mouse-sens" class="select-input">
+                    <option value="0.25">0.25×</option>
+                    <option value="0.5">0.5×</option>
+                    <option value="0.75">0.75×</option>
+                    <option value="1">1.0× (Default)</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2.0×</option>
+                    <option value="3">3.0×</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Vehicle Camera Auto-Center <button type="button" class="info-btn" data-info="vehicle_auto_center">i</button></label>
+                  <div class="seg-group" data-bind="vehicle_auto_center">
+                    <button type="button" class="seg-btn" data-val="1">On</button>
+                    <button type="button" class="seg-btn" data-val="auto">Auto</button>
+                    <button type="button" class="seg-btn" data-val="0">Off</button>
+                  </div>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">Invert Mouse Y-Axis <button type="button" class="info-btn" data-info="invert_y">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-invert-y" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">Invert Scroll Wheel <button type="button" class="info-btn" data-info="wheel_invert">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-wheel-invert" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">Hide Mouse Cursor on Gamepad <button type="button" class="info-btn" data-info="hide_pad_cursor">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-hide-cursor" /><span class="slider"></span></label>
+                </div>
+              </div>
+
+              <div class="card">
+                <h2>DualSense Controller</h2>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Enable DualSense Adaptive Triggers &amp; Haptics <button type="button" class="info-btn" data-info="dualsense">i</button></span>
+                    <small>Turn off for Xbox / GameSir XInput controllers.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-dualsense" /><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Trigger Resistance <button type="button" class="info-btn" data-info="ds_trigger_strength">i</button></label>
+                  <select id="cfg-ds-strength" class="select-input">
+                    <option value="off">Off</option>
+                    <option value="weak">Weak</option>
+                    <option value="medium">Medium</option>
+                    <option value="strong">Strong</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Lightbar Color <button type="button" class="info-btn" data-info="ds_lightbar">i</button></label>
+                  <select id="cfg-ds-lightbar" class="select-input">
+                    <option value="dynamic">Dynamic</option>
+                    <option value="off">Off</option>
+                    <option value="amber">Amber</option>
+                    <option value="blue">Blue</option>
+                    <option value="red">Red</option>
+                    <option value="magenta">Magenta</option>
+                    <option value="white">White</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Haptics Audio Gain <button type="button" class="info-btn" data-info="haptics_gain">i</button></label>
+                  <select id="cfg-haptics-gain" class="select-input">
+                    <option value="0">0 dB</option>
+                    <option value="4">+4 dB</option>
+                    <option value="6">+6 dB</option>
+                    <option value="8">+8 dB (Default)</option>
+                    <option value="10">+10 dB</option>
+                    <option value="12">+12 dB</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Game & Folders -->
+          <div class="subtab-panel" id="subtab-folders">
+            <div class="page-header">
+              <div>
+                <h1>Game &amp; Folders</h1>
+                <p class="subtitle">Game installation, console mode, shader cache location, and data folders.</p>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Game Options</h2>
+              <div class="form-row">
+                <label class="field-label">Game Folder <button type="button" class="info-btn" data-info="game_dir">i</button></label>
+                <div class="path-picker">
+                  <input type="text" id="cfg-gamedir" class="text-input" />
+                  <button class="btn btn-soft" id="btn-pick-game">Change…</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Console Profile <button type="button" class="info-btn" data-info="console">i</button></label>
+                <div class="seg-group" data-bind="console">
+                  <button type="button" class="seg-btn" data-val="series-x">Xbox Series X</button>
+                  <button type="button" class="seg-btn" data-val="series-s">Xbox Series S (Lighter)</button>
+                </div>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">First-Person Camera (F7) <button type="button" class="info-btn" data-info="first_person">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-first-person" /><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">Skip Intro Logos <button type="button" class="info-btn" data-info="skip_intro">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-skip-intro" /><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">Built-In Trainer &amp; Hidden Menus (F10) <button type="button" class="info-btn" data-info="trainer">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-trainer" /><span class="slider"></span></label>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Overlay Language <button type="button" class="info-btn" data-info="language">i</button></label>
+                <select id="cfg-language" class="select-input">
+                  <option value="default">Windows Language (Auto)</option>
+                  <option value="en">English</option>
+                  <option value="de">Deutsch</option>
+                  <option value="fr">Français</option>
+                  <option value="es">Español</option>
+                  <option value="pt-BR">Português (BR)</option>
+                  <option value="ru">Русский</option>
+                  <option value="zh-CN">中文 (简体)</option>
+                </select>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">Check for Updates at Startup <button type="button" class="info-btn" data-info="check_updates_at_start">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-check-updates-start" /><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Folders &amp; Shader Cache</h2>
+              <div class="form-row">
+                <label class="field-label">Whiskey Runtime Folder <button type="button" class="info-btn" data-info="runtime_root">i</button></label>
+                <div class="path-picker">
+                  <input type="text" id="cfg-runtimeroot" class="text-input" />
+                  <button class="btn btn-soft" id="btn-pick-runtime">Change…</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Shader Cache Folder <button type="button" class="info-btn" data-info="cache_dir">i</button></label>
+                <div class="path-picker">
+                  <input type="text" id="cfg-cachedir" class="text-input" placeholder="(default: <Whiskey>\cache — pick any existing cache to reuse shaders)" />
+                  <button class="btn btn-soft" id="btn-pick-cache">Change…</button>
+                  <button class="btn btn-ghost" id="btn-clear-cache-path" title="Reset to default">Reset</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Data &amp; Saves Folder <button type="button" class="info-btn" data-info="data_dir">i</button></label>
+                <div class="path-picker">
+                  <input type="text" id="cfg-datadir" class="text-input" placeholder="(default: <Whiskey>\data)" />
+                  <button class="btn btn-soft" id="btn-pick-data">Change…</button>
+                  <button class="btn btn-ghost" id="btn-clear-data-path" title="Reset to default">Reset</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Streamline Folder <button type="button" class="info-btn" data-info="streamline_dir">i</button></label>
+                <div class="path-picker">
+                  <input type="text" id="cfg-streamlinedir" class="text-input" placeholder="(default: bin\streamline)" />
+                  <button class="btn btn-soft" id="btn-pick-streamline">Change…</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Custom Controls File (controls.ini) <button type="button" class="info-btn" data-info="controls_ini">i</button></label>
+                <div class="path-picker">
+                  <input type="text" id="cfg-controlsini" class="text-input" placeholder="(default: controls.ini beside launcher)" />
+                  <button class="btn btn-soft" id="btn-pick-controlsini">Change…</button>
+                </div>
+              </div>
+
+              <div class="action-row">
+                <button class="btn btn-soft" id="btn-open-cache-exp">Open Cache Folder</button>
+                <button class="btn btn-soft" id="btn-clean-cache">Clean Temporary Cache</button>
+                <button class="btn btn-soft" id="btn-check-update-folders">Check for Updates</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Whiskey Tuning -->
+          <div class="subtab-panel" id="subtab-tuning">
+            <div class="page-header">
+              <div>
+                <h1>Whiskey Tuning</h1>
+                <p class="subtitle">Signature 6 GB VRAM, ≤12 GB RAM, shader/RT, and UI asset cache optimizations.</p>
+              </div>
+            </div>
+            <div class="card-grid two-col">
+              <div class="card">
+                <h2>VRAM &amp; Shader / RT Profile</h2>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">6 GB VRAM Optimization <button type="button" class="info-btn" data-info="optimize_6gb_vram">i</button></span>
+                    <small>Trims RT roughness &amp; distant ray distance for 6 GB cards.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-6gb" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">UI Half-Res Targets <button type="button" class="info-btn" data-info="ui_half_res">i</button></span>
+                    <small>Saves ~420 MB VRAM. Turn off if Pause Menu UI glitches.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-ui-half" /><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Shader &amp; RT Profile <button type="button" class="info-btn" data-info="shader_rt_profile">i</button></label>
+                  <div class="seg-group" data-bind="shader_rt_profile">
+                    <button type="button" class="seg-btn" data-val="stock">Stock</button>
+                    <button type="button" class="seg-btn" data-val="balanced">Balanced</button>
+                    <button type="button" class="seg-btn" data-val="extreme">Extreme</button>
+                  </div>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">Lower Volumetric Raymarch <button type="button" class="info-btn" data-info="vol_raymarch_low">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-vol-low" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">Lower Alpha Transmission <button type="button" class="info-btn" data-info="alpha_trans_low">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-alpha-low" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div><span class="field-label">RT Fast-Trace TLAS <button type="button" class="info-btn" data-info="rt_fast_trace">i</button></span></div>
+                  <label class="switch"><input type="checkbox" id="cfg-rt-fast" /><span class="slider"></span></label>
+                </div>
+              </div>
+
+              <div class="card">
+                <h2>Memory &amp; Streaming Budgets</h2>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Whiskey ≤12 GB RAM Mode <button type="button" class="info-btn" data-info="whiskey_low_ram_12gb">i</button></span>
+                    <small>Caps compile workers, trims NVIDIA DXCache &amp; dstorage staging.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-12gb" /><span class="slider"></span></label>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">UI Asset Cache (Phone / Pause Fix) <button type="button" class="info-btn" data-info="inflate_cache_mb">i</button></label>
+                  <select id="cfg-inflate-mb" class="select-input">
+                    <option value="0">0 MB (Disabled)</option>
+                    <option value="96">96 MB (Light)</option>
+                    <option value="128">128 MB (Recommended for 12 GB RAM)</option>
+                    <option value="192">192 MB (Fastest UI)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Kept Mips VRAM Cap <button type="button" class="info-btn" data-info="kept_mips_mb">i</button></label>
+                  <select id="cfg-kept-mips" class="select-input">
+                    <option value="Auto">Auto</option>
+                    <option value="96">96 MB (Ultra Safe)</option>
+                    <option value="128">128 MB (6 GB Recommended)</option>
+                    <option value="256">256 MB</option>
+                    <option value="512">512 MB</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Stream Pool Budget <button type="button" class="info-btn" data-info="stream_budget">i</button></label>
+                  <select id="cfg-stream-budget" class="select-input">
+                    <option value="Auto">Auto (Recommended)</option>
+                    <option value="2000">2000 MB</option>
+                    <option value="2560">2560 MB</option>
+                    <option value="3000">3000 MB</option>
+                    <option value="4000">4000 MB</option>
+                  </select>
+                </div>
+                <div class="action-row">
+                  <button class="btn btn-soft" id="btn-heap-1024">NVIDIA Shader Heap 1024 MiB</button>
+                  <button class="btn btn-soft" id="btn-gpu-pref">Pin High-Perf GPU</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-tab: Advanced -->
+          <div class="subtab-panel" id="subtab-advanced">
+            <div class="page-header">
+              <div>
+                <h1>Advanced</h1>
+                <p class="subtitle">Anisotropic filtering, tearing control, launcher behavior, and custom switches.</p>
+              </div>
+            </div>
+            <div class="card">
+              <div class="form-row">
+                <label class="field-label">Force Anisotropic Filtering <button type="button" class="info-btn" data-info="force_af">i</button></label>
+                <div class="seg-group" data-bind="force_af">
+                  <button type="button" class="seg-btn" data-val="0">Default</button>
+                  <button type="button" class="seg-btn" data-val="4">4×</button>
+                  <button type="button" class="seg-btn" data-val="8">8×</button>
+                  <button type="button" class="seg-btn" data-val="16">16×</button>
+                </div>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">Disable DXGI Tearing <button type="button" class="info-btn" data-info="no_tearing">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-no-tearing" /><span class="slider"></span></label>
+              </div>
+              <div class="form-row">
+                <label class="field-label">After Launch Behavior <button type="button" class="info-btn" data-info="after_launch">i</button></label>
+                <div class="seg-group" data-bind="after_launch">
+                  <button type="button" class="seg-btn" data-val="minimize">Minimize</button>
+                  <button type="button" class="seg-btn" data-val="keep">Keep Open</button>
+                  <button type="button" class="seg-btn" data-val="close">Close</button>
+                </div>
+              </div>
+              <div class="form-col">
+                <label class="field-label">Extra Environment Switches (one KEY=VALUE per line) <button type="button" class="info-btn" data-info="extra_switches">i</button></label>
+                <textarea id="cfg-extra" class="textarea-input" rows="4" placeholder="Example:&#10;LARP_SHADER_OPT=1"></textarea>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: ADD-ONS ==================== -->
+        <section class="tab-panel" id="tab-addons">
+          <div class="page-header">
+            <div>
+              <h1>Add-ons</h1>
+              <p class="subtitle">Install from local .zip/.dll packages or update directly from GitHub, toggle on/off anytime.</p>
+            </div>
+            <button class="btn btn-soft" id="btn-refresh-addons">Refresh</button>
+          </div>
+
+          <div class="card-grid two-col">
+            <!-- MFG Unlocker Card -->
+            <div class="card addon-card">
+              <div class="addon-top">
+                <div>
+                  <h2>MFG Unlocker</h2>
+                  <span class="addon-meta" id="addon-mfg-meta">Checking…</span>
+                </div>
+                <div class="addon-toggle-wrap">
+                  <span class="muted">Load with game</span>
+                  <label class="switch"><input type="checkbox" id="addon-mfg-toggle" /><span class="slider"></span></label>
+                </div>
+              </div>
+              <p class="addon-desc">Unlocks NVIDIA Multi-Frame Generation (3× / 4× on RTX 40, 2× on RTX 20/30). Installed into <code>bin\mfg\</code>.</p>
+              <div class="addon-actions">
+                <button class="btn btn-primary" id="btn-mfg-local">Install ZIP / DLL</button>
+                <button class="btn btn-soft" id="btn-mfg-update">Update</button>
+                <button class="btn btn-ghost" id="btn-mfg-verify">Verify</button>
+                <button class="btn btn-danger-ghost" id="btn-mfg-remove">Remove</button>
+              </div>
+            </div>
+
+            <!-- VISE Card -->
+            <div class="card addon-card">
+              <div class="addon-top">
+                <div>
+                  <h2>VISE Script Extender</h2>
+                  <span class="addon-meta" id="addon-vise-meta">Checking…</span>
+                </div>
+                <div class="addon-toggle-wrap">
+                  <span class="muted">Load with game</span>
+                  <label class="switch"><input type="checkbox" id="addon-vise-toggle" /><span class="slider"></span></label>
+                </div>
+              </div>
+              <p class="addon-desc">Script extender &amp; mod loader (F4 / Insert opens in-game menu). Installed into <code>bin\vise\</code>.</p>
+              <div class="addon-actions">
+                <button class="btn btn-primary" id="btn-vise-local">Install ZIP</button>
+                <button class="btn btn-soft" id="btn-vise-update">Update</button>
+                <button class="btn btn-ghost" id="btn-vise-verify">Verify</button>
+                <button class="btn btn-danger-ghost" id="btn-vise-remove">Remove</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: SAVES ==================== -->
+        <section class="tab-panel" id="tab-saves">
+          <div class="page-header">
+            <div>
+              <h1>Saves</h1>
+              <p class="subtitle">Manage, back up, and import your GTA VI save slots without touching graphics settings.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-soft" id="btn-open-saves-exp">Open Saves Folder</button>
+              <button class="btn btn-soft" id="btn-backup-saves">Backup Saves</button>
+              <button class="btn btn-primary" id="btn-import-saves">Import Saves…</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="saves-meta-bar">
+              <span id="saves-path-label" class="mono muted">—</span>
+              <span id="saves-backup-count" class="status-pill">0 Backups</span>
+            </div>
+            <div class="saves-list" id="saves-list"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB: CONSOLE ==================== -->
+        <section class="tab-panel" id="tab-console">
+          <div class="page-header">
+            <div>
+              <h1>Console</h1>
+              <p class="subtitle">Live runtime telemetry, warnings, and errors from <code>logs\play.log</code>.</p>
+            </div>
+            <div class="header-actions">
+              <button class="btn btn-soft" id="btn-open-logs-exp">Open Logs Folder</button>
+              <button class="btn btn-primary" id="btn-save-logs">Save Logs</button>
+            </div>
+          </div>
+
+          <div class="console-toolbar">
+            <div class="seg-group" id="console-filter-group">
+              <button type="button" class="seg-btn active" data-filter="all">All</button>
+              <button type="button" class="seg-btn" data-filter="warn">Warnings</button>
+              <button type="button" class="seg-btn" data-filter="error">Errors</button>
+            </div>
+            <div class="console-right-tools">
+              <label class="inline-switch">
+                <span>Auto-scroll</span>
+                <span class="switch"><input type="checkbox" id="console-autoscroll" checked /><span class="slider"></span></span>
+              </label>
+              <button class="btn btn-ghost" id="btn-reload-log">Refresh</button>
+            </div>
+          </div>
+
+          <div class="console-box" id="console-output"></div>
+        </section>
+
+        <!-- ==================== TAB: APPEARANCE ==================== -->
+        <section class="tab-panel" id="tab-appearance">
+          <div class="page-header">
+            <div>
+              <h1>Appearance</h1>
+              <p class="subtitle">Customize Whiskey's theme, accent palette, corner geometry, density, and typography.</p>
+            </div>
+            <button class="btn btn-soft" id="btn-reset-appearance">Reset Defaults</button>
+          </div>
+
+          <div class="card-grid two-col">
+            <div class="card">
+              <h2>Theme &amp; Accent</h2>
+              <div class="form-row">
+                <label class="field-label">Surface Theme</label>
+                <div class="seg-group" data-bind="theme">
+                  <button type="button" class="seg-btn" data-val="dark">Dark</button>
+                  <button type="button" class="seg-btn" data-val="midnight">Midnight</button>
+                  <button type="button" class="seg-btn" data-val="espresso">Espresso</button>
+                  <button type="button" class="seg-btn" data-val="light">Light</button>
+                </div>
+              </div>
+              <div class="form-col">
+                <label class="field-label">Accent Color</label>
+                <div class="swatch-row" id="accent-swatches">
+                  <button type="button" class="swatch" data-accent="amber" style="--sw:#d98a36" title="Whiskey Amber"><span>Amber</span></button>
+                  <button type="button" class="swatch" data-accent="copper" style="--sw:#e06d44" title="Aged Copper"><span>Copper</span></button>
+                  <button type="button" class="swatch" data-accent="gold" style="--sw:#e2b33c" title="Bourbon Gold"><span>Gold</span></button>
+                  <button type="button" class="swatch" data-accent="crimson" style="--sw:#e04f5f" title="Crimson"><span>Crimson</span></button>
+                  <button type="button" class="swatch" data-accent="emerald" style="--sw:#2eb872" title="Emerald"><span>Emerald</span></button>
+                  <button type="button" class="swatch" data-accent="sapphire" style="--sw:#3b82f6" title="Sapphire"><span>Sapphire</span></button>
+                  <button type="button" class="swatch" data-accent="violet" style="--sw:#9b6dff" title="Violet"><span>Violet</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>Geometry &amp; Layout</h2>
+              <div class="form-row">
+                <label class="field-label">Corner Style</label>
+                <div class="seg-group" data-bind="radius">
+                  <button type="button" class="seg-btn" data-val="subtle">Subtle</button>
+                  <button type="button" class="seg-btn" data-val="rounded">Rounded</button>
+                  <button type="button" class="seg-btn" data-val="pill">Soft Pill</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">UI Density</label>
+                <div class="seg-group" data-bind="density">
+                  <button type="button" class="seg-btn" data-val="comfortable">Comfortable</button>
+                  <button type="button" class="seg-btn" data-val="compact">Compact</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <label class="field-label">Text Size</label>
+                <div class="seg-group" data-bind="font_scale">
+                  <button type="button" class="seg-btn" data-val="90">90%</button>
+                  <button type="button" class="seg-btn" data-val="100">100%</button>
+                  <button type="button" class="seg-btn" data-val="110">110%</button>
+                </div>
+              </div>
+              <div class="toggle-row">
+                <div>
+                  <span class="field-label">Ambient Surface Depth</span>
+                  <small>Adds warm top highlight &amp; layered elevation to cards.</small>
+                </div>
+                <label class="switch"><input type="checkbox" id="cfg-glass" /><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Persistent Bottom Action Bar -->
+      <footer class="bottom-bar">
+        <div class="bottom-hint" id="bottom-hint">Detecting hardware…</div>
+        <div class="bottom-actions">
+          <button class="btn btn-soft" id="btn-prepare-shaders">
+            <svg viewBox="0 0 18 18" fill="none"><path d="M9 2 15.5 5.5 9 9 2.5 5.5 9 2ZM2.5 9.2 9 12.7l6.5-3.5M2.5 12.7 9 16.2l6.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Prepare Shaders</span>
+          </button>
+          <button class="btn btn-danger" id="btn-stop" hidden>
+            <svg viewBox="0 0 18 18" fill="none"><rect x="4.5" y="4.5" width="9" height="9" rx="2" fill="currentColor"/></svg>
+            <span>Stop</span>
+          </button>
+          <button class="btn btn-primary btn-play" id="btn-play">
+            <svg viewBox="0 0 18 18" fill="none"><path d="M5.5 4.2a1 1 0 0 1 1.54-.84l7.4 4.8a1 1 0 0 1 0 1.68l-7.4 4.8a1 1 0 0 1-1.54-.84V4.2Z" fill="currentColor"/></svg>
+            <span>Play</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Floating (i) Info Popover -->
+  <div class="info-popover" id="info-popover" hidden>
+    <div class="info-pop-title" id="info-pop-title"></div>
+    <p class="info-pop-body" id="info-pop-body"></p>
+    <div class="info-pop-rec" id="info-pop-rec"></div>
+  </div>
+
+  <!-- Prepare Shaders Modal -->
+  <div class="modal-backdrop" id="modal-prepare" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Preparing Shaders</h2>
+        <span class="status-pill" id="prep-elapsed">0s</span>
+      </div>
+      <p class="muted" id="prep-desc">Pre-compiling D3D12 pipelines into your shader cache so gameplay stays stutter-free.</p>
+      <div class="progress-track">
+        <div class="progress-fill" id="prep-bar" style="width: 0%"></div>
+      </div>
+      <div class="prep-meta">
+        <span id="prep-count">Starting…</span>
+        <span id="prep-pct">0%</span>
+      </div>
+      <div class="prep-log mono" id="prep-last-line">Initializing translator…</div>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="btn-prep-cancel">Cancel</button>
+        <button class="btn btn-primary" id="btn-prep-close" hidden>Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Check Update Modal -->
+  <div class="modal-backdrop" id="modal-update" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="upd-title">Checking for Updates…</h2>
+        <span class="status-pill" id="upd-badge">v0.3.0</span>
+      </div>
+      <p class="muted" id="upd-body">Contacting GitHub Releases…</p>
+      <pre class="upd-notes" id="upd-notes" hidden></pre>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="btn-upd-later">Close</button>
+        <button class="btn btn-primary" id="btn-upd-now" hidden>Update Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,2147 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager, State};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const GITHUB_REPO: &str = "thelucyyferr/whiskey";
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct PrepareStatus {
+    running: bool,
+    done: bool,
+    ok: bool,
+    compiled: u32,
+    total: u32,
+    percent: f32,
+    elapsed_sec: u64,
+    last_line: String,
+    summary: String,
+}
+
+struct AppState {
+    game_pid: Mutex<Option<u32>>,
+    prepare_pid: Arc<Mutex<Option<u32>>>,
+    prepare_started: Arc<Mutex<Option<Instant>>>,
+    prepare_status: Arc<Mutex<PrepareStatus>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct WhiskeyConfig {
+    // Paths & Folders
+    game_dir: String,
+    runtime_root: String,
+    cache_dir: String,
+    data_dir: String,
+    streamline_dir: String,
+    controls_ini: String,
+
+    // Game & General
+    console: String,
+    first_person: bool,
+    skip_intro: bool,
+    trainer: bool,
+    language: String,
+    check_updates_at_start: bool,
+
+    // Graphics
+    resolution: String,
+    display_mode: String,
+    stretch: bool,
+    hdr: bool,
+    hdr_paper_white: String,
+    hud_placement: String,
+    hud_scale: String,
+    perf_overlay: String,
+    panel_corner: String,
+    panel_scale: String,
+    panel_opacity: String,
+    panel_color: String,
+    advisor: bool,
+    texture_detail: String,
+    motion_blur: String,
+    exposure: String,
+
+    // Upscaling & Frame Gen
+    fps_cap: String,
+    upscaler: String,
+    upscaler_scale: String,
+    dlss_preset: String,
+    sharpening: String,
+    frame_gen: String,
+    frame_generator: String,
+    fg_backend: String,
+    reflex: String,
+    mfg_unlocker: bool,
+
+    // Controls
+    controls_mode: String,
+    prompts: String,
+    mouse_sens: String,
+    invert_y: bool,
+    wheel_invert: bool,
+    vehicle_auto_center: String,
+    hide_pad_cursor: bool,
+    dualsense: bool,
+    ds_trigger_strength: String,
+    ds_lightbar: String,
+    haptics_gain: String,
+
+    // Whiskey Hardware Tuning (6 GB VRAM / <=12 GB RAM)
+    optimize_6gb_vram: bool,
+    ui_half_res: bool,
+    whiskey_low_ram_12gb: bool,
+    shader_rt_profile: String,
+    vol_raymarch_low: bool,
+    alpha_trans_low: bool,
+    rt_fast_trace: bool,
+    inflate_cache_mb: String,
+    kept_mips_mb: String,
+    stream_budget: String,
+
+    // Advanced
+    no_tearing: bool,
+    force_af: String,
+    after_launch: String,
+    extra_switches: String,
+
+    // Add-ons
+    vise_enabled: bool,
+
+    // Appearance
+    theme: String,
+    accent: String,
+    radius: String,
+    density: String,
+    font_scale: String,
+    glass_ui: bool,
+}
+
+impl Default for WhiskeyConfig {
+    fn default() -> Self {
+        Self {
+            game_dir: default_game_dir(),
+            runtime_root: default_runtime_root(),
+            cache_dir: String::new(),
+            data_dir: String::new(),
+            streamline_dir: String::new(),
+            controls_ini: String::new(),
+
+            console: "series-s".into(),
+            first_person: false,
+            skip_intro: true,
+            trainer: true,
+            language: "default".into(),
+            check_updates_at_start: false,
+
+            resolution: "1920x1080".into(),
+            display_mode: "borderless".into(),
+            stretch: false,
+            hdr: false,
+            hdr_paper_white: "150".into(),
+            hud_placement: "default".into(),
+            hud_scale: "default".into(),
+            perf_overlay: "0".into(),
+            panel_corner: "top-left".into(),
+            panel_scale: "100".into(),
+            panel_opacity: "50".into(),
+            panel_color: "black".into(),
+            advisor: true,
+            texture_detail: "1 level down".into(),
+            motion_blur: "default".into(),
+            exposure: "default".into(),
+
+            fps_cap: "Uncap".into(),
+            upscaler: "dlss".into(),
+            upscaler_scale: "0.5333".into(),
+            dlss_preset: "M".into(),
+            sharpening: "0.5".into(),
+            frame_gen: "2x".into(),
+            frame_generator: "dlss".into(),
+            fg_backend: "ngx".into(),
+            reflex: "on".into(),
+            mfg_unlocker: false,
+
+            controls_mode: "auto".into(),
+            prompts: "xbox".into(),
+            mouse_sens: "1".into(),
+            invert_y: false,
+            wheel_invert: false,
+            vehicle_auto_center: "1".into(),
+            hide_pad_cursor: true,
+            dualsense: false,
+            ds_trigger_strength: "medium".into(),
+            ds_lightbar: "dynamic".into(),
+            haptics_gain: "8".into(),
+
+            optimize_6gb_vram: true,
+            ui_half_res: true,
+            whiskey_low_ram_12gb: true,
+            shader_rt_profile: "balanced".into(),
+            vol_raymarch_low: true,
+            alpha_trans_low: true,
+            rt_fast_trace: true,
+            inflate_cache_mb: "128".into(),
+            kept_mips_mb: "128".into(),
+            stream_budget: "Auto".into(),
+
+            no_tearing: false,
+            force_af: "16".into(),
+            after_launch: "minimize".into(),
+            extra_switches: String::new(),
+
+            vise_enabled: true,
+
+            theme: "dark".into(),
+            accent: "amber".into(),
+            radius: "rounded".into(),
+            density: "comfortable".into(),
+            font_scale: "100".into(),
+            glass_ui: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SystemCheckItem {
+    id: String,
+    title: String,
+    status: String, // "ok" | "warn" | "problem"
+    detail: String,
+    fix_action: Option<String>,
+    fix_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SystemInfo {
+    version: String,
+    gpu_name: String,
+    gpu_vram_gb: f64,
+    gpu_driver: String,
+    ram_total_gb: f64,
+    ram_free_gb: f64,
+    pagefile_gb: f64,
+    cpu_threads: usize,
+    c_free_gb: f64,
+    d_free_gb: f64,
+    cache_size_mb: u64,
+    game_found: bool,
+    larp_found: bool,
+    game_running: bool,
+    issues_count: usize,
+    checks: Vec<SystemCheckItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ActionResult {
+    ok: bool,
+    message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AddonStatus {
+    id: String,
+    name: String,
+    installed: bool,
+    version: String,
+    files_count: usize,
+    size_kb: u64,
+    install_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SaveSlotInfo {
+    name: String,
+    modified: String,
+    size_kb: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SavesOverview {
+    profile_dir: String,
+    slots: Vec<SaveSlotInfo>,
+    backups_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpdateCheckResult {
+    ok: bool,
+    has_update: bool,
+    current_version: String,
+    latest_version: String,
+    release_notes: String,
+    download_url: String,
+    release_url: String,
+    error: Option<String>,
+}
+
+fn default_runtime_root() -> String {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("bin").join("larp.exe").exists() {
+                return dir.to_string_lossy().to_string();
+            }
+        }
+    }
+    let candidates = [r"D:\WHISKEY LAUNCHER", r"C:\WHISKEY LAUNCHER"];
+    for c in candidates {
+        if Path::new(c).exists() {
+            return c.to_string();
+        }
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+        .unwrap_or_else(|| r"D:\WHISKEY LAUNCHER".into())
+}
+
+fn default_game_dir() -> String {
+    let candidates = [
+        r"C:\Games\Grand Theft Auto VI\_game",
+        r"D:\Games\Grand Theft Auto VI\_game",
+        r"E:\Grand Theft Auto VI Recompiled MULTi12-ElAmigos\_game",
+    ];
+    for c in candidates {
+        if Path::new(c).join("game_scarlett_master.exe").exists() {
+            return c.to_string();
+        }
+    }
+    r"C:\Games\Grand Theft Auto VI\_game".into()
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("Whiskey").join("whiskey-config.json")
+}
+
+fn resolve_cache_dir(cfg: &WhiskeyConfig) -> PathBuf {
+    let c = cfg.cache_dir.trim();
+    if !c.is_empty() {
+        PathBuf::from(c)
+    } else {
+        PathBuf::from(&cfg.runtime_root).join("cache")
+    }
+}
+
+fn resolve_data_dir(cfg: &WhiskeyConfig) -> PathBuf {
+    let d = cfg.data_dir.trim();
+    if !d.is_empty() {
+        PathBuf::from(d)
+    } else {
+        PathBuf::from(&cfg.runtime_root).join("data")
+    }
+}
+
+fn run_ps(script: &str) -> String {
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    match cmd.output() {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Err(_) => String::new(),
+    }
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(md) = entry.metadata() {
+            if md.is_dir() {
+                total += dir_size_bytes(&p);
+            } else {
+                total += md.len();
+            }
+        }
+    }
+    total
+}
+
+fn count_files_and_bytes(path: &Path) -> (usize, u64) {
+    let Ok(entries) = fs::read_dir(path) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(md) = entry.metadata() {
+            if md.is_dir() {
+                let (c, b) = count_files_and_bytes(&p);
+                count += c;
+                bytes += b;
+            } else if md.is_file() {
+                count += 1;
+                bytes += md.len();
+            }
+        }
+    }
+    (count, bytes)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<usize> {
+    fs::create_dir_all(dst)?;
+    let mut copied = 0usize;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copied += copy_dir_recursive(&src_path, &dst_path)?;
+        } else if ty.is_file() {
+            fs::copy(&src_path, &dst_path)?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+fn resolve_profile_dir(picked: &Path) -> Option<PathBuf> {
+    let candidates = [
+        picked.to_path_buf(),
+        picked.join("7952987A"),
+        picked.join("data").join("7952987A"),
+    ];
+    for c in candidates {
+        if c.join("saves").exists() || c.join("storage").exists() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn format_system_time(st: SystemTime) -> String {
+    let secs = st
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if secs == 0 {
+        return "—".into();
+    }
+    // Simple UTC-ish display using powershell only if needed; fast relative/epoch fallback
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(secs);
+    let diff = now.saturating_sub(secs);
+    if diff < 60 {
+        "Just now".into()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86400 {
+        format!("{}h ago", diff / 3600)
+    } else {
+        format!("{}d ago", diff / 86400)
+    }
+}
+
+#[tauri::command]
+fn load_config() -> WhiskeyConfig {
+    let path = config_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(cfg) = serde_json::from_str::<WhiskeyConfig>(&raw) {
+            return cfg;
+        }
+    }
+    WhiskeyConfig::default()
+}
+
+#[tauri::command]
+fn save_config(cfg: WhiskeyConfig) -> ActionResult {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match serde_json::to_string_pretty(&cfg) {
+        Ok(json) => match fs::write(&path, json) {
+            Ok(_) => ActionResult {
+                ok: true,
+                message: "Configuration saved".into(),
+            },
+            Err(e) => ActionResult {
+                ok: false,
+                message: format!("Failed to save config: {e}"),
+            },
+        },
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Serialize error: {e}"),
+        },
+    }
+}
+
+#[tauri::command]
+fn get_system_info(
+    game_dir: String,
+    runtime_root: String,
+    cache_dir: String,
+    state: State<AppState>,
+) -> SystemInfo {
+    let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
+    let larp_esc = larp_exe.to_string_lossy().replace('\'', "''");
+
+    let ps = format!(
+        r#"
+$os = Get-CimInstance Win32_OperatingSystem
+$gpu = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -notmatch 'Intel|Microsoft|Basic' }} | Select-Object -First 1
+if (-not $gpu) {{ $gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1 }}
+$igpu = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -match 'Intel|AMD Radeon\(TM\) Graphics' }} | Select-Object -First 1
+$pf = (Get-CimInstance Win32_PageFileUsage | Measure-Object -Property AllocatedBaseSize -Sum).Sum
+if (-not $pf) {{ $pf = 0 }}
+$c = (Get-PSDrive C -ErrorAction SilentlyContinue).Free
+$d = (Get-PSDrive D -ErrorAction SilentlyContinue).Free
+$vram = [math]::Round(($gpu.AdapterRAM / 1GB), 1)
+if ($gpu.Name -match '4050') {{ $vram = 6.0 }}
+$devMode = 0
+try {{ $devMode = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense }} catch {{}}
+$hags = 0
+try {{ $hags = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode' -ErrorAction SilentlyContinue).HwSchMode }} catch {{}}
+$gpuPref = ''
+try {{ $gpuPref = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' -Name '{larp_esc}' -ErrorAction SilentlyContinue).'{larp_esc}' }} catch {{}}
+$overlays = @()
+foreach ($p in @('NVIDIA Overlay', 'RTSS', 'Overwolf')) {{
+  if (Get-Process -Name $p -ErrorAction SilentlyContinue) {{ $overlays += $p }}
+}}
+$heapTxt = ''
+if (Test-Path '{larp_esc}') {{
+  try {{ $heapTxt = (& '{larp_esc}' nv-profile 2>&1 | Out-String).Trim() }} catch {{}}
+}}
+[PSCustomObject]@{{
+  gpu_name = if ($gpu) {{ $gpu.Name }} else {{ 'Unknown GPU' }}
+  gpu_vram_gb = $vram
+  gpu_driver = if ($gpu) {{ $gpu.DriverVersion }} else {{ 'Unknown' }}
+  has_igpu = [bool]$igpu
+  ram_total_gb = [math]::Round($os.TotalVisibleMemorySize / 1MB, 1)
+  ram_free_gb = [math]::Round($os.FreePhysicalMemory / 1MB, 1)
+  pagefile_gb = [math]::Round($pf / 1024, 1)
+  c_free_gb = [math]::Round(($c / 1GB), 1)
+  d_free_gb = [math]::Round(($d / 1GB), 1)
+  dev_mode = [int]$devMode
+  hags = [int]$hags
+  gpu_pref = [string]$gpuPref
+  overlays = ($overlays -join ', ')
+  heap_txt = $heapTxt
+}} | ConvertTo-Json -Compress
+"#
+    );
+
+    let raw = run_ps(&ps);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+
+    let gpu_name = v["gpu_name"]
+        .as_str()
+        .unwrap_or("Unknown GPU")
+        .to_string();
+    let gpu_vram_gb = v["gpu_vram_gb"].as_f64().unwrap_or(0.0);
+    let gpu_driver = v["gpu_driver"].as_str().unwrap_or("—").to_string();
+    let has_igpu = v["has_igpu"].as_bool().unwrap_or(false);
+    let ram_total_gb = v["ram_total_gb"].as_f64().unwrap_or(0.0);
+    let ram_free_gb = v["ram_free_gb"].as_f64().unwrap_or(0.0);
+    let pagefile_gb = v["pagefile_gb"].as_f64().unwrap_or(0.0);
+    let c_free_gb = v["c_free_gb"].as_f64().unwrap_or(0.0);
+    let d_free_gb = v["d_free_gb"].as_f64().unwrap_or(0.0);
+    let dev_mode = v["dev_mode"].as_i64().unwrap_or(0) == 1;
+    let hags = v["hags"].as_i64().unwrap_or(0) == 2;
+    let gpu_pref = v["gpu_pref"].as_str().unwrap_or("");
+    let overlays = v["overlays"].as_str().unwrap_or("").trim().to_string();
+    let heap_txt = v["heap_txt"].as_str().unwrap_or("");
+
+    let game_found = Path::new(&game_dir)
+        .join("game_scarlett_master.exe")
+        .exists();
+    let larp_found = larp_exe.exists();
+    let sr_dir = PathBuf::from(&runtime_root).join("bin").join("shader-replace");
+    let (sr_count, _) = count_files_and_bytes(&sr_dir);
+
+    let resolved_cache = if !cache_dir.trim().is_empty() {
+        PathBuf::from(cache_dir.trim())
+    } else {
+        PathBuf::from(&runtime_root).join("cache")
+    };
+    let cache_size_mb = dir_size_bytes(&resolved_cache) / (1024 * 1024);
+
+    let mut running = false;
+    if let Ok(mut guard) = state.game_pid.lock() {
+        if let Some(pid) = *guard {
+            let alive = run_ps(&format!(
+                "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ '1' }} else {{ '0' }}"
+            ));
+            if alive == "1" {
+                running = true;
+            } else {
+                *guard = None;
+            }
+        }
+    }
+
+    // Build rich System diagnostic checks
+    let mut checks: Vec<SystemCheckItem> = Vec::new();
+
+    checks.push(SystemCheckItem {
+        id: "gpu_driver".into(),
+        title: "Graphics Driver".into(),
+        status: "ok".into(),
+        detail: format!("{gpu_name} · Driver {gpu_driver}"),
+        fix_action: None,
+        fix_label: None,
+    });
+
+    checks.push(SystemCheckItem {
+        id: "game_files".into(),
+        title: "Game Files".into(),
+        status: if game_found { "ok" } else { "problem" }.into(),
+        detail: if game_found {
+            format!("Found game_scarlett_master.exe in {game_dir}")
+        } else {
+            format!("Missing game_scarlett_master.exe in {game_dir}")
+        },
+        fix_action: if game_found {
+            None
+        } else {
+            Some("pick_game".into())
+        },
+        fix_label: if game_found {
+            None
+        } else {
+            Some("Select Game Folder".into())
+        },
+    });
+
+    checks.push(SystemCheckItem {
+        id: "shader_replace".into(),
+        title: "Replacement Shaders".into(),
+        status: if sr_count > 0 { "ok" } else { "warn" }.into(),
+        detail: if sr_count > 0 {
+            format!("{sr_count} optimized DXIL replacement shaders ready.")
+        } else {
+            "No replacement shaders in bin\\shader-replace\\.".into()
+        },
+        fix_action: None,
+        fix_label: None,
+    });
+
+    let heap_ok = heap_txt.contains("1024") || heap_txt.contains("2048");
+    checks.push(SystemCheckItem {
+        id: "nv_heap".into(),
+        title: "NVIDIA Shader Heap".into(),
+        status: if heap_ok { "ok" } else { "warn" }.into(),
+        detail: if heap_ok {
+            "Expanded shader heap active in driver profile (prevents 0x887A0005 crashes).".into()
+        } else {
+            "Default 512 MiB driver heap. Raising to 1024 MiB prevents GPU device-lost crashes.".into()
+        },
+        fix_action: if heap_ok {
+            None
+        } else {
+            Some("set_heap_1024".into())
+        },
+        fix_label: if heap_ok {
+            None
+        } else {
+            Some("Set 1024 MiB (Admin)".into())
+        },
+    });
+
+    checks.push(SystemCheckItem {
+        id: "dev_mode".into(),
+        title: "Windows Developer Mode".into(),
+        status: if dev_mode { "ok" } else { "warn" }.into(),
+        detail: if dev_mode {
+            "Enabled — reduces background driver shader stutter.".into()
+        } else {
+            "Off — enabling Developer Mode reduces D3D12 shader validation overhead.".into()
+        },
+        fix_action: None,
+        fix_label: None,
+    });
+
+    checks.push(SystemCheckItem {
+        id: "hags".into(),
+        title: "Hardware GPU Scheduling".into(),
+        status: if hags { "ok" } else { "warn" }.into(),
+        detail: if hags {
+            "Hardware-accelerated GPU scheduling is ON (required for DLSS Frame Gen).".into()
+        } else {
+            "Hardware-accelerated GPU scheduling is OFF. Turn it on in Windows Graphics Settings for Frame Gen.".into()
+        },
+        fix_action: None,
+        fix_label: None,
+    });
+
+    let gpu_pref_ok = gpu_pref.contains("GpuPreference=2");
+    if has_igpu || !gpu_pref_ok {
+        checks.push(SystemCheckItem {
+            id: "gpu_pref".into(),
+            title: "High-Performance GPU Routing".into(),
+            status: if gpu_pref_ok { "ok" } else { "warn" }.into(),
+            detail: if gpu_pref_ok {
+                "Runtime is pinned to your dedicated GPU (High Performance).".into()
+            } else {
+                "Windows may pick integrated graphics. Pin runtime to High Performance GPU.".into()
+            },
+            fix_action: if gpu_pref_ok {
+                None
+            } else {
+                Some("set_high_perf_gpu".into())
+            },
+            fix_label: if gpu_pref_ok {
+                None
+            } else {
+                Some("Set High Performance".into())
+            },
+        });
+    }
+
+    let ram_ok = ram_total_gb >= 15.0;
+    checks.push(SystemCheckItem {
+        id: "ram".into(),
+        title: "System Memory (RAM)".into(),
+        status: if ram_ok { "ok" } else { "warn" }.into(),
+        detail: if ram_ok {
+            format!("{ram_total_gb:.1} GB installed ({ram_free_gb:.1} GB free).")
+        } else {
+            format!("{ram_total_gb:.1} GB installed ({ram_free_gb:.1} GB free). Whiskey <=12 GB RAM Mode & UI Asset Cache are strongly recommended.")
+        },
+        fix_action: if ram_ok {
+            None
+        } else {
+            Some("apply_whiskey_6_12".into())
+        },
+        fix_label: if ram_ok {
+            None
+        } else {
+            Some("Apply 12 GB Tuning".into())
+        },
+    });
+
+    let pf_ok = pagefile_gb >= 12.0;
+    checks.push(SystemCheckItem {
+        id: "pagefile".into(),
+        title: "Windows Pagefile".into(),
+        status: if pf_ok { "ok" } else { "problem" }.into(),
+        detail: if pf_ok {
+            format!(
+                "{pagefile_gb:.1} GB active ({:.1} GB total commit with RAM).",
+                ram_total_gb + pagefile_gb
+            )
+        } else {
+            format!(
+                "{pagefile_gb:.1} GB active. Set at least 16–24 GB on an internal SSD to prevent OOM crashes."
+            )
+        },
+        fix_action: if pf_ok {
+            None
+        } else {
+            Some("open_pagefile".into())
+        },
+        fix_label: if pf_ok {
+            None
+        } else {
+            Some("Open Virtual Memory".into())
+        },
+    });
+
+    if !overlays.is_empty() {
+        checks.push(SystemCheckItem {
+            id: "overlays".into(),
+            title: "Background Overlays".into(),
+            status: "warn".into(),
+            detail: format!(
+                "Running: {overlays}. Overlays hook D3D12 and eat RAM/VRAM — trim them before playing."
+            ),
+            fix_action: Some("trim_ram".into()),
+            fix_label: Some("Trim Background Bloat".into()),
+        });
+    } else {
+        checks.push(SystemCheckItem {
+            id: "overlays".into(),
+            title: "Background Overlays".into(),
+            status: "ok".into(),
+            detail: "No heavy game overlays detected running.".into(),
+            fix_action: None,
+            fix_label: None,
+        });
+    }
+
+    let vram_ok = gpu_vram_gb >= 8.0;
+    checks.push(SystemCheckItem {
+        id: "vram".into(),
+        title: "GPU Video Memory (VRAM)".into(),
+        status: if vram_ok { "ok" } else { "warn" }.into(),
+        detail: if vram_ok {
+            format!("{gpu_vram_gb:.1} GB VRAM available.")
+        } else {
+            format!("{gpu_vram_gb:.1} GB VRAM. Enable 6 GB VRAM Optimization, Series S profile, and Balanced Shader/RT tuning.")
+        },
+        fix_action: if vram_ok {
+            None
+        } else {
+            Some("apply_whiskey_6_12".into())
+        },
+        fix_label: if vram_ok {
+            None
+        } else {
+            Some("Use 6 GB Settings".into())
+        },
+    });
+
+    let issues_count = checks.iter().filter(|c| c.status != "ok").count();
+
+    SystemInfo {
+        version: CURRENT_VERSION.to_string(),
+        gpu_name,
+        gpu_vram_gb,
+        gpu_driver,
+        ram_total_gb,
+        ram_free_gb,
+        pagefile_gb,
+        cpu_threads: std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8),
+        c_free_gb,
+        d_free_gb,
+        cache_size_mb,
+        game_found,
+        larp_found,
+        game_running: running,
+        issues_count,
+        checks,
+    }
+}
+
+#[tauri::command]
+fn pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
+    let mut dlg = rfd::FileDialog::new().set_title(&title);
+    if let Some(dir) = initial_dir {
+        let p = PathBuf::from(&dir);
+        if p.exists() {
+            dlg = dlg.set_directory(p);
+        }
+    }
+    dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn pick_file(
+    title: String,
+    filter_name: String,
+    extensions: Vec<String>,
+    initial_dir: Option<String>,
+) -> Option<String> {
+    let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
+    let mut dlg = rfd::FileDialog::new()
+        .set_title(&title)
+        .add_filter(&filter_name, &ext_refs);
+    if let Some(dir) = initial_dir {
+        let p = PathBuf::from(&dir);
+        if p.exists() {
+            dlg = dlg.set_directory(p);
+        }
+    }
+    dlg.pick_file().map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn open_in_explorer(path: String) -> ActionResult {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        let _ = fs::create_dir_all(&p);
+    }
+    match Command::new("explorer.exe").arg(&p).spawn() {
+        Ok(_) => ActionResult {
+            ok: true,
+            message: format!("Opened {}", p.display()),
+        },
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Could not open Explorer: {e}"),
+        },
+    }
+}
+
+#[tauri::command]
+fn open_url(url: String) -> ActionResult {
+    let u = url.replace('\'', "''");
+    let _ = run_ps(&format!("Start-Process '{u}'"));
+    ActionResult {
+        ok: true,
+        message: "Opened link in browser".into(),
+    }
+}
+
+#[tauri::command]
+fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> ActionResult {
+    let root = PathBuf::from(&cfg.runtime_root);
+    let larp_exe = root.join("bin").join("larp.exe");
+    if !larp_exe.exists() {
+        return ActionResult {
+            ok: false,
+            message: format!("Runtime binary not found at {}", larp_exe.display()),
+        };
+    }
+    let game_exe = PathBuf::from(&cfg.game_dir).join("game_scarlett_master.exe");
+    if !game_exe.exists() {
+        return ActionResult {
+            ok: false,
+            message: format!("game_scarlett_master.exe not found in {}", cfg.game_dir),
+        };
+    }
+
+    let cache_dir = resolve_cache_dir(&cfg);
+    let data_dir = resolve_data_dir(&cfg);
+    let logs_dir = root.join("logs");
+    let _ = fs::create_dir_all(&cache_dir);
+    let _ = fs::create_dir_all(&data_dir);
+    let _ = fs::create_dir_all(&logs_dir);
+
+    let mut cmd = Command::new(&larp_exe);
+    cmd.current_dir(&root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    cmd.arg("run").arg(&game_exe).arg("--execute");
+    if cfg.console == "series-s" {
+        cmd.args(["--console", "series-s"]);
+    }
+    if cfg.stream_budget != "Auto" && cfg.stream_budget != "default" {
+        if let Ok(mb) = cfg.stream_budget.trim().parse::<u32>() {
+            if mb >= 1024 {
+                cmd.args(["--stream-budget", &mb.to_string()]);
+            }
+        }
+    }
+    cmd.arg("--");
+    if cfg.skip_intro {
+        cmd.arg("-skipToIIS");
+    }
+
+    // Core paths
+    cmd.env("LARP_GAME_DIR", &cfg.game_dir);
+    cmd.env("LARP_CACHE_DIR", &cache_dir);
+    cmd.env("LARP_DATA_DIR", &data_dir);
+    cmd.env("LARP_DLSS_PATH", root.join("bin").join("dlss"));
+    cmd.env("LARP_FSR_PATH", root.join("bin").join("fsr"));
+    if !cfg.streamline_dir.trim().is_empty() {
+        cmd.env("LARP_STREAMLINE_DIR", cfg.streamline_dir.trim());
+    }
+    if !cfg.controls_ini.trim().is_empty() {
+        cmd.env("LARP_CONTROLS_INI", cfg.controls_ini.trim());
+    }
+    let sr_dir = root.join("bin").join("shader-replace");
+    if sr_dir.exists() {
+        cmd.env("LARP_SHADER_REPLACE", &sr_dir);
+    }
+
+    // Game & Language
+    if cfg.language != "default" {
+        cmd.env("LARP_LANGUAGE", &cfg.language);
+    }
+    if cfg.first_person {
+        cmd.env("LARP_FIRST_PERSON", "on");
+    }
+
+    // Graphics & HUD
+    cmd.env("LARP_RESOLUTION", &cfg.resolution);
+    cmd.env("LARP_DISPLAY_MODE", &cfg.display_mode);
+    if cfg.display_mode == "borderless" {
+        cmd.env("LARP_BORDERLESS_EXACT", "1");
+    }
+    if cfg.stretch {
+        cmd.env("LARP_STRETCH", "1");
+    }
+    if cfg.hdr {
+        cmd.env("LARP_HDR", "1");
+        cmd.env("LARP_HDR_PAPER_WHITE", &cfg.hdr_paper_white);
+    }
+    if cfg.hud_placement != "default" {
+        cmd.env("LARP_HUD_PLACEMENT", &cfg.hud_placement);
+    }
+    if cfg.hud_scale != "default" {
+        cmd.env("LARP_HUD_SCALE", &cfg.hud_scale);
+    }
+    cmd.env("LARP_PERF_OVERLAY", &cfg.perf_overlay);
+    cmd.env("LARP_PANEL_CORNER", &cfg.panel_corner);
+    cmd.env("LARP_PANEL_SCALE", &cfg.panel_scale);
+    cmd.env("LARP_PANEL_OPACITY", &cfg.panel_opacity);
+    cmd.env("LARP_PANEL_COLOR", &cfg.panel_color);
+    cmd.env("LARP_NO_ADVISOR", if cfg.advisor { "0" } else { "1" });
+    if cfg.motion_blur != "default" {
+        cmd.env("LARP_MOTION_BLUR", &cfg.motion_blur);
+    }
+    if cfg.exposure != "default" {
+        cmd.env("LARP_EXPOSURE", &cfg.exposure);
+    }
+
+    // Upscaling & Frame Gen
+    let fps_val = if cfg.fps_cap.eq_ignore_ascii_case("Uncap") {
+        "240"
+    } else {
+        &cfg.fps_cap
+    };
+    cmd.env("LARP_FRAME_RATE", fps_val);
+    cmd.env("LARP_UPSCALER", &cfg.upscaler);
+    if cfg.upscaler != "off" {
+        cmd.env("LARP_UPSCALER_SCALE", &cfg.upscaler_scale);
+    }
+    if cfg.upscaler == "dlss" && cfg.dlss_preset != "Default" {
+        cmd.env("LARP_DLSS_PRESET", &cfg.dlss_preset);
+    }
+    cmd.env(
+        "LARP_SHARPENING",
+        if cfg.sharpening == "off" { "0" } else { &cfg.sharpening },
+    );
+    cmd.env("LARP_REFLEX", &cfg.reflex);
+    cmd.env("LARP_TEXTURE_DETAIL", &cfg.texture_detail);
+
+    cmd.env("LARP_FRAME_GENERATION", &cfg.frame_gen);
+    if cfg.frame_gen != "off" {
+        cmd.env("LARP_FRAME_GENERATOR", &cfg.frame_generator);
+        cmd.env("LARP_FG_BACKEND", &cfg.fg_backend);
+        cmd.env("LARP_PRESENT_QUEUE", "1");
+    }
+    cmd.env("LARP_MFG_UNLOCKER", if cfg.mfg_unlocker { "1" } else { "0" });
+
+    // VISE toggle: only enable if installed and toggled on
+    let vise_dir = root.join("bin").join("vise");
+    if !cfg.vise_enabled {
+        cmd.env("LARP_NO_VISE", "1");
+    } else if vise_dir.exists() {
+        cmd.env("LARP_VISE_DIR", &vise_dir);
+    }
+
+    // Core runtime performance flags
+    cmd.env("LARP_KEEP_WORLD_LOAD", "1");
+    cmd.env("LARP_XMA_PRIORITY", "1");
+    cmd.env("LARP_TITLE_WATCHDOG", "0");
+    cmd.env("LARP_SEND_AS_PREPARED", "0");
+    cmd.env("LARP_HOST_FLOAT", "1");
+    cmd.env("LARP_ASYNC_RESIDENT", "1");
+    cmd.env("LARP_SHED_DXIL", "1");
+
+    // Whiskey Hardware Tuning
+    cmd.env("LARP_UI_HALF", if cfg.ui_half_res { "1" } else { "0" });
+    match cfg.shader_rt_profile.as_str() {
+        "extreme" => {
+            cmd.env("LARP_EXTREME_TUNE", "1");
+        }
+        "balanced" => {
+            if cfg.optimize_6gb_vram {
+                cmd.env("LARP_TIER_A_TUNE", "1");
+            }
+        }
+        _ => {}
+    }
+    if cfg.vol_raymarch_low {
+        cmd.env("LARP_VOL_RAYMARCH_LOW", "1");
+    }
+    if cfg.alpha_trans_low {
+        cmd.env("LARP_ALPHA_TRANS_LOW", "1");
+    }
+    if cfg.rt_fast_trace {
+        cmd.env("LARP_RT_TLAS_FAST_TRACE", "1");
+    }
+    if let Ok(mb) = cfg.inflate_cache_mb.trim().parse::<u32>() {
+        cmd.env("LARP_INFLATE_CACHE_MB", mb.to_string());
+    }
+    if cfg.kept_mips_mb != "Auto" {
+        if let Ok(mb) = cfg.kept_mips_mb.trim().parse::<u32>() {
+            cmd.env("LARP_KEPT_MIPS_MB", mb.to_string());
+        }
+    }
+    if cfg.whiskey_low_ram_12gb {
+        cmd.env("LARP_WHISKEY_LOW_RAM", "1");
+        cmd.env("LARP_DRIVER_CACHE_QUIET", "1");
+        cmd.env("LARP_DSTORAGE_STAGING_MB", "64");
+        cmd.env("LARP_DSTORAGE_WORKERS", "4");
+        cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
+    }
+
+    // Controls
+    cmd.env("LARP_CONTROLS", &cfg.controls_mode);
+    cmd.env("LARP_PROMPTS", &cfg.prompts);
+    cmd.env("LARP_MOUSE_SENS", &cfg.mouse_sens);
+    cmd.env("LARP_MOUSE_INVERT_Y", if cfg.invert_y { "1" } else { "0" });
+    cmd.env(
+        "LARP_WHEEL_SCROLL_INVERT",
+        if cfg.wheel_invert { "1" } else { "0" },
+    );
+    cmd.env("LARP_VEHICLE_AUTO_CENTER", &cfg.vehicle_auto_center);
+    if cfg.hide_pad_cursor {
+        cmd.env("LARP_HIDE_PAD_CURSOR", "1");
+    }
+    if cfg.dualsense {
+        cmd.env("LARP_DS_TRIGGERS", "1");
+        cmd.env("LARP_DS_HAPTICS", "1");
+        cmd.env("LARP_DS_TRIGGER_STRENGTH", &cfg.ds_trigger_strength);
+        cmd.env("LARP_DS_LIGHTBAR", &cfg.ds_lightbar);
+        cmd.env("LARP_HAPTICS_GAIN_DB", &cfg.haptics_gain);
+    } else {
+        cmd.env("LARP_DUALSENSE", "0");
+        cmd.env("LARP_DS_TRIGGERS", "0");
+        cmd.env("LARP_DS_HAPTICS", "0");
+    }
+
+    // Advanced
+    if cfg.no_tearing {
+        cmd.env("LARP_NO_TEARING", "1");
+    }
+    if cfg.trainer {
+        cmd.env("LARP_TRAINER", "1");
+    }
+    if let Ok(af) = cfg.force_af.parse::<u32>() {
+        if af > 0 {
+            cmd.env("LARP_FORCE_AF", af.to_string());
+        }
+    }
+
+    // Custom switches
+    for line in cfg.extra_switches.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let full_key = if key.starts_with("LARP_") {
+                key.to_string()
+            } else {
+                format!("LARP_{key}")
+            };
+            cmd.env(full_key, v.trim());
+        }
+    }
+
+    let log_file_path = logs_dir.join("play.log");
+    if let Ok(log_file) = fs::File::create(&log_file_path) {
+        if let Ok(err_file) = log_file.try_clone() {
+            cmd.stdout(log_file).stderr(err_file);
+        }
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            *state.game_pid.lock().unwrap() = Some(pid);
+            let _ = save_config(cfg.clone());
+
+            match cfg.after_launch.as_str() {
+                "close" => app.exit(0),
+                "minimize" => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.minimize();
+                    }
+                }
+                _ => {}
+            }
+
+            ActionResult {
+                ok: true,
+                message: format!("Game started (PID {pid})"),
+            }
+        }
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Failed to start runtime: {e}"),
+        },
+    }
+}
+
+#[tauri::command]
+fn stop_game(state: State<AppState>) -> ActionResult {
+    let mut guard = state.game_pid.lock().unwrap();
+    if let Some(pid) = guard.take() {
+        let _ = run_ps(&format!(
+            "Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"
+        ));
+        return ActionResult {
+            ok: true,
+            message: format!("Stopped process {pid}"),
+        };
+    }
+    let _ = run_ps("Stop-Process -Name larp -Force -ErrorAction SilentlyContinue");
+    ActionResult {
+        ok: true,
+        message: "Stopped game runtime".into(),
+    }
+}
+
+// ---------------- Prepare Shaders ----------------
+
+fn parse_prepare_line(line: &str, st: &mut PrepareStatus) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    // Strip ANSI escape sequences for clean UI display
+    let mut clean = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                while let Some(&nc) = chars.next().as_ref() {
+                    if ('@'..='~').contains(&nc) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            clean.push(c);
+        }
+    }
+    let clean = clean.trim().to_string();
+    if clean.is_empty() {
+        return;
+    }
+    st.last_line = clean.clone();
+
+    // Parse "queued=60619" or "listed=60619"
+    for token in clean.split_whitespace() {
+        if let Some(v) = token.strip_prefix("queued=").or_else(|| token.strip_prefix("listed=")) {
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(tot) = digits.parse::<u32>() {
+                if tot > st.total {
+                    st.total = tot;
+                }
+            }
+        } else if let Some(v) = token.strip_prefix("made=").or_else(|| token.strip_prefix("done=")) {
+            let digits: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(cur) = digits.parse::<u32>() {
+                if cur > st.compiled {
+                    st.compiled = cur;
+                }
+            }
+        } else if let Some((a, b)) = token.split_once('/') {
+            let a_clean: String = a.chars().filter(|c| c.is_ascii_digit()).collect();
+            let b_clean: String = b.chars().filter(|c| c.is_ascii_digit()).collect();
+            if let (Ok(cur), Ok(tot)) = (a_clean.parse::<u32>(), b_clean.parse::<u32>()) {
+                if tot > 10 && cur <= tot {
+                    st.compiled = cur;
+                    st.total = tot;
+                }
+            }
+        }
+    }
+
+    if st.total > 0 {
+        st.percent = ((st.compiled as f32 / st.total as f32) * 100.0).clamp(3.0, 99.0);
+    } else {
+        st.percent = (st.percent + 0.4).min(92.0);
+    }
+}
+
+#[tauri::command]
+fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionResult {
+    {
+        let st = state.prepare_status.lock().unwrap();
+        if st.running {
+            return ActionResult {
+                ok: false,
+                message: "Shader preparation is already running.".into(),
+            };
+        }
+    }
+
+    let root = PathBuf::from(&cfg.runtime_root);
+    let larp_exe = root.join("bin").join("larp.exe");
+    let game_exe = PathBuf::from(&cfg.game_dir).join("game_scarlett_master.exe");
+    if !larp_exe.exists() {
+        return ActionResult {
+            ok: false,
+            message: "bin\\larp.exe not found".into(),
+        };
+    }
+    if !game_exe.exists() {
+        return ActionResult {
+            ok: false,
+            message: "game_scarlett_master.exe not found".into(),
+        };
+    }
+
+    let cache_dir = resolve_cache_dir(&cfg);
+    let data_dir = resolve_data_dir(&cfg);
+    let _ = fs::create_dir_all(&cache_dir);
+    let _ = fs::create_dir_all(&data_dir);
+
+    let mut cmd = Command::new(&larp_exe);
+    cmd.current_dir(&root);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.arg("run").arg(&game_exe).arg("--execute");
+    if cfg.console == "series-s" {
+        cmd.args(["--console", "series-s"]);
+    }
+    cmd.env("LARP_PRELOAD", "1")
+        .env("LARP_GAME_DIR", &cfg.game_dir)
+        .env("LARP_CACHE_DIR", &cache_dir)
+        .env("LARP_DATA_DIR", &data_dir)
+        .env("LARP_DLSS_PATH", root.join("bin").join("dlss"))
+        .env("LARP_FSR_PATH", root.join("bin").join("fsr"))
+        .env("LARP_RESOLUTION", &cfg.resolution)
+        .env("LARP_UPSCALER", &cfg.upscaler)
+        .env("LARP_TEXTURE_DETAIL", &cfg.texture_detail)
+        .env("LARP_UI_HALF", if cfg.ui_half_res { "1" } else { "0" })
+        .env("LARP_HOST_FLOAT", "1")
+        .env("LARP_SHED_DXIL", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let sr_dir = root.join("bin").join("shader-replace");
+    if sr_dir.exists() {
+        cmd.env("LARP_SHADER_REPLACE", &sr_dir);
+    }
+    if cfg.whiskey_low_ram_12gb {
+        cmd.env("LARP_WHISKEY_LOW_RAM", "1");
+        cmd.env("LARP_DRIVER_CACHE_QUIET", "1");
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return ActionResult {
+                ok: false,
+                message: format!("Failed to start shader prep: {e}"),
+            };
+        }
+    };
+
+    let pid = child.id();
+    let now = Instant::now();
+    *state.prepare_pid.lock().unwrap() = Some(pid);
+    *state.prepare_started.lock().unwrap() = Some(now);
+    {
+        let mut st = state.prepare_status.lock().unwrap();
+        *st = PrepareStatus {
+            running: true,
+            done: false,
+            ok: false,
+            compiled: 0,
+            total: 0,
+            percent: 2.0,
+            elapsed_sec: 0,
+            last_line: "Loading pipeline catalog (LARP_PRELOAD=1)...".into(),
+            summary: String::new(),
+        };
+    }
+
+    let status_arc = Arc::clone(&state.prepare_status);
+    let pid_arc = Arc::clone(&state.prepare_pid);
+    let started_arc = Arc::clone(&state.prepare_started);
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    if let Some(out) = stdout {
+        let st_clone = Arc::clone(&status_arc);
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().flatten() {
+                let mut st = st_clone.lock().unwrap();
+                parse_prepare_line(&line, &mut st);
+            }
+        });
+    }
+    if let Some(err) = stderr {
+        let st_clone = Arc::clone(&status_arc);
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().flatten() {
+                let mut st = st_clone.lock().unwrap();
+                parse_prepare_line(&line, &mut st);
+            }
+        });
+    }
+
+    std::thread::spawn(move || {
+        let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        *pid_arc.lock().unwrap() = None;
+        *started_arc.lock().unwrap() = None;
+        let elapsed = now.elapsed().as_secs();
+        let mut st = status_arc.lock().unwrap();
+        st.running = false;
+        st.done = true;
+        st.ok = exit_ok;
+        st.elapsed_sec = elapsed;
+        if exit_ok {
+            st.percent = 100.0;
+            st.summary = format!("Shaders prepared cleanly in {}s.", elapsed);
+        } else {
+            st.summary = "Shader preparation stopped or cancelled.".into();
+        }
+    });
+
+    ActionResult {
+        ok: true,
+        message: "Shader preparation started".into(),
+    }
+}
+
+#[tauri::command]
+fn get_prepare_status(state: State<AppState>) -> PrepareStatus {
+    let mut st = state.prepare_status.lock().unwrap().clone();
+    if st.running {
+        if let Some(t0) = *state.prepare_started.lock().unwrap() {
+            st.elapsed_sec = t0.elapsed().as_secs();
+        }
+    }
+    st
+}
+
+#[tauri::command]
+fn cancel_prepare_shaders(state: State<AppState>) -> ActionResult {
+    if let Some(pid) = state.prepare_pid.lock().unwrap().take() {
+        let _ = run_ps(&format!(
+            "Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"
+        ));
+    }
+    let mut st = state.prepare_status.lock().unwrap();
+    st.running = false;
+    st.done = true;
+    st.ok = false;
+    st.summary = "Cancelled by user.".into();
+    ActionResult {
+        ok: true,
+        message: "Cancelled shader preparation".into(),
+    }
+}
+
+// ---------------- System Fixes ----------------
+
+#[tauri::command]
+fn set_high_perf_gpu(runtime_root: String) -> ActionResult {
+    let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
+    let p = larp_exe.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "New-Item -Path 'HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences' -Name '{p}' -Value 'GpuPreference=2;'"
+    );
+    let _ = run_ps(&ps);
+    ActionResult {
+        ok: true,
+        message: "High Performance GPU preference saved for runtime".into(),
+    }
+}
+
+#[tauri::command]
+fn set_shader_heap(runtime_root: String, mb: u32) -> ActionResult {
+    let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
+    if !larp_exe.exists() {
+        return ActionResult {
+            ok: false,
+            message: "bin\\larp.exe not found".into(),
+        };
+    }
+    let p = larp_exe.to_string_lossy().replace('\'', "''");
+    let ps = format!(
+        "Start-Process -FilePath '{p}' -ArgumentList 'nv-profile','--mb','{mb}' -Verb RunAs -Wait"
+    );
+    let _ = run_ps(&ps);
+    ActionResult {
+        ok: true,
+        message: format!("NVIDIA Shader Heap set to {mb} MiB"),
+    }
+}
+
+#[tauri::command]
+fn open_pagefile_settings() -> ActionResult {
+    let _ = run_ps("Start-Process -FilePath 'SystemPropertiesPerformance.exe' -Verb RunAs");
+    ActionResult {
+        ok: true,
+        message: "Opened Windows Virtual Memory settings".into(),
+    }
+}
+
+#[tauri::command]
+fn trim_background_ram() -> ActionResult {
+    let ps = r#"
+$targets = @('NVIDIA Overlay', 'WidgetBoard', 'wallpaper64')
+$freed = 0
+$killed = @()
+foreach ($t in $targets) {
+  $procs = Get-Process -Name $t -ErrorAction SilentlyContinue
+  if ($procs) {
+    $mb = [math]::Round(($procs | Measure-Object WorkingSet64 -Sum).Sum / 1MB, 0)
+    Stop-Process -Name $t -Force -ErrorAction SilentlyContinue
+    $freed += $mb
+    $killed += "$t (${mb} MB)"
+  }
+}
+if ($killed.Count -eq 0) { 'No optional background bloat running.' } else { "Freed ~${freed} MB ($($killed -join ', '))" }
+"#;
+    let msg = run_ps(ps);
+    ActionResult { ok: true, message: msg }
+}
+
+// ---------------- Add-ons (VISE & MFG Unlocker) ----------------
+
+fn addon_dir(runtime_root: &str, addon_id: &str) -> PathBuf {
+    let sub = match addon_id {
+        "vise" => "vise",
+        _ => "mfg",
+    };
+    PathBuf::from(runtime_root).join("bin").join(sub)
+}
+
+#[tauri::command]
+fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
+    let defs = [
+        ("mfg", "MFG Unlocker"),
+        ("vise", "VISE Script Extender"),
+    ];
+    let mut out = Vec::new();
+    for (id, name) in defs {
+        let dir = addon_dir(&runtime_root, id);
+        let (files_count, bytes) = count_files_and_bytes(&dir);
+        let meta_path = dir.join(".whiskey-addon.json");
+        let version = fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["version"].as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| {
+                if files_count > 0 {
+                    "Installed".into()
+                } else {
+                    "Not installed".into()
+                }
+            });
+        out.push(AddonStatus {
+            id: id.into(),
+            name: name.into(),
+            installed: files_count > 0,
+            version,
+            files_count,
+            size_kb: bytes / 1024,
+            install_dir: dir.to_string_lossy().to_string(),
+        });
+    }
+    out
+}
+
+fn write_addon_meta(dir: &Path, version: &str, source: &str) {
+    let meta = serde_json::json!({
+        "version": version,
+        "source": source,
+    });
+    let _ = fs::write(dir.join(".whiskey-addon.json"), meta.to_string());
+}
+
+fn extract_zip_into(zip_path: &Path, dest_dir: &Path) -> Result<usize, String> {
+    let _ = fs::create_dir_all(dest_dir);
+    let temp = std::env::temp_dir().join(format!(
+        "whiskey-addon-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let _ = fs::create_dir_all(&temp);
+    let z = zip_path.to_string_lossy().replace('\'', "''");
+    let t = temp.to_string_lossy().replace('\'', "''");
+    let res = run_ps(&format!(
+        "try {{ Expand-Archive -LiteralPath '{z}' -DestinationPath '{t}' -Force; 'OK' }} catch {{ $_.Exception.Message }}"
+    ));
+    if res != "OK" {
+        let _ = fs::remove_dir_all(&temp);
+        return Err(format!("ZIP extract failed: {res}"));
+    }
+
+    // If zip contained a single top-level directory, unwrap it so files land directly in dest_dir
+    let entries: Vec<PathBuf> = fs::read_dir(&temp)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    let copy_root = if entries.len() == 1 && entries[0].is_dir() {
+        entries[0].clone()
+    } else {
+        temp.clone()
+    };
+
+    let count = copy_dir_recursive(&copy_root, dest_dir).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&temp);
+    Ok(count)
+}
+
+#[tauri::command]
+fn install_addon_local(
+    runtime_root: String,
+    addon_id: String,
+    file_path: String,
+) -> ActionResult {
+    let src = PathBuf::from(&file_path);
+    if !src.exists() {
+        return ActionResult {
+            ok: false,
+            message: "Selected file does not exist".into(),
+        };
+    }
+    let dest = addon_dir(&runtime_root, &addon_id);
+    let _ = fs::create_dir_all(&dest);
+    let fname = src
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "local".into());
+    let ext = src
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    if ext == "zip" {
+        match extract_zip_into(&src, &dest) {
+            Ok(n) => {
+                write_addon_meta(&dest, &fname, "local-zip");
+                ActionResult {
+                    ok: true,
+                    message: format!("Installed {n} files into {}", dest.display()),
+                }
+            }
+            Err(e) => ActionResult { ok: false, message: e },
+        }
+    } else if ext == "dll" || ext == "asi" {
+        let target = dest.join(&fname);
+        match fs::copy(&src, &target) {
+            Ok(_) => {
+                write_addon_meta(&dest, &fname, "local-file");
+                ActionResult {
+                    ok: true,
+                    message: format!("Installed {fname} into {}", dest.display()),
+                }
+            }
+            Err(e) => ActionResult {
+                ok: false,
+                message: format!("Copy failed: {e}"),
+            },
+        }
+    } else {
+        ActionResult {
+            ok: false,
+            message: "Please choose a .zip, .dll, or .asi package.".into(),
+        }
+    }
+}
+
+#[tauri::command]
+fn update_addon_online(runtime_root: String, addon_id: String) -> ActionResult {
+    let repo = match addon_id.as_str() {
+        "vise" => "letilav0/VISE",
+        "mfg" => "dashdogy/MFG-Unlocker",
+        _ => {
+            return ActionResult {
+                ok: false,
+                message: "Unknown add-on".into(),
+            }
+        }
+    };
+    let dest = addon_dir(&runtime_root, &addon_id);
+    let dest_esc = dest.to_string_lossy().replace('\'', "''");
+
+    let ps = format!(
+        r#"
+try {{
+  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{repo}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  $asset = $rel.assets | Where-Object {{ $_.name -match '\.zip$' }} | Select-Object -First 1
+  if (-not $asset) {{ $asset = $rel.assets | Where-Object {{ $_.name -match '\.dll$' }} | Select-Object -First 1 }}
+  if (-not $asset) {{ throw 'No downloadable .zip/.dll asset found in latest release.' }}
+  $tmp = Join-Path $env:TEMP ("whiskey-" + $asset.name)
+  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  [PSCustomObject]@{{ ok = $true; tag = $rel.tag_name; file = $tmp; name = $asset.name }} | ConvertTo-Json -Compress
+}} catch {{
+  [PSCustomObject]@{{ ok = $false; error = $_.Exception.Message }} | ConvertTo-Json -Compress
+}}
+"#
+    );
+    let raw = run_ps(&ps);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    if !v["ok"].as_bool().unwrap_or(false) {
+        return ActionResult {
+            ok: false,
+            message: format!(
+                "Online update failed: {}",
+                v["error"].as_str().unwrap_or("Network error")
+            ),
+        };
+    }
+
+    let tag = v["tag"].as_str().unwrap_or("latest");
+    let file = PathBuf::from(v["file"].as_str().unwrap_or(""));
+    let _ = dest_esc;
+    let res = install_addon_local(runtime_root, addon_id.clone(), file.to_string_lossy().to_string());
+    let _ = fs::remove_file(&file);
+    if res.ok {
+        write_addon_meta(&dest, tag, repo);
+        ActionResult {
+            ok: true,
+            message: format!("Updated to {tag} from GitHub ({repo})"),
+        }
+    } else {
+        res
+    }
+}
+
+#[tauri::command]
+fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
+    let dir = addon_dir(&runtime_root, &addon_id);
+    if !dir.exists() {
+        return ActionResult {
+            ok: false,
+            message: "Add-on is not installed yet.".into(),
+        };
+    }
+    let (count, bytes) = count_files_and_bytes(&dir);
+    if count == 0 || bytes == 0 {
+        return ActionResult {
+            ok: false,
+            message: "Folder exists but no valid add-on files were found.".into(),
+        };
+    }
+    ActionResult {
+        ok: true,
+        message: format!("Verified OK: {count} files ({} KB) intact.", bytes / 1024),
+    }
+}
+
+#[tauri::command]
+fn remove_addon(runtime_root: String, addon_id: String) -> ActionResult {
+    let dir = addon_dir(&runtime_root, &addon_id);
+    if !dir.exists() {
+        return ActionResult {
+            ok: true,
+            message: "Already removed.".into(),
+        };
+    }
+    match fs::remove_dir_all(&dir) {
+        Ok(_) => ActionResult {
+            ok: true,
+            message: format!("Removed {} cleanly.", dir.display()),
+        },
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Failed to remove: {e}"),
+        },
+    }
+}
+
+// ---------------- Saves & Cache ----------------
+
+#[tauri::command]
+fn list_saves(runtime_root: String, data_dir: String) -> SavesOverview {
+    let d_root = if !data_dir.trim().is_empty() {
+        PathBuf::from(data_dir.trim())
+    } else {
+        PathBuf::from(&runtime_root).join("data")
+    };
+    let profile_dir = d_root.join("7952987A");
+    let saves_inner = profile_dir
+        .join("saves")
+        .join("0009000000000001")
+        .join("00000000-0000-0000-0000-00007952987a");
+
+    let mut slots = Vec::new();
+    if let Ok(entries) = fs::read_dir(&saves_inner) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let raw_name = entry.file_name().to_string_lossy().to_string();
+                let clean_name = raw_name
+                    .split('~')
+                    .next()
+                    .unwrap_or(&raw_name)
+                    .to_string();
+                let (_, bytes) = count_files_and_bytes(&p);
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map(format_system_time)
+                    .unwrap_or_else(|_| "—".into());
+                slots.push(SaveSlotInfo {
+                    name: clean_name,
+                    modified,
+                    size_kb: (bytes / 1024).max(1),
+                });
+            }
+        }
+    }
+    slots.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let backups_dir = PathBuf::from(&runtime_root).join("backups");
+    let backups_count = fs::read_dir(&backups_dir)
+        .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count())
+        .unwrap_or(0);
+
+    SavesOverview {
+        profile_dir: profile_dir.to_string_lossy().to_string(),
+        slots,
+        backups_count,
+    }
+}
+
+#[tauri::command]
+fn backup_saves(runtime_root: String, data_dir: String) -> ActionResult {
+    let d_root = if !data_dir.trim().is_empty() {
+        PathBuf::from(data_dir.trim())
+    } else {
+        PathBuf::from(&runtime_root).join("data")
+    };
+    let src = d_root.join("7952987A");
+    if !src.join("saves").exists() && !src.join("storage").exists() {
+        return ActionResult {
+            ok: false,
+            message: format!("No saves found in {}", src.display()),
+        };
+    }
+    let stamp = run_ps("Get-Date -Format 'yyyyMMdd-HHmmss'");
+    let dst = PathBuf::from(&runtime_root)
+        .join("backups")
+        .join(format!("save-{stamp}"));
+    let mut total = 0usize;
+    if src.join("saves").exists() {
+        match copy_dir_recursive(&src.join("saves"), &dst.join("saves")) {
+            Ok(n) => total += n,
+            Err(e) => {
+                return ActionResult {
+                    ok: false,
+                    message: format!("Backup failed (saves): {e}"),
+                };
+            }
+        }
+    }
+    if src.join("storage").exists() {
+        if let Ok(n) = copy_dir_recursive(&src.join("storage"), &dst.join("storage")) {
+            total += n;
+        }
+    }
+    ActionResult {
+        ok: true,
+        message: format!("Saved backup ({total} files) to backups\\save-{stamp}"),
+    }
+}
+
+#[tauri::command]
+fn import_saves(
+    runtime_root: String,
+    data_dir: String,
+    source_profile_dir: String,
+) -> ActionResult {
+    let picked = PathBuf::from(&source_profile_dir);
+    let d_root = if !data_dir.trim().is_empty() {
+        PathBuf::from(data_dir.trim())
+    } else {
+        PathBuf::from(&runtime_root).join("data")
+    };
+    let dst = d_root.join("7952987A");
+
+    if picked.join("0009000000000001").exists() {
+        return match copy_dir_recursive(&picked, &dst.join("saves")) {
+            Ok(n) => ActionResult {
+                ok: true,
+                message: format!("Imported {n} save files cleanly"),
+            },
+            Err(e) => ActionResult {
+                ok: false,
+                message: format!("Import failed: {e}"),
+            },
+        };
+    }
+
+    let Some(src) = resolve_profile_dir(&picked) else {
+        return ActionResult {
+            ok: false,
+            message: "No saves\\ or storage\\ found. Pick a launcher folder, data\\, or 7952987A\\ folder.".into(),
+        };
+    };
+
+    if src == dst {
+        return ActionResult {
+            ok: false,
+            message: "Source and destination save folders are the same.".into(),
+        };
+    }
+
+    let mut total = 0usize;
+    if src.join("saves").exists() {
+        match copy_dir_recursive(&src.join("saves"), &dst.join("saves")) {
+            Ok(n) => total += n,
+            Err(e) => {
+                return ActionResult {
+                    ok: false,
+                    message: format!("Import failed (saves): {e}"),
+                };
+            }
+        }
+    }
+    if src.join("storage").exists() {
+        match copy_dir_recursive(&src.join("storage"), &dst.join("storage")) {
+            Ok(n) => total += n,
+            Err(e) => {
+                return ActionResult {
+                    ok: false,
+                    message: format!("Import failed (storage): {e}"),
+                };
+            }
+        }
+    }
+
+    ActionResult {
+        ok: true,
+        message: format!("Imported {total} save & storage files cleanly"),
+    }
+}
+
+#[tauri::command]
+fn clean_old_cache(runtime_root: String, cache_dir: String) -> ActionResult {
+    let dir = if !cache_dir.trim().is_empty() {
+        PathBuf::from(cache_dir.trim())
+    } else {
+        PathBuf::from(&runtime_root).join("cache")
+    };
+    let mut removed_mb = 0u64;
+    for sub in ["dstorage", "images"] {
+        let p = dir.join(sub);
+        if p.exists() {
+            removed_mb += dir_size_bytes(&p) / (1024 * 1024);
+            let _ = fs::remove_dir_all(&p);
+        }
+    }
+    ActionResult {
+        ok: true,
+        message: format!("Cleaned temporary cache (~{removed_mb} MB freed, compiled shader pipelines preserved)."),
+    }
+}
+
+// ---------------- Console & Logs ----------------
+
+#[tauri::command]
+fn read_latest_log(runtime_root: String) -> String {
+    let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
+    if !log_path.exists() {
+        return "No logs\\play.log yet. Launch the game once to record telemetry.".into();
+    }
+    let p = log_path.to_string_lossy().replace('\'', "''");
+    run_ps(&format!(
+        "Get-Content -LiteralPath '{p}' -Tail 250 -ErrorAction SilentlyContinue"
+    ))
+}
+
+#[tauri::command]
+fn save_logs_as(runtime_root: String) -> ActionResult {
+    let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
+    if !log_path.exists() {
+        return ActionResult {
+            ok: false,
+            message: "No play.log found yet. Launch the game at least once first.".into(),
+        };
+    }
+    let stamp = run_ps("Get-Date -Format 'yyyyMMdd-HHmmss'");
+    let default_name = format!("whiskey-log-{stamp}.log");
+    let Some(target) = rfd::FileDialog::new()
+        .set_title("Save Whiskey Log")
+        .set_file_name(&default_name)
+        .add_filter("Log files", &["log", "txt"])
+        .save_file()
+    else {
+        return ActionResult {
+            ok: false,
+            message: "Save cancelled".into(),
+        };
+    };
+
+    match fs::copy(&log_path, &target) {
+        Ok(_) => ActionResult {
+            ok: true,
+            message: format!("Saved log to {}", target.display()),
+        },
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Failed to save log: {e}"),
+        },
+    }
+}
+
+// ---------------- Self-Updater ----------------
+
+#[tauri::command]
+fn check_app_update() -> UpdateCheckResult {
+    let ps = format!(
+        r#"
+try {{
+  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_REPO}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  $asset = $rel.assets | Where-Object {{ $_.name -match 'Whiskey.*\.zip$|Whiskey\.exe$' }} | Select-Object -First 1
+  [PSCustomObject]@{{
+    ok = $true
+    tag = $rel.tag_name
+    notes = $rel.body
+    html_url = $rel.html_url
+    download_url = if ($asset) {{ $asset.browser_download_url }} else {{ '' }}
+  }} | ConvertTo-Json -Compress
+}} catch {{
+  [PSCustomObject]@{{ ok = $false; error = $_.Exception.Message }} | ConvertTo-Json -Compress
+}}
+"#
+    );
+    let raw = run_ps(&ps);
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    if !v["ok"].as_bool().unwrap_or(false) {
+        return UpdateCheckResult {
+            ok: false,
+            has_update: false,
+            current_version: CURRENT_VERSION.into(),
+            latest_version: CURRENT_VERSION.into(),
+            release_notes: String::new(),
+            download_url: String::new(),
+            release_url: format!("https://github.com/{GITHUB_REPO}/releases"),
+            error: Some(
+                v["error"]
+                    .as_str()
+                    .unwrap_or("Unable to reach GitHub")
+                    .to_string(),
+            ),
+        };
+    }
+
+    let tag = v["tag"].as_str().unwrap_or(CURRENT_VERSION).trim();
+    let latest_clean = tag.trim_start_matches('v').to_string();
+    let has_update = latest_clean != CURRENT_VERSION && !latest_clean.is_empty();
+
+    UpdateCheckResult {
+        ok: true,
+        has_update,
+        current_version: CURRENT_VERSION.into(),
+        latest_version: latest_clean,
+        release_notes: v["notes"].as_str().unwrap_or("").to_string(),
+        download_url: v["download_url"].as_str().unwrap_or("").to_string(),
+        release_url: v["html_url"]
+            .as_str()
+            .unwrap_or(&format!("https://github.com/{GITHUB_REPO}/releases"))
+            .to_string(),
+        error: None,
+    }
+}
+
+#[tauri::command]
+fn apply_app_update(download_url: String, app: AppHandle) -> ActionResult {
+    if download_url.trim().is_empty() {
+        return ActionResult {
+            ok: false,
+            message: "No downloadable binary found in the latest release.".into(),
+        };
+    }
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return ActionResult {
+            ok: false,
+            message: "Cannot locate current Whiskey.exe path.".into(),
+        };
+    };
+    let pid = std::process::id();
+    let url_esc = download_url.replace('\'', "''");
+    let exe_esc = cur_exe.to_string_lossy().replace('\'', "''");
+
+    let script = format!(
+        r#"
+Start-Sleep -Seconds 1
+try {{ Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue }} catch {{}}
+$tmpZip = Join-Path $env:TEMP 'whiskey-update.pkg'
+$tmpDir = Join-Path $env:TEMP 'whiskey-update-stage'
+if (Test-Path $tmpDir) {{ Remove-Item -Recurse -Force $tmpDir }}
+Invoke-WebRequest -Uri '{url_esc}' -OutFile $tmpZip -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+if ('{url_esc}' -match '\.zip$') {{
+  Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
+  $newExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'Whiskey.exe' | Select-Object -First 1
+  if ($newExe) {{ Copy-Item -Force $newExe.FullName '{exe_esc}' }}
+}} else {{
+  Copy-Item -Force $tmpZip '{exe_esc}'
+}}
+Start-Process -FilePath '{exe_esc}'
+"#
+    );
+
+    let script_path = std::env::temp_dir().join("whiskey-self-update.ps1");
+    if let Err(e) = fs::write(&script_path, script) {
+        return ActionResult {
+            ok: false,
+            message: format!("Could not prepare updater: {e}"),
+        };
+    }
+
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        &script_path.to_string_lossy(),
+    ]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    match cmd.spawn() {
+        Ok(_) => {
+            app.exit(0);
+            ActionResult {
+                ok: true,
+                message: "Updating Whiskey and restarting...".into(),
+            }
+        }
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Failed to launch updater: {e}"),
+        },
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(AppState {
+            game_pid: Mutex::new(None),
+            prepare_pid: Arc::new(Mutex::new(None)),
+            prepare_started: Arc::new(Mutex::new(None)),
+            prepare_status: Arc::new(Mutex::new(PrepareStatus::default())),
+        })
+        .invoke_handler(tauri::generate_handler![
+            load_config,
+            save_config,
+            get_system_info,
+            pick_folder,
+            pick_file,
+            open_in_explorer,
+            open_url,
+            launch_game,
+            stop_game,
+            start_prepare_shaders,
+            get_prepare_status,
+            cancel_prepare_shaders,
+            set_high_perf_gpu,
+            set_shader_heap,
+            open_pagefile_settings,
+            trim_background_ram,
+            get_addons_status,
+            install_addon_local,
+            update_addon_online,
+            verify_addon,
+            remove_addon,
+            list_saves,
+            backup_saves,
+            import_saves,
+            clean_old_cache,
+            read_latest_log,
+            save_logs_as,
+            check_app_update,
+            apply_app_update
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Whiskey");
+}
