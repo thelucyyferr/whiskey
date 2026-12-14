@@ -1121,14 +1121,69 @@ body.popup-mode .app-shell {
 
 .popup-window-shell {
   height: 100vh;
-  padding: 22px 24px;
+  padding: 12px 22px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  background: radial-gradient(circle at top right, color-mix(in srgb, var(--accent) 12%, transparent), transparent 55%), var(--bg);
+  gap: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border-strong));
+  background:
+    radial-gradient(ellipse 80% 55% at 50% -15%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
+    linear-gradient(180deg, var(--bg-sidebar), var(--bg));
 }
 
-.popup-head {
+.popup-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+  cursor: grab;
+  -webkit-app-region: drag;
+}
+
+.popup-titlebar:active { cursor: grabbing; }
+
+.popup-tb-brand {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text-muted);
+}
+
+.popup-tb-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.tb-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-elev) 70%, transparent);
+  color: var(--text-muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.tb-btn:hover {
+  background: var(--bg-elev);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.tb-btn.close:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.popup-header-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1141,12 +1196,233 @@ body.popup-mode .app-shell {
   gap: 12px;
 }
 
+.popup-title-wrap h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+}
+
+.popup-logo-ring {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  padding: 5px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 18%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.popup-logo-ring.lg {
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  padding: 7px;
+}
+
 .popup-logo {
-  width: 34px;
-  height: 34px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
 
-.popup-window-shell .modal-actions {
+.popup-hero-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 7px;
+  padding-top: 4px;
+}
+
+.popup-hero-center h2 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.popup-hero-center p {
+  max-width: 380px;
+  line-height: 1.45;
+}
+
+.accent-pill {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
+  animation: pulseDot 1.2s ease-in-out infinite;
+}
+
+@keyframes pulseDot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
+.popup-glass-card {
+  background: color-mix(in srgb, var(--bg-card) 88%, transparent);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+}
+
+.prep-hero-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.prep-big-pct {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: var(--accent);
+}
+
+.prep-sub-count {
+  font-size: 12.2px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.progress-track.thick {
+  height: 12px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.progress-fill.shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-fill.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  animation: shimmerSlide 1.5s infinite;
+}
+
+@keyframes shimmerSlide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.loading-box.centered-load {
+  justify-content: center;
+  padding: 22px 16px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-card) 85%, transparent);
+  border: 1px solid var(--border);
+}
+
+.spinner.lg {
+  width: 20px;
+  height: 20px;
+  border-width: 2.5px;
+}
+
+.upd-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+  border: 1px solid var(--border-strong);
+}
+
+.upd-summary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.upd-summary-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.upd-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.upd-link-btn svg { width: 12px; height: 12px; }
+.upd-link-btn:hover { background: var(--accent); color: var(--accent-text); }
+
+.upd-summary-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.2px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.upd-summary-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.upd-summary-list li::before {
+  content: "•";
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.popup-footer-bar {
   margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.popup-footer-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }

@@ -1643,9 +1643,24 @@ async function closeCurrentWindow() {
   }
 }
 
+async function minimizeCurrentWindow() {
+  try {
+    const win = window.__TAURI__?.window?.getCurrentWindow?.();
+    if (win) await win.minimize();
+  } catch {}
+}
+
+function wirePopupTitlebar(containerId) {
+  const root = document.getElementById(containerId);
+  if (!root) return;
+  root.querySelectorAll(".popup-min-btn").forEach((b) => b.addEventListener("click", minimizeCurrentWindow));
+  root.querySelectorAll(".popup-close-btn").forEach((b) => b.addEventListener("click", closeCurrentWindow));
+}
+
 async function initPrepareWindow() {
   document.body.classList.add("popup-mode");
   document.getElementById("standalone-prepare").hidden = false;
+  wirePopupTitlebar("standalone-prepare");
   applyAppearance();
   applyUiLanguage();
 
@@ -1689,9 +1704,31 @@ async function initPrepareWindow() {
   document.getElementById("btn-prep-close").addEventListener("click", closeCurrentWindow);
 }
 
+function summarizeReleaseNotes(raw) {
+  if (!raw) return [];
+  const bullets = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const cleaned = trimmed
+      .replace(/^[-*•]\s*/, "")
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .trim();
+    if (cleaned.length > 6) {
+      // Keep each bullet crisp (title or first ~95 chars)
+      const short = cleaned.length > 96 ? cleaned.slice(0, 93).trimEnd() + "…" : cleaned;
+      bullets.push(short);
+      if (bullets.length >= 4) break;
+    }
+  }
+  return bullets;
+}
+
 async function initUpdateWindow() {
   document.body.classList.add("popup-mode");
   document.getElementById("standalone-update").hidden = false;
+  wirePopupTitlebar("standalone-update");
   applyAppearance();
   applyUiLanguage();
 
@@ -1700,20 +1737,31 @@ async function initUpdateWindow() {
   const loadingBox = document.getElementById("upd-loading");
   const loadingTxt = document.getElementById("upd-loading-text");
   const body = document.getElementById("upd-body");
-  const notes = document.getElementById("upd-notes");
+  const notesWrap = document.getElementById("upd-notes-wrap");
+  const notesList = document.getElementById("upd-notes");
+  const summaryLbl = document.getElementById("upd-summary-label");
+  const releaseBtn = document.getElementById("btn-upd-release");
+  const releaseBtnTxt = document.getElementById("btn-upd-release-txt");
   const dlBox = document.getElementById("upd-downloading");
   const btnNow = document.getElementById("btn-upd-now");
   const btnLater = document.getElementById("btn-upd-later");
 
+  let latestReleaseUrl = "https://github.com/thelucyyferr/whiskey/releases";
   title.textContent = t("checking_upd");
   loadingTxt.textContent = t("contacting_gh");
+  summaryLbl.textContent = cfg.ui_lang === "id" ? "Ringkasan Update" : "What's New";
+  releaseBtnTxt.textContent = cfg.ui_lang === "id" ? "Buka Releases" : "View Release";
   btnLater.textContent = t("close");
   btnNow.textContent = t("upd_now");
+
+  releaseBtn.addEventListener("click", async () => {
+    await invoke("open_url", { url: latestReleaseUrl });
+  });
 
   btnLater.addEventListener("click", closeCurrentWindow);
   btnNow.addEventListener("click", async () => {
     if (!pendingUpdateUrl) {
-      await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey/releases" });
+      await invoke("open_url", { url: latestReleaseUrl });
       await closeCurrentWindow();
       return;
     }
@@ -1742,12 +1790,19 @@ async function initUpdateWindow() {
     return;
   }
 
+  latestReleaseUrl = res.release_url || latestReleaseUrl;
+
   if (!res.has_update) {
     title.textContent = t("up_to_date");
     badge.textContent = `v${res.current_version}`;
     body.textContent = cfg.ui_lang === "id"
       ? `Kamu sudah memakai versi Whiskey terbaru (v${res.current_version}).`
       : `You're already running the latest Whiskey release (v${res.current_version}).`;
+    const bullets = summarizeReleaseNotes(res.release_notes);
+    if (bullets.length) {
+      notesList.innerHTML = bullets.map((b) => `<li><span>${b.replace(/</g, "&lt;")}</span></li>`).join("");
+      notesWrap.hidden = false;
+    }
     btnLater.textContent = t("done");
   } else {
     pendingUpdateUrl = res.download_url || "";
@@ -1756,9 +1811,10 @@ async function initUpdateWindow() {
     body.textContent = cfg.ui_lang === "id"
       ? "Versi Whiskey terbaru sudah tersedia. Mau update sekarang?"
       : "A newer version of Whiskey is ready. Would you like to update now?";
-    if (res.release_notes) {
-      notes.textContent = res.release_notes;
-      notes.hidden = false;
+    const bullets = summarizeReleaseNotes(res.release_notes);
+    if (bullets.length) {
+      notesList.innerHTML = bullets.map((b) => `<li><span>${b.replace(/</g, "&lt;")}</span></li>`).join("");
+      notesWrap.hidden = false;
     }
     btnNow.hidden = false;
     btnLater.textContent = t("upd_later");

@@ -1504,14 +1504,14 @@ async fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
             "Whiskey — Preparing Shaders",
             "prepare",
             500.0,
-            340.0,
+            350.0,
         ),
         "update" => (
             "whiskey-update",
             "Whiskey — Check Update",
             "update",
             500.0,
-            400.0,
+            455.0,
         ),
         _ => {
             return ActionResult {
@@ -1536,6 +1536,8 @@ async fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
         .title(title)
         .inner_size(w, h)
         .resizable(false)
+        .decorations(false)
+        .shadow(true)
         .center()
         .background_color(tauri::window::Color(15, 14, 13, 255))
         .initialization_script(&init_js)

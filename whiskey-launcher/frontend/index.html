@@ -1087,61 +1087,89 @@
 
   <!-- Standalone Prepare Shaders Window View (used when ?mode=prepare) -->
   <div class="popup-window-shell" id="standalone-prepare" hidden>
-    <div class="popup-head">
+    <div class="popup-titlebar" data-tauri-drag-region>
+      <span class="popup-tb-brand" data-tauri-drag-region>WHISKEY · SHADER PREP</span>
+      <div class="popup-tb-controls">
+        <button type="button" class="tb-btn popup-min-btn" title="Minimize">─</button>
+        <button type="button" class="tb-btn close popup-close-btn" title="Close">✕</button>
+      </div>
+    </div>
+    <div class="popup-header-bar">
       <div class="popup-title-wrap">
-        <img src="whiskey-logo.png" alt="" class="popup-logo" />
+        <div class="popup-logo-ring"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
         <div>
           <h2 id="sp-title">Preparing Shaders</h2>
           <span class="muted" id="sp-sub">Pre-compiling D3D12 pipelines into your shader cache</span>
         </div>
       </div>
-      <span class="status-pill" id="prep-elapsed">0s</span>
+      <span class="status-pill live-pill"><span class="live-dot"></span><span id="prep-elapsed">0s</span></span>
     </div>
-    <div class="progress-track">
-      <div class="progress-fill" id="prep-bar" style="width: 2%"></div>
+
+    <div class="popup-glass-card">
+      <div class="prep-hero-row">
+        <span class="prep-big-pct" id="prep-pct">2%</span>
+        <span class="prep-sub-count" id="prep-count">Starting…</span>
+      </div>
+      <div class="progress-track thick">
+        <div class="progress-fill shimmer" id="prep-bar" style="width: 2%"></div>
+      </div>
+      <div class="prep-log mono" id="prep-last-line">Initializing pipeline catalog (LARP_PRELOAD=1)…</div>
     </div>
-    <div class="prep-meta">
-      <span id="prep-count">Starting…</span>
-      <span id="prep-pct">2%</span>
-    </div>
-    <div class="prep-log mono" id="prep-last-line">Initializing pipeline catalog (LARP_PRELOAD=1)…</div>
-    <div class="modal-actions">
-      <button class="btn btn-soft" id="btn-prep-cancel">Cancel</button>
-      <button class="btn btn-primary" id="btn-prep-close" hidden>Done</button>
+
+    <div class="popup-footer-bar">
+      <span class="muted" style="font-size:11.5px">Safe to keep exploring Whiskey while compiling</span>
+      <div class="popup-footer-btns">
+        <button class="btn btn-soft" id="btn-prep-cancel">Cancel</button>
+        <button class="btn btn-primary" id="btn-prep-close" hidden>Done</button>
+      </div>
     </div>
   </div>
 
   <!-- Standalone Check Update Window View (used when ?mode=update) -->
   <div class="popup-window-shell" id="standalone-update" hidden>
-    <div class="popup-head">
-      <div class="popup-title-wrap">
-        <img src="whiskey-logo.png" alt="" class="popup-logo" />
-        <div>
-          <h2 id="upd-title">Checking for Updates…</h2>
-          <span class="muted" id="upd-sub">thelucyyferr/whiskey</span>
-        </div>
+    <div class="popup-titlebar" data-tauri-drag-region>
+      <span class="popup-tb-brand" data-tauri-drag-region>WHISKEY · UPDATER</span>
+      <div class="popup-tb-controls">
+        <button type="button" class="tb-btn popup-min-btn" title="Minimize">─</button>
+        <button type="button" class="tb-btn close popup-close-btn" title="Close">✕</button>
       </div>
-      <span class="status-pill" id="upd-badge">v0.3.0</span>
+    </div>
+    <div class="popup-hero-center">
+      <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
+      <span class="status-pill accent-pill" id="upd-badge">v0.3.0</span>
+      <h2 id="upd-title">Checking for Updates…</h2>
+      <p class="muted" id="upd-body" hidden></p>
     </div>
 
-    <div class="loading-box" id="upd-loading">
-      <span class="spinner"></span>
+    <div class="loading-box centered-load" id="upd-loading">
+      <span class="spinner lg"></span>
       <span id="upd-loading-text">Contacting GitHub Releases…</span>
     </div>
 
-    <p class="muted" id="upd-body" hidden></p>
-    <pre class="upd-notes" id="upd-notes" hidden></pre>
-
-    <div class="download-box" id="upd-downloading" hidden>
-      <div class="progress-track indeterminate">
-        <div class="progress-fill" style="width: 45%"></div>
+    <div class="upd-summary-card" id="upd-notes-wrap" hidden>
+      <div class="upd-summary-head">
+        <span class="upd-summary-label" id="upd-summary-label">What's New</span>
+        <button type="button" class="upd-link-btn" id="btn-upd-release">
+          <span id="btn-upd-release-txt">View Release</span>
+          <svg viewBox="0 0 16 16" fill="none"><path d="M6 4h6v6M12 4 4.5 11.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       </div>
-      <span class="muted" id="upd-dl-text">Downloading latest Whiskey release &amp; preparing restart…</span>
+      <ul class="upd-summary-list" id="upd-notes"></ul>
     </div>
 
-    <div class="modal-actions">
-      <button class="btn btn-soft" id="btn-upd-later">Close</button>
-      <button class="btn btn-primary" id="btn-upd-now" hidden>Update Now</button>
+    <div class="download-box" id="upd-downloading" hidden>
+      <div class="progress-track thick indeterminate">
+        <div class="progress-fill" style="width: 42%"></div>
+      </div>
+      <span class="muted" id="upd-dl-text" style="text-align:center">Downloading latest Whiskey release &amp; preparing restart…</span>
+    </div>
+
+    <div class="popup-footer-bar">
+      <span class="muted" id="upd-sub" style="font-size:11.5px">thelucyyferr/whiskey</span>
+      <div class="popup-footer-btns">
+        <button class="btn btn-soft" id="btn-upd-later">Close</button>
+        <button class="btn btn-primary" id="btn-upd-now" hidden>Update Now</button>
+      </div>
     </div>
   </div>
 
