@@ -283,6 +283,9 @@ mod tests {
                 generation: (2, false),
                 screen_fps: 120.0,
                 counted: true,
+                fg_configured: 2,
+                render_size: (w / 2, h / 2),
+                output_size: (w, h),
                 height: h,
             };
             let mut canvas = small::paint(&s, h);
