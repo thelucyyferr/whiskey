@@ -1994,13 +1994,24 @@ async function openPrepareShaders() {
   await invoke("open_popup_window", { kind: "prepare" });
 }
 
-async function openUpdateCheck(silentIfNone = false) {
+let lastSilentUpdateCheckAt = 0;
+let lastPromptedUpdateVer = "";
+let wasGameRunning = false;
+
+async function openUpdateCheck(silentIfNone = false, forceLive = false) {
   if (!invoke) return;
   if (silentIfNone) {
-    const res = await invoke("check_app_update");
-    if (res.ok && res.has_update) {
-      await invoke("open_popup_window", { kind: "update" });
-    }
+    if (wasGameRunning) return;
+    const now = Date.now();
+    if (!forceLive && now - lastSilentUpdateCheckAt < 300000) return;
+    lastSilentUpdateCheckAt = now;
+    try {
+      const res = await invoke("check_app_update");
+      if (res.ok && res.has_update && res.latest_version && res.latest_version !== lastPromptedUpdateVer) {
+        lastPromptedUpdateVer = res.latest_version;
+        await invoke("open_popup_window", { kind: "update" });
+      }
+    } catch {}
     return;
   }
   await invoke("open_popup_window", { kind: "update" });
@@ -2504,19 +2515,37 @@ async function init() {
   sessionHasLogs = false;
   renderConsole();
 
-  // Poll game process every 2s so force-closing via End task / Close window flips Stop -> Play automatically
+  // Poll game process every 2s so force-closing via End task / Close window flips Stop -> Play automatically,
+  // and trigger a live silent update check as soon as the user exits the game and returns to Whiskey.
   if (invoke) {
     setInterval(async () => {
       try {
         const running = await invoke("is_game_running");
+        const justExited = wasGameRunning && !running;
+        wasGameRunning = running;
         const stopBtn = document.getElementById("btn-stop");
         const playBtn = document.getElementById("btn-play");
         if (stopBtn && playBtn) {
           stopBtn.hidden = !running;
           playBtn.hidden = running;
         }
+        if (justExited && cfg.check_updates_at_start !== false) {
+          openUpdateCheck(true, true);
+        }
       } catch {}
     }, 2000);
+
+    // Live update check when returning focus to Whiskey (5-minute cooldown) or every 15 minutes while idle
+    window.addEventListener("focus", () => {
+      if (!wasGameRunning && cfg.check_updates_at_start !== false) {
+        openUpdateCheck(true, false);
+      }
+    });
+    setInterval(() => {
+      if (!wasGameRunning && cfg.check_updates_at_start !== false) {
+        openUpdateCheck(true, false);
+      }
+    }, 900000);
   }
 
   // Play / Stop / Prepare Shaders
