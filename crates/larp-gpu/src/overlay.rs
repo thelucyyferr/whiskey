@@ -364,7 +364,43 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
+    let theme = panels::background();
+    let is_default_black = theme == panels::COLOURS[0].1;
+    let scale_rgb = |c: [f32; 3], mul: f32, add: f32| -> [u8; 3] {
+        [
+            (c[0] * mul + add).clamp(0.0, 255.0).round() as u8,
+            (c[1] * mul + add).clamp(0.0, 255.0).round() as u8,
+            (c[2] * mul + add).clamp(0.0, 255.0).round() as u8,
+        ]
+    };
     let mut pixels = vec![BACKGROUND; (width * height) as usize];
+    let (border_col, title_col, selected_col, rule_col) = if is_default_black {
+        (BORDER, TITLE_BAND, SELECTED_BAND, RULE)
+    } else {
+        let w_denom = width.max(2).saturating_sub(1) as f32;
+        let h_denom = height.max(2).saturating_sub(1) as f32;
+        for y in 0..height {
+            let fy = y as f32 / h_denom;
+            let row = (y * width) as usize;
+            for x in 0..width {
+                let fx = x as f32 / w_denom;
+                let mut rgb = [0u8; 3];
+                for i in 0..3 {
+                    let top = theme[0][i] + (theme[1][i] - theme[0][i]) * fx;
+                    let bottom = theme[2][i] + (theme[3][i] - theme[2][i]) * fx;
+                    let at = top + (bottom - top) * fy;
+                    rgb[i] = (at * 0.62 + 6.0).clamp(0.0, 255.0).round() as u8;
+                }
+                pixels[row + x as usize] = rgb;
+            }
+        }
+        (
+            scale_rgb(theme[1], 1.15, 22.0),
+            scale_rgb(theme[0], 0.85, 14.0),
+            scale_rgb(theme[1], 1.05, 18.0),
+            scale_rgb(theme[1], 0.85, 12.0),
+        )
+    };
     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
@@ -375,10 +411,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
     };
     if look.border {
-        fill(0, 0, width, one, BORDER);
-        fill(0, height - one, width, height, BORDER);
-        fill(0, 0, one, height, BORDER);
-        fill(width - one, 0, width, height, BORDER);
+        fill(0, 0, width, one, border_col);
+        fill(0, height - one, width, height, border_col);
+        fill(0, 0, one, height, border_col);
+        fill(width - one, 0, width, height, border_col);
     }
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
@@ -388,18 +424,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
-            Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::Title => fill(one, y0, width - one, y1, title_col),
+            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, selected_col),
             Band::Rule => {
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
+                fill(px(look.margin), line, width - px(look.margin), line + one, rule_col);
             }
             Band::Bars(bars) => {
                 // A baseline, and the bars standing on it in slots of three
                 // (two of bar, one of gap) before scaling.
                 let (left, right) = (look.margin, w - look.margin);
                 let base = y + rh - 1;
-                fill(px(left), px(base), px(right), y1, RULE);
+                fill(px(left), px(base), px(right), y1, rule_col);
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
