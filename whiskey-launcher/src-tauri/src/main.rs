@@ -1163,13 +1163,6 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     } else {
         cmd.env("LARP_KEEP_DRAWN_PIPELINES", "0");
     }
-    if cfg.submit_ahead {
-        cmd.env("LARP_SUBMIT_AHEAD", "1");
-    }
-    if cfg.rt_efficiency {
-        cmd.env("LARP_PONGO_RT_TUNE", "1");
-        cmd.env("LARP_CLEAR_POOLED_RT", "1");
-    }
     if cfg.anti_freeze_wait {
         cmd.env("LARP_PIPELINE_WAIT_MS", "16");
     }
@@ -2602,20 +2595,50 @@ fn apply_app_update(download_url: String, app: AppHandle) -> ActionResult {
     let url_esc = download_url.replace('\'', "''");
     let exe_esc = cur_exe.to_string_lossy().replace('\'', "''");
 
+    let exe_dir = cur_exe
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\'', "''"))
+        .unwrap_or_default();
+
     let script = format!(
         r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Start-Sleep -Seconds 1
-try {{ Wait-Process -Id {pid} -Timeout 10 -ErrorAction SilentlyContinue }} catch {{}}
-$tmpZip = Join-Path $env:TEMP 'whiskey-update.pkg'
+try {{ Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue }} catch {{}}
+Start-Sleep -Milliseconds 500
+$tmpZip = Join-Path $env:TEMP 'whiskey-update.zip'
 $tmpDir = Join-Path $env:TEMP 'whiskey-update-stage'
-if (Test-Path $tmpDir) {{ Remove-Item -Recurse -Force $tmpDir }}
-Invoke-WebRequest -Uri '{url_esc}' -OutFile $tmpZip -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
-if ('{url_esc}' -match '\.zip$') {{
-  Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
-  $newExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'Whiskey.exe' | Select-Object -First 1
-  if ($newExe) {{ Copy-Item -Force $newExe.FullName '{exe_esc}' }}
-}} else {{
-  Copy-Item -Force $tmpZip '{exe_esc}'
+if (Test-Path $tmpZip) {{ Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue }}
+if (Test-Path $tmpDir) {{ Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue }}
+try {{
+  Invoke-WebRequest -Uri '{url_esc}' -OutFile $tmpZip -UseBasicParsing -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  if ('{url_esc}' -match '\.zip$') {{
+    Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
+    $newExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'Whiskey.exe' | Select-Object -First 1
+    if ($newExe) {{
+      for ($i = 0; $i -lt 6; $i++) {{
+        try {{ Copy-Item -Force $newExe.FullName '{exe_esc}'; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+      }}
+    }}
+    $newLarp = Get-ChildItem -Path $tmpDir -Recurse -Filter 'larp.exe' | Select-Object -First 1
+    if ($newLarp -and '{exe_dir}') {{
+      $binDir = Join-Path '{exe_dir}' 'bin'
+      if (-not (Test-Path $binDir)) {{ New-Item -ItemType Directory -Force -Path $binDir | Out-Null }}
+      $dstLarp = Join-Path $binDir 'larp.exe'
+      for ($i = 0; $i -lt 6; $i++) {{
+        try {{ Copy-Item -Force $newLarp.FullName $dstLarp; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+      }}
+    }}
+  }} else {{
+    for ($i = 0; $i -lt 6; $i++) {{
+      try {{ Copy-Item -Force $tmpZip '{exe_esc}'; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+    }}
+  }}
+}} finally {{
+  Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue
+  Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
 }}
 Start-Process -FilePath '{exe_esc}'
 "#

@@ -246,20 +246,10 @@ const INFO_DOCS = {
     body: "Optional custom controls.ini file for mouse & keyboard keybindings.",
     rec: "Leave blank for default keybinds.",
   },
-  submit_ahead: {
-    title: "Async Queue Submit (LARP_SUBMIT_AHEAD)",
-    body: "Offloads D3D12 command list submission to a dedicated worker thread, cutting CPU frame-prep time and smoothing frame pacing with zero visual loss.",
-    rec: "Recommended: On.",
-  },
   keep_drawn_pipelines: {
     title: "Keep Drawn Pipelines & Quad Prewarm",
     body: "Keeps previously rendered graphics pipelines warm in memory and pre-warms quad mask variants to prevent micro-stutters on camera turns and interior entries.",
-    rec: "Recommended: On.",
-  },
-  rt_efficiency: {
-    title: "RT Efficiency & Pooled Target Reuse",
-    body: "Enables tuned RT shader passes (LARP_PONGO_RT_TUNE) and reuses pooled render target heaps (LARP_CLEAR_POOLED_RT) to save VRAM without disabling reflections or GI.",
-    rec: "Recommended: On.",
+    rec: "Recommended: Off for <=12 GB RAM, On for 16-32 GB RAM.",
   },
   dstorage_cache_gb: {
     title: "DirectStorage NVMe Cache",
@@ -476,9 +466,7 @@ function populateForm() {
   setChk("cfg-vol-low", cfg.vol_raymarch_low);
   setChk("cfg-alpha-low", cfg.alpha_trans_low);
   setChk("cfg-rt-fast", cfg.rt_fast_trace);
-  setChk("cfg-rt-eff", cfg.rt_efficiency !== false);
-  setChk("cfg-submit-ahead", cfg.submit_ahead === true);
-  setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines !== false);
+  setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines === true);
   setChk("cfg-anti-freeze", cfg.anti_freeze_wait !== false);
   setChk("cfg-sl-vram-guard", cfg.streamline_vram_guard !== false);
   setChk("cfg-async-heap-reap", !!cfg.async_heap_reap);
@@ -831,20 +819,10 @@ const INFO_DOCS_ID = {
     body: "File controls.ini kustom untuk keybinding mouse & keyboard.",
     rec: "Kosongkan untuk keybind bawaan.",
   },
-  submit_ahead: {
-    title: "Async Queue Submit (LARP_SUBMIT_AHEAD)",
-    body: "Memindahkan pengiriman command D3D12 ke thread khusus, memangkas waktu persiapan CPU & bikin frame pacing lebih mulus tanpa mengurangi grafik sama sekali.",
-    rec: "Rekomendasi: On.",
-  },
   keep_drawn_pipelines: {
     title: "Keep Drawn Pipelines & Quad Prewarm",
     body: "Menahan pipeline yang sudah digambar tetap hangat di memori & pre-warm varian quad agar tidak ada micro-stutter saat muter kamera atau masuk gedung.",
-    rec: "Rekomendasi: On.",
-  },
-  rt_efficiency: {
-    title: "Efisiensi RT & Reuse Pooled Target",
-    body: "Mengoptimalkan efisiensi shader Ray Tracing & mendaur ulang heap Render Target agar hemat VRAM tanpa mematikan refleksi/GI.",
-    rec: "Rekomendasi: On.",
+    rec: "Rekomendasi: Off untuk RAM <=12 GB, On untuk RAM 16-32 GB.",
   },
   dstorage_cache_gb: {
     title: "Cache DirectStorage NVMe",
@@ -2478,8 +2456,6 @@ async function init() {
   bindChk("cfg-vol-low", "vol_raymarch_low");
   bindChk("cfg-alpha-low", "alpha_trans_low");
   bindChk("cfg-rt-fast", "rt_fast_trace");
-  bindChk("cfg-rt-eff", "rt_efficiency");
-  bindChk("cfg-submit-ahead", "submit_ahead");
   bindChk("cfg-keep-drawn", "keep_drawn_pipelines");
   bindChk("cfg-anti-freeze", "anti_freeze_wait");
   bindChk("cfg-sl-vram-guard", "streamline_vram_guard");

@@ -836,20 +836,6 @@
                 </div>
                 <div class="toggle-row">
                   <div>
-                    <span class="field-label">RT Efficiency &amp; Pooled Target Reuse <button type="button" class="info-btn" data-info="rt_efficiency">i</button></span>
-                    <small>Zero visual loss — optimizes RT shader passes &amp; reuses RT heap memory.</small>
-                  </div>
-                  <label class="switch"><input type="checkbox" id="cfg-rt-eff" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div>
-                    <span class="field-label">Async Queue Submit <button type="button" class="info-btn" data-info="submit_ahead">i</button></span>
-                    <small>Zero visual loss — offloads D3D12 command submission to a dedicated worker thread.</small>
-                  </div>
-                  <label class="switch"><input type="checkbox" id="cfg-submit-ahead" /><span class="slider"></span></label>
-                </div>
-                <div class="toggle-row">
-                  <div>
                     <span class="field-label">Keep Drawn Pipelines &amp; Quad Prewarm <button type="button" class="info-btn" data-info="keep_drawn_pipelines">i</button></span>
                     <small>Zero visual loss — eliminates camera-pan &amp; interior entry micro-stutters.</small>
                   </div>
@@ -919,8 +905,9 @@
                     <option value="Auto">Auto (Recommended)</option>
                     <option value="2000">2000 MB</option>
                     <option value="2560">2560 MB</option>
+                    <option value="2800">2800 MB (6 GB + Streamline 3x)</option>
                     <option value="3000">3000 MB</option>
-                    <option value="3200">3200 MB (6 GB Sweet Spot)</option>
+                    <option value="3200">3200 MB (6 GB Native / 2x)</option>
                     <option value="3500">3500 MB</option>
                     <option value="4000">4000 MB</option>
                   </select>
