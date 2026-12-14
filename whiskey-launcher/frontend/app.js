@@ -521,6 +521,477 @@ function t(key) {
   return I18N[lang][key] || I18N.en[key] || key;
 }
 
+const INFO_DOCS_ID = {
+  console: {
+    title: "Profil Konsol",
+    body: "Memilih apakah game berjalan dengan profil Xbox Series S (aset & VRAM lebih ringan) atau Xbox Series X.",
+    rec: "Rekomendasi: Series S untuk GPU 6–8 GB VRAM.",
+  },
+  resolution: {
+    title: "Resolusi Output",
+    body: "Ukuran jendela dan swapchain tampilan game. Menurunkan resolusi meringankan beban VRAM & GPU.",
+    rec: "Rekomendasi: 1920×1080 dengan DLSS.",
+  },
+  display_mode: {
+    title: "Mode Tampilan",
+    body: "Borderless mengisi layar penuh tanpa kedipan alt-tab; Windowed berjalan dalam jendela biasa.",
+    rec: "Rekomendasi: Borderless.",
+  },
+  stretch: {
+    title: "Regangkan Penuh Layar",
+    body: "Meregangkan output resolusi lebih rendah (misal 720p/900p) agar memenuhi layar penuh.",
+    rec: "Rekomendasi: Off kecuali main di bawah resolusi native.",
+  },
+  hdr: {
+    title: "Output HDR10",
+    body: "Mengaktifkan tampilan 10-bit HDR saat Windows HDR menyala di monitor kamu.",
+    rec: "Rekomendasi: Off pada layar laptop SDR.",
+  },
+  hdr_paper_white: {
+    title: "HDR Paper White",
+    body: "Mengatur kecerahan HUD dan elemen UI SDR dalam satuan nits saat HDR10 aktif.",
+    rec: "Rekomendasi: 150 nits.",
+  },
+  texture_detail: {
+    title: "Detail Tekstur",
+    body: "Menurunkan level mip tekstur 1 atau 2 tingkat untuk menghemat VRAM (~75% lebih hemat pada tekstur terdekat).",
+    rec: "Rekomendasi: 1 Down pada GPU 6 GB VRAM agar bebas lag gedung & menu.",
+  },
+  motion_blur: {
+    title: "Motion Blur",
+    body: "Mengaktifkan atau mematikan efek blur pergerakan kamera bawaan game.",
+    rec: "Rekomendasi: Off agar gambar lebih tajam.",
+  },
+  exposure: {
+    title: "Eksposur (EV)",
+    body: "Mengatur kecerahan gambar akhir dalam satuan EV secara langsung.",
+    rec: "Rekomendasi: Default (0.0 EV).",
+  },
+  hud_placement: {
+    title: "Posisi HUD",
+    body: "Mengatur letak radar dan HUD, berguna terutama di monitor ultrawide.",
+    rec: "Rekomendasi: Default.",
+  },
+  hud_scale: {
+    title: "Skala HUD",
+    body: "Mengubah ukuran radar dan elemen HUD di layar.",
+    rec: "Rekomendasi: Default (100%).",
+  },
+  perf_overlay: {
+    title: "Panel Performa (F9)",
+    body: "Menampilkan FPS, grafik frame-time, VRAM, dan jumlah pipeline secara live. Bisa buka/tutup pakai F9.",
+    rec: "Rekomendasi: Off atau Compact.",
+  },
+  panel_corner: {
+    title: "Sudut Panel",
+    body: "Memilih pojok layar tempat panel performa F9 ditempatkan.",
+    rec: "Rekomendasi: Top Left.",
+  },
+  panel_scale: {
+    title: "Ukuran Panel",
+    body: "Mengatur skala teks dan grafik panel performa F9.",
+    rec: "Rekomendasi: 100%.",
+  },
+  panel_opacity: {
+    title: "Transparansi Panel",
+    body: "Mengatur tingkat keburaman latar belakang panel performa F9.",
+    rec: "Rekomendasi: 50%.",
+  },
+  panel_color: {
+    title: "Tema Warna Panel",
+    body: "Memilih nuansa warna latar belakang panel performa F9.",
+    rec: "Rekomendasi: Black atau Whiskey Brown.",
+  },
+  advisor: {
+    title: "Peringatan Advisor In-Game",
+    body: "Menampilkan pemberitahuan otomatis jika VRAM atau pagefile mendekati batas kritis.",
+    rec: "Rekomendasi: On.",
+  },
+  fps_cap: {
+    title: "Batas Frame Rate",
+    body: "Target batas FPS game. Pilih Uncap agar Frame Generation bisa berjalan bebas.",
+    rec: "Rekomendasi: Uncap (atau 40/60 untuk frame pacing stabil).",
+  },
+  upscaler: {
+    title: "Upscaler",
+    body: "Merender di resolusi internal lebih rendah lalu menajamkannya dengan NVIDIA DLSS atau AMD FSR 3.1.",
+    rec: "Rekomendasi: DLSS untuk GPU RTX.",
+  },
+  upscaler_scale: {
+    title: "Skala Kualitas Upscaler",
+    body: "Persentase resolusi render internal sebelum upscaling. Makin rendah, FPS makin tinggi & VRAM makin hemat.",
+    rec: "Rekomendasi: 53.3% (Balanced-Low) atau 58% pada RTX 4050.",
+  },
+  dlss_preset: {
+    title: "Preset Model DLSS",
+    body: "Memilih model neural DLSS. Preset K/M memakai model transformer terbaru yang jauh lebih tajam saat bergerak.",
+    rec: "Rekomendasi: Preset M atau K.",
+  },
+  sharpening: {
+    title: "Penajaman (Sharpening)",
+    body: "Kekuatan penajaman gambar setelah upscaling (NVIDIA Image Scaling di DLSS, RCAS di FSR).",
+    rec: "Rekomendasi: 0.3–0.5.",
+  },
+  frame_gen: {
+    title: "Frame Generation",
+    body: "Menghasilkan frame tambahan (2×, 3×, 4×) agar gerakan lebih mulus. 3×/4× di RTX 40 butuh MFG Unlocker.",
+    rec: "Rekomendasi: 2× (atau Off jika ingin input lag terendah).",
+  },
+  frame_generator: {
+    title: "Mesin Frame Generator",
+    body: "Memilih engine frame generation: NVIDIA DLSS FG, AMD FSR FG, atau MVFG bawaan.",
+    rec: "Rekomendasi: NVIDIA DLSS FG di RTX 40.",
+  },
+  fg_backend: {
+    title: "Backend Frame Gen",
+    body: "Native NGX langsung ke driver NVIDIA; Streamline memakai sl.interposer.dll (wajib untuk MFG Unlocker).",
+    rec: "Rekomendasi: Native NGX (ganti Streamline jika memakai MFG Unlocker).",
+  },
+  reflex: {
+    title: "NVIDIA Reflex",
+    body: "Mengurangi input lag dengan menyinkronkan antrean render CPU. Mode Boost menjaga clock GPU tetap tinggi.",
+    rec: "Rekomendasi: On.",
+  },
+  mfg_unlocker: {
+    title: "MFG Unlocker",
+    body: "Mengaktifkan add-on MFG Unlocker untuk membuka 3×/4× Multi-Frame Generation di seri RTX 40.",
+    rec: "Rekomendasi: Off kecuali sudah menginstall MFG Unlocker di tab Add-ons.",
+  },
+  controls_mode: {
+    title: "Mode Kontrol",
+    body: "Memilih deteksi otomatis, fokus Mouse & Keyboard, atau khusus Gamepad saja.",
+    rec: "Rekomendasi: Auto.",
+  },
+  prompts: {
+    title: "Ikon Tombol (Prompts)",
+    body: "Memaksa ikon tombol kontroler/keyboard yang tampil di dalam game.",
+    rec: "Rekomendasi: Xbox (untuk stik Xbox / GameSir).",
+  },
+  mouse_sens: {
+    title: "Sensitivitas Mouse",
+    body: "Pengali kecepatan putaran kamera mouse 1:1.",
+    rec: "Rekomendasi: 1.0×.",
+  },
+  vehicle_auto_center: {
+    title: "Auto-Center Kamera Kendaraan",
+    body: "Otomatis meluruskan kamera ke belakang mobil saat menyetir (bisa diubah cepat pakai F8).",
+    rec: "Rekomendasi: On atau Auto.",
+  },
+  invert_y: {
+    title: "Balik Sumbu Y Mouse",
+    body: "Membalik arah pandang atas/bawah mouse.",
+    rec: "Rekomendasi: Off.",
+  },
+  wheel_invert: {
+    title: "Balik Scroll Mouse",
+    body: "Membalik arah scroll roda mouse untuk ganti senjata/radio.",
+    rec: "Rekomendasi: Off.",
+  },
+  hide_pad_cursor: {
+    title: "Sembunyikan Kursor saat Pakai Stik",
+    body: "Otomatis menyembunyikan kursor mouse Windows saat bermain memakai gamepad.",
+    rec: "Rekomendasi: On.",
+  },
+  dualsense: {
+    title: "Adaptive Triggers & Haptics DualSense",
+    body: "Mengaktifkan fitur getaran haptics & trigger adaptif khusus stik PS5 DualSense.",
+    rec: "Rekomendasi: Off untuk stik Xbox / GameSir.",
+  },
+  ds_trigger_strength: {
+    title: "Kekuatan Trigger DualSense",
+    body: "Mengatur tingkat tahanan tombol L2/R2 pada DualSense.",
+    rec: "Rekomendasi: Medium.",
+  },
+  ds_lightbar: {
+    title: "Warna Lightbar DualSense",
+    body: "Mengatur warna lampu LED stik PS5 atau membiarkannya dinamis.",
+    rec: "Rekomendasi: Dynamic.",
+  },
+  haptics_gain: {
+    title: "Penguatan Audio Haptics",
+    body: "Menaikkan intensitas getaran haptics DualSense dalam satuan dB.",
+    rec: "Rekomendasi: +8 dB.",
+  },
+  game_dir: {
+    title: "Folder Game",
+    body: "Folder tempat file executable game disimpan.",
+    rec: "Simpan di NVMe SSD internal tercepat.",
+  },
+  first_person: {
+    title: "Kamera Orang Pertama (F7)",
+    body: "Mengaktifkan mode sudut pandang orang pertama saat jalan & menyetir (tekan F7 di game).",
+    rec: "Rekomendasi: Off secara default.",
+  },
+  skip_intro: {
+    title: "Lewati Logo Intro",
+    body: "Langsung masuk ke menu utama tanpa menonton animasi intro.",
+    rec: "Rekomendasi: On.",
+  },
+  trainer: {
+    title: "Trainer Bawaan & Menu Tersembunyi",
+    body: "Mengaktifkan halaman trainer di dalam menu F10.",
+    rec: "Rekomendasi: On.",
+  },
+  language: {
+    title: "Bahasa Overlay In-Game",
+    body: "Bahasa tampilan untuk menu F10 dan panel performa di dalam game.",
+    rec: "Rekomendasi: Bahasa Windows (Auto).",
+  },
+  check_updates_at_start: {
+    title: "Cek Update saat Startup",
+    body: "Otomatis mengecek GitHub Releases setiap kali Whiskey dibuka.",
+    rec: "Rekomendasi: Off (bisa cek manual kapan saja di sidebar).",
+  },
+  runtime_root: {
+    title: "Folder Runtime Whiskey",
+    body: "Folder berisi bin\\larp.exe, shader-replace, DLL DLSS/FSR, dan logs.",
+    rec: "Default: Folder tempat Whiskey.exe berada.",
+  },
+  cache_dir: {
+    title: "Folder Shader Cache",
+    body: "Lokasi penyimpanan pipeline shader terkompilasi. Arahkan ke folder cache lama agar tidak perlu compile ulang dari awal!",
+    rec: "Simpan di SSD internal. Kosongkan untuk <Whiskey>\\cache.",
+  },
+  data_dir: {
+    title: "Folder Data & Simpanan",
+    body: "Lokasi folder save slot (7952987A\\saves) dan settings.ini.",
+    rec: "Kosongkan untuk <Whiskey>\\data.",
+  },
+  streamline_dir: {
+    title: "Folder Streamline",
+    body: "Folder kustom berisi sl.interposer.dll NVIDIA untuk Streamline Frame Gen.",
+    rec: "Kosongkan untuk bin\\streamline.",
+  },
+  controls_ini: {
+    title: "File Kontrol Kustom (controls.ini)",
+    body: "File controls.ini kustom untuk keybinding mouse & keyboard.",
+    rec: "Kosongkan untuk keybind bawaan.",
+  },
+  optimize_6gb_vram: {
+    title: "Optimasi 6 GB VRAM",
+    body: "Mengaktifkan pemangkasan RT Tier-A agar VRAM tidak meluap di GPU 6 GB.",
+    rec: "Rekomendasi: On untuk RTX 4050 (6 GB).",
+  },
+  ui_half_res: {
+    title: "Target UI Half-Res",
+    body: "Mengalokasikan target UI 1080p alih-alih 4K konsol (hemat ~420 MB VRAM). Matikan jika menu Pause glitch.",
+    rec: "Rekomendasi: On (matikan jika UI bermasalah).",
+  },
+  shader_rt_profile: {
+    title: "Profil Shader & RT",
+    body: "Stock memakai RT bawaan; Balanced memakai optimasi Tier-A aman; Extreme memangkas beban RT maksimal untuk FPS tertinggi.",
+    rec: "Rekomendasi: Balanced untuk 6 GB VRAM.",
+  },
+  vol_raymarch_low: {
+    title: "Turunkan Volumetric Raymarch",
+    body: "Meringankan beban kabut & awan volumetrik tanpa menurunkan visual secara mencolok.",
+    rec: "Rekomendasi: On.",
+  },
+  alpha_trans_low: {
+    title: "Turunkan Alpha Transmission",
+    body: "Meringankan cahaya tembus dedaunan & kain agar FPS outdoor lebih mulus.",
+    rec: "Rekomendasi: On.",
+  },
+  rt_fast_trace: {
+    title: "RT Fast-Trace TLAS",
+    body: "Mengoptimalkan traversal ray-tracing agar frame RT lebih cepat.",
+    rec: "Rekomendasi: On.",
+  },
+  whiskey_low_ram_12gb: {
+    title: "Mode Whiskey ≤12 GB RAM",
+    body: "Membatasi worker compile, memangkas DXCache NVIDIA, dan menyeimbangkan DirectStorage untuk laptop RAM 12 GB.",
+    rec: "Rekomendasi: On untuk RAM ≤12 GB.",
+  },
+  inflate_cache_mb: {
+    title: "Cache Aset UI (Fix Lag HP / Pause)",
+    body: "Menyimpan aset UI zlib di RAM agar buka HP, Map, dan Pause Menu tidak lemot baca SSD.",
+    rec: "Rekomendasi: 128 MB pada RAM 12 GB.",
+  },
+  kept_mips_mb: {
+    title: "Batas VRAM Kept Mips",
+    body: "Membatasi porsi VRAM untuk cache mip tekstur agar GPU tetap lega.",
+    rec: "Rekomendasi: 128 MB pada 6 GB VRAM.",
+  },
+  stream_budget: {
+    title: "Batas Stream Pool",
+    body: "Menentukan batas memori streaming geometri & tekstur secara manual dalam MB.",
+    rec: "Rekomendasi: Auto.",
+  },
+  force_af: {
+    title: "Paksa Anisotropic Filtering",
+    body: "Membuat tekstur jalanan dan lantai dari sudut miring jauh lebih tajam.",
+    rec: "Rekomendasi: 16× (hampir nol beban FPS).",
+  },
+  no_tearing: {
+    title: "Matikan DXGI Tearing",
+    body: "Mematikan mode tearing jika layar berkedip/stutter saat jendela game aktif.",
+    rec: "Rekomendasi: Off (nyalakan hanya jika layar berkedip).",
+  },
+  after_launch: {
+    title: "Aksi Setelah Launch",
+    body: "Memilih apakah Whiskey otomatis minimize ke taskbar, tetap terbuka, atau menutup saat game mulai.",
+    rec: "Rekomendasi: Minimize.",
+  },
+  extra_switches: {
+    title: "Switch Environment Tambahan",
+    body: "Tambahkan variabel KEY=VALUE kustom (otomatis ditambah awalan LARP_ jika belum ada).",
+    rec: "Kosongkan kecuali sedang menguji flag khusus.",
+  },
+};
+
+const PHRASE_ID = {
+  "Ready to launch": "Siap dijalankan",
+  "Graphics Card": "Kartu Grafis",
+  "System Memory": "Memori Sistem (RAM)",
+  "Pagefile": "Pagefile",
+  "Shader Cache": "Shader Cache",
+  "Quick Launch Options": "Opsi Launch Cepat",
+  "Memory & Session Guards": "Pelindung Memori & Sesi",
+  "Console Profile": "Profil Konsol",
+  "Resolution": "Resolusi",
+  "Frame Rate Cap": "Batas FPS",
+  "After Launch": "Setelah Launch",
+  "Minimize": "Perkecil",
+  "Keep Open": "Tetap Buka",
+  "Close": "Tutup",
+  "6 GB VRAM Optimization": "Optimasi 6 GB VRAM",
+  "Whiskey ≤12 GB RAM Mode": "Mode Whiskey ≤12 GB RAM",
+  "Skip Intro Logos": "Lewati Logo Intro",
+  "Trim Background RAM": "Bersihkan RAM Latar",
+  "Refresh Status": "Segarkan Status",
+  "System Check": "Pemeriksaan Sistem",
+  "What on this PC can slow the game down or cause crashes, and 1-click fixes.": "Cek kondisi PC yang bisa bikin lag/crash, lengkap dengan perbaikan 1-klik.",
+  "Check Again": "Cek Ulang",
+  "Apply Recommended": "Terapkan Rekomendasi",
+  "Graphics": "Grafis",
+  "Upscaling & Frame Gen": "Upscaling & Frame Gen",
+  "Upscaling & Frame Generation": "Upscaling & Frame Generation",
+  "Controls": "Kontrol",
+  "Game & Folders": "Game & Folder",
+  "Whiskey Tuning": "Tuning Whiskey",
+  "Advanced": "Lanjutan",
+  "Untested": "Untested",
+  "Untested Engine Settings": "Pengaturan Engine Untested",
+  "Reset Tab": "Reset Tab",
+  "Reset All to Default": "Reset Semua ke Default",
+  "Display & Output": "Layar & Output",
+  "Display Mode": "Mode Tampilan",
+  "Borderless": "Borderless",
+  "Windowed": "Windowed",
+  "Stretch to Fill Window": "Regangkan Penuh Layar",
+  "HDR10 Output": "Output HDR10",
+  "HDR Paper White (nits)": "HDR Paper White (nits)",
+  "Texture Detail": "Detail Tekstur",
+  "Motion Blur": "Motion Blur",
+  "Exposure (EV)": "Eksposur (EV)",
+  "HUD & Performance Overlay": "HUD & Panel Performa",
+  "HUD Placement": "Posisi HUD",
+  "HUD Scale": "Skala HUD",
+  "Performance Panel (F9)": "Panel Performa (F9)",
+  "Panel Corner": "Sudut Panel",
+  "Panel Size": "Ukuran Panel",
+  "Panel Opacity": "Transparansi Panel",
+  "Panel Theme": "Tema Panel",
+  "In-Game Advisor Hints": "Peringatan Advisor In-Game",
+  "Super Resolution": "Super Resolution",
+  "Frame Generation & Latency": "Frame Generation & Latensi",
+  "Upscaler": "Upscaler",
+  "Upscaler Quality / Scale": "Kualitas / Skala Upscaler",
+  "DLSS Model Preset": "Preset Model DLSS",
+  "Sharpening": "Penajaman",
+  "Frame Generation": "Frame Generation",
+  "Frame Generator": "Mesin Frame Generator",
+  "Frame Gen Backend": "Backend Frame Gen",
+  "NVIDIA Reflex": "NVIDIA Reflex",
+  "Input & Mouse": "Input & Mouse",
+  "DualSense Controller": "Kontroler DualSense",
+  "Input Mode": "Mode Kontrol",
+  "Button Prompts": "Ikon Tombol",
+  "Mouse Sensitivity": "Sensitivitas Mouse",
+  "Vehicle Camera Auto-Center": "Auto-Center Kamera Mobil",
+  "Invert Mouse Y-Axis": "Balik Sumbu Y Mouse",
+  "Invert Scroll Wheel": "Balik Scroll Mouse",
+  "Hide Mouse Cursor on Gamepad": "Sembunyikan Kursor saat Pakai Stik",
+  "Trigger Resistance": "Kekuatan Trigger",
+  "Lightbar Color": "Warna Lightbar",
+  "Haptics Audio Gain": "Gain Audio Haptics",
+  "Game Options": "Opsi Game",
+  "Game Folder": "Folder Game",
+  "First-Person Camera (F7)": "Kamera Orang Pertama (F7)",
+  "Built-In Trainer & Hidden Menus (F10)": "Trainer Bawaan & Menu F10",
+  "Overlay Language": "Bahasa Overlay In-Game",
+  "Check for Updates at Startup": "Cek Update saat Startup",
+  "Folders & Shader Cache": "Folder & Shader Cache",
+  "Whiskey Runtime Folder": "Folder Runtime Whiskey",
+  "Shader Cache Folder": "Folder Shader Cache",
+  "Data & Saves Folder": "Folder Data & Simpanan",
+  "Streamline Folder": "Folder Streamline",
+  "Custom Controls File (controls.ini)": "File Kontrol Kustom (controls.ini)",
+  "Change…": "Ubah…",
+  "Open Cache Folder": "Buka Folder Cache",
+  "Clean Temporary Cache": "Bersihkan Cache Sementara",
+  "Check for Updates": "Cek Update",
+  "VRAM & Shader / RT Profile": "Profil VRAM & Shader / RT",
+  "Memory & Streaming Budgets": "Batas Memori & Streaming",
+  "UI Half-Res Targets": "Target UI Half-Res",
+  "Shader & RT Profile": "Profil Shader & RT",
+  "Lower Volumetric Raymarch": "Turunkan Volumetric Raymarch",
+  "Lower Alpha Transmission": "Turunkan Alpha Transmission",
+  "RT Fast-Trace TLAS": "RT Fast-Trace TLAS",
+  "UI Asset Cache (Phone / Pause Fix)": "Cache Aset UI (Fix HP / Pause)",
+  "Kept Mips VRAM Cap": "Batas VRAM Kept Mips",
+  "Stream Pool Budget": "Batas Stream Pool",
+  "Pin High-Perf GPU": "Kunci GPU Performa Tinggi",
+  "Force Anisotropic Filtering": "Paksa Anisotropic Filtering",
+  "Disable DXGI Tearing": "Matikan DXGI Tearing",
+  "After Launch Behavior": "Aksi Setelah Launch",
+  "Extra Environment Switches (one KEY=VALUE per line)": "Switch Environment Tambahan (satu KEY=VALUE per baris)",
+  "Saves": "Simpanan",
+  "Open Saves Folder": "Buka Folder Simpanan",
+  "Backup Saves": "Backup Simpanan",
+  "Import Saves…": "Import Simpanan…",
+  "Console": "Konsol",
+  "Open Logs Folder": "Buka Folder Log",
+  "Save Logs": "Simpan Log",
+  "All": "Semua",
+  "Warnings": "Peringatan",
+  "Errors": "Error",
+  "Auto-scroll": "Gulir Otomatis",
+  "Refresh": "Segarkan",
+  "Appearance": "Tampilan",
+  "Customize Whiskey's theme, accent palette, corner geometry, density, and typography.": "Atur tema, warna aksen, kelengkungan sudut, kepadatan UI, dan ukuran teks Whiskey.",
+  "Reset Defaults": "Reset Bawaan",
+  "Theme & Accent": "Tema & Aksen",
+  "Surface Theme": "Tema Permukaan",
+  "Accent Color": "Warna Aksen",
+  "Geometry & Layout": "Bentuk & Tata Letak",
+  "Corner Style": "Gaya Sudut",
+  "UI Density": "Kepadatan UI",
+  "Text Size": "Ukuran Teks",
+  "Ambient Surface Depth": "Kedalaman Permukaan",
+  "Quality & Lighting": "Kualitas & Pencahayaan",
+  "Shadows & Ray Tracing": "Bayangan & Ray Tracing",
+  "Textures, LOD & Streaming": "Tekstur, LOD & Streaming",
+  "Water & Volumetrics": "Air & Volumetrik",
+};
+
+function translateTextNode(el, lang) {
+  // Translate only the direct text node(s) so child icons/(i) buttons stay intact
+  for (const node of el.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const raw = node.nodeValue;
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (!node._enOrig) node._enOrig = trimmed;
+      const en = node._enOrig;
+      const next = lang === "id" ? (PHRASE_ID[en] || en) : en;
+      if (trimmed !== next) {
+        node.nodeValue = raw.replace(trimmed, next);
+      }
+    }
+  }
+}
+
 function applyUiLanguage() {
   const lang = cfg.ui_lang === "id" ? "id" : "en";
   document.querySelectorAll("#lang-pill .lang-btn").forEach((b) => {
@@ -556,6 +1027,17 @@ function applyUiLanguage() {
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     el.textContent = t(el.dataset.i18n);
   });
+
+  // Translate all headings, labels, subtabs, buttons, and metrics across the entire UI
+  document.querySelectorAll("h1, h2, .subtitle, .metric-label, .field-label, .subtab span, .btn, .seg-btn, .inline-switch span").forEach((el) => {
+    if (el.closest("#lang-pill") || el.classList.contains("info-btn") || el.hasAttribute("data-i18n")) return;
+    translateTextNode(el, lang);
+  });
+
+  const utSearch = document.getElementById("untested-search");
+  if (utSearch) {
+    utSearch.placeholder = lang === "id" ? "Cari pengaturan untested…" : "Filter settings…";
+  }
 }
 
 // ---------------- Custom Interactive Whiskey Dropdowns ----------------
@@ -674,6 +1156,219 @@ function switchTab(tabId) {
 function switchSubtab(subId) {
   document.querySelectorAll(".subtab").forEach((b) => b.classList.toggle("active", b.dataset.subtab === subId));
   document.querySelectorAll(".subtab-panel").forEach((p) => p.classList.toggle("active", p.id === `subtab-${subId}`));
+  if (subId === "untested") loadUntestedSettings();
+}
+
+// ---------------- Untested settings.ini Builder ----------------
+const Q_LEVELS = ["default", "low", "medium", "high", "ultra"];
+const OFF_ON = ["default", "off", "on"];
+const DIST_STD = ["default", "0.25", "0.5", "0.75", "1", "1.5", "2", "4"];
+
+const UNTESTED_GROUPS = [
+  {
+    title: "Quality & Lighting",
+    items: [
+      { key: "global_illumination_quality", label: "Global Illumination", vals: Q_LEVELS, desc: "Quality of global illumination bounce lighting." },
+      { key: "lighting_quality", label: "Lighting Quality", vals: Q_LEVELS, desc: "General scene lighting precision." },
+      { key: "reflection_quality", label: "Reflection Quality", vals: Q_LEVELS, desc: "Quality of world reflections." },
+      { key: "mirror_quality", label: "Mirror Quality", vals: Q_LEVELS, desc: "Quality of mirror reflections." },
+      { key: "particle_quality", label: "Particle Quality", vals: Q_LEVELS, desc: "Density and lighting of particles." },
+      { key: "subsurface_scatter_quality", label: "Subsurface Scattering", vals: Q_LEVELS, desc: "Skin and translucent surface shading." },
+      { key: "tessellation", label: "Tessellation", vals: Q_LEVELS, desc: "Surface geometric tessellation level." },
+      { key: "alpha_transmission", label: "Alpha Transmission", vals: Q_LEVELS, desc: "Light through thin surfaces (leaves, cloth)." },
+      { key: "bvh_quality", label: "RT BVH Structure", vals: Q_LEVELS, desc: "Ray-tracing acceleration structure quality." },
+      { key: "decal_quality", label: "Decal Quality", vals: Q_LEVELS, desc: "Surface decals detail." },
+      { key: "deepsurface_quality", label: "Deep Surface", vals: Q_LEVELS, desc: "Deformable sand, mud, and snow quality." },
+      { key: "fur_display_quality", label: "Fur Quality", vals: Q_LEVELS, desc: "Fur rendering detail." },
+      { key: "hair_gpu_memory_budget", label: "Hair GPU Memory", vals: Q_LEVELS, desc: "VRAM budget allocated to hair." },
+      { key: "hair_simulation_quality", label: "Hair Simulation", vals: Q_LEVELS, desc: "Hair physics simulation quality." },
+      { key: "pom_quality", label: "Parallax Occlusion", vals: Q_LEVELS, desc: "Parallax occlusion mapping detail." },
+      { key: "ssro_sample_count", label: "SSRO Samples", vals: ["default", "1", "2", "4", "8"], desc: "Screen-space reflection & occlusion samples." },
+      { key: "tree_quality", label: "Tree Quality", vals: Q_LEVELS, desc: "Foliage and tree mesh detail." },
+      { key: "tree_tessellation_enabled", label: "Tree Tessellation", vals: OFF_ON, desc: "Geometric tessellation on tree trunks." },
+      { key: "imposter_quality", label: "Imposter Quality", vals: Q_LEVELS, desc: "Distant flat stand-in object quality." },
+      { key: "damage_models_enabled", label: "Damage Models", vals: OFF_ON, desc: "Vehicle and object deformation models." },
+      { key: "vrs_enabled", label: "Variable-Rate Shading", vals: OFF_ON, desc: "Enables VRS shading optimization." },
+      { key: "async_compute_enabled", label: "Async Compute", vals: OFF_ON, desc: "Allows title work on async compute queue." },
+      { key: "transfer_queues_enabled", label: "Transfer Queues", vals: OFF_ON, desc: "Allows title copy/transfer queues." },
+      { key: "map_msaa", label: "Map MSAA", vals: OFF_ON, desc: "Multisampling on the in-game map." },
+      { key: "timecycle_quality", label: "Time-of-Day Quality", vals: Q_LEVELS, desc: "Atmospheric timecycle effects quality." },
+    ],
+  },
+  {
+    title: "Shadows & Ray Tracing",
+    items: [
+      { key: "directional_shadow_quality", label: "Sun Shadow Quality", vals: Q_LEVELS, desc: "Quality of directional sun shadows." },
+      { key: "local_shadow_quality", label: "Local Shadow Quality", vals: Q_LEVELS, desc: "Quality of local point/spot light shadows." },
+      { key: "directional_screen_space_shadow_quality", label: "Sun Screen-Space Shadows", vals: ["default", "0", "1", "2", "3"], desc: "Screen-space contact shadows for the sun." },
+      { key: "rt_directional_shadows", label: "RT Sun Shadows", vals: Q_LEVELS, desc: "Ray-traced directional sun shadows." },
+      { key: "rt_local_shadows", label: "RT Local Shadows", vals: Q_LEVELS, desc: "Ray-traced local light shadows." },
+      { key: "rt_lod_light_shadows", label: "RT Distant Light Shadows", vals: OFF_ON, desc: "Ray-traced shadows from distant lights." },
+      { key: "rt_dynamic_shadows", label: "RT Dynamic Shadows", vals: OFF_ON, desc: "Ray-traced shadows of moving objects." },
+      { key: "shadow_alpha_shadow_quality", label: "Alpha Shadow Quality", vals: Q_LEVELS, desc: "Shadows cast by transparent surfaces." },
+      { key: "shadow_alpha_tinted_shadows", label: "Tinted Alpha Shadows", vals: OFF_ON, desc: "Colored shadows through translucent surfaces." },
+      { key: "shadow_grass_shadows", label: "Grass Shadows", vals: Q_LEVELS, desc: "Shadows cast by grass blades." },
+      { key: "shadow_long_shadows", label: "Long Shadows", vals: OFF_ON, desc: "Extended low-angle sun shadows." },
+      { key: "shadow_particle_shadows", label: "Particle Shadows", vals: OFF_ON, desc: "Shadows cast by smoke and particles." },
+      { key: "shadow_soft_shadows", label: "Soft Shadows", vals: Q_LEVELS, desc: "Shadow edge softening filter quality." },
+      { key: "world_height_shadow_quality", label: "World Height Shadows", vals: ["default", "0", "1", "2", "3"], desc: "Terrain height-map shadow quality." },
+    ],
+  },
+  {
+    title: "Textures, LOD & Streaming",
+    items: [
+      { key: "grass_lod", label: "Grass Detail Distance", vals: DIST_STD, desc: "Distance scale of detailed grass." },
+      { key: "object_detail_distance", label: "Object Detail Distance", vals: DIST_STD, desc: "Distance scale for high-detail objects." },
+      { key: "small_cull_threshold", label: "Small Object Cull Size", vals: ["default", "0", "0.5", "1", "2", "4"], desc: "Size under which small objects are culled." },
+      { key: "decoration_texture_shift", label: "Decoration Texture Shift", vals: ["default", "0", "1", "2", "3"], desc: "Power-of-two downshift for decoration textures." },
+      { key: "texture_distance_all", label: "Texture Distance (All)", vals: DIST_STD, desc: "Global texture detail distance scale." },
+      { key: "texture_distance_buildings", label: "Texture Distance (Buildings)", vals: DIST_STD, desc: "Building texture detail distance." },
+      { key: "texture_distance_objects", label: "Texture Distance (Objects)", vals: DIST_STD, desc: "Prop and object texture detail distance." },
+      { key: "texture_distance_hd_models", label: "Texture Distance (HD Models)", vals: DIST_STD, desc: "High-detail model texture distance." },
+      { key: "texture_distance_distant", label: "Texture Distance (Distant)", vals: ["default", "0.5", "1", "1.5", "2", "3", "4", "8"], desc: "Distant model texture distance." },
+      { key: "texture_upgrades_a_frame", label: "Texture Upgrades / Frame", vals: ["default", "1", "2", "5", "10", "20", "40"], desc: "Max mip upgrades per frame." },
+      { key: "texture_streaming_quality", label: "Texture Streaming Quality", vals: Q_LEVELS, desc: "Overall texture streamer aggressiveness." },
+      { key: "texture_level_bias", label: "Texture Mip Bias", vals: ["default", "-2", "-1", "-0.5", "0", "0.5", "1"], desc: "Manual mip bias (negative sharper, positive softer)." },
+      { key: "people_texture_limit", label: "People Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for characters." },
+      { key: "people_props_texture_limit", label: "People Props Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for character props." },
+      { key: "vehicle_texture_limit", label: "Vehicle Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for vehicles." },
+      { key: "vehicle_lod_bias", label: "Vehicle LOD Bias", vals: ["default", "-1", "-0.5", "0", "0.5", "1"], desc: "Detail bias for vehicles." },
+      { key: "vehicle_hd_count", label: "High-Detail Vehicles", vals: ["default", "0", "1", "2", "3", "4", "6", "8"], desc: "Max simultaneous HD vehicles." },
+      { key: "weapon_texture_limit", label: "Weapon Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for weapons." },
+    ],
+  },
+  {
+    title: "Water & Volumetrics",
+    items: [
+      { key: "volumetrics_quality", label: "Volumetrics Quality", vals: Q_LEVELS, desc: "Fog, clouds, and light shaft quality." },
+      { key: "volumetrics_lighting_quality", label: "Volumetric Lighting", vals: Q_LEVELS, desc: "Lighting precision inside volumetric effects." },
+      { key: "volumetrics_raymarch_resolution_unclamped", label: "Volumetric Full-Res Raymarch", vals: OFF_ON, desc: "Unclamped volumetric raymarching resolution." },
+      { key: "water_quality", label: "Water Quality", vals: Q_LEVELS, desc: "Overall water rendering quality." },
+      { key: "water_lighting_quality", label: "Water Lighting", vals: Q_LEVELS, desc: "Water shading and lighting precision." },
+      { key: "water_reflection_res_x", label: "Water Reflection Width", vals: ["default", "256", "512", "1024", "2048"], desc: "Horizontal water reflection buffer size." },
+      { key: "water_reflection_res_y", label: "Water Reflection Height", vals: ["default", "128", "256", "512", "1024"], desc: "Vertical water reflection buffer size." },
+      { key: "water_reflection_ssr", label: "Water SSR", vals: OFF_ON, desc: "Screen-space reflections on water surfaces." },
+      { key: "water_simulation_quality", label: "Water Simulation", vals: Q_LEVELS, desc: "Water physics simulation detail." },
+      { key: "water_surface_wave_sim_quality", label: "Water Wave Simulation", vals: Q_LEVELS, desc: "Surface wave simulation quality." },
+      { key: "water_tessellation_quality", label: "Water Tessellation", vals: Q_LEVELS, desc: "Water surface mesh tessellation." },
+      { key: "lens_flares_screen_res_div_exponent", label: "Lens Flare Res Shift", vals: ["default", "0", "1", "2", "3", "4"], desc: "Power-of-two resolution divider for lens flares." },
+    ],
+  },
+];
+
+let untestedValues = {};
+let untestedRendered = false;
+
+function buildUntestedUI() {
+  if (untestedRendered) return;
+  const grid = document.getElementById("untested-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
+
+  for (const grp of UNTESTED_GROUPS) {
+    const card = document.createElement("div");
+    card.className = "card untested-group-card";
+    card.innerHTML = `<h2>${grp.title}</h2>`;
+    for (const item of grp.items) {
+      INFO_DOCS[`ut_${item.key}`] = {
+        title: item.label,
+        body: item.desc,
+        rec: `INI key: [untested] ${item.key} (default leaves title value unchanged)`,
+      };
+      const row = document.createElement("div");
+      row.className = "form-row untested-row";
+      row.dataset.search = `${item.label} ${item.key} ${grp.title}`.toLowerCase();
+      const optsHtml = item.vals
+        .map((v) => `<option value="${v}">${v === "default" ? "Default (Title)" : v}</option>`)
+        .join("");
+      row.innerHTML = `
+        <label class="field-label">${item.label} <button type="button" class="info-btn" data-info="ut_${item.key}">i</button></label>
+        <select class="select-input untested-sel" data-ut-key="${item.key}">${optsHtml}</select>
+      `;
+      card.appendChild(row);
+    }
+    grid.appendChild(card);
+  }
+
+  upgradeAllSelects();
+
+  // Wire info buttons & change handlers for untested controls
+  grid.querySelectorAll(".info-btn").forEach((btn) => {
+    btn.addEventListener("mouseenter", () => { if (!pinnedInfoBtn) showInfoPopover(btn); });
+    btn.addEventListener("mouseleave", hideInfoPopover);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (pinnedInfoBtn === btn) {
+        btn.classList.remove("active");
+        pinnedInfoBtn = null;
+        hideInfoPopover();
+      } else {
+        if (pinnedInfoBtn) pinnedInfoBtn.classList.remove("active");
+        pinnedInfoBtn = btn;
+        btn.classList.add("active");
+        showInfoPopover(btn);
+      }
+    });
+  });
+
+  grid.querySelectorAll(".untested-sel").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      untestedValues[sel.dataset.utKey] = sel.value;
+      const res = await invoke("save_untested_ini", {
+        runtimeRoot: cfg.runtime_root,
+        dataDir: cfg.data_dir || "",
+        values: untestedValues,
+      });
+      if (!res.ok) showToast(res.message);
+    });
+  });
+
+  const search = document.getElementById("untested-search");
+  if (search) {
+    search.addEventListener("input", () => {
+      const q = search.value.trim().toLowerCase();
+      grid.querySelectorAll(".untested-row").forEach((r) => {
+        r.hidden = q.length > 0 && !r.dataset.search.includes(q);
+      });
+    });
+  }
+
+  const resetBtn = document.getElementById("btn-reset-untested");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", async () => {
+      for (const grp of UNTESTED_GROUPS) {
+        for (const item of grp.items) {
+          untestedValues[item.key] = "default";
+        }
+      }
+      grid.querySelectorAll(".untested-sel").forEach((s) => { s.value = "default"; });
+      syncCustomDropdowns();
+      const res = await invoke("save_untested_ini", {
+        runtimeRoot: cfg.runtime_root,
+        dataDir: cfg.data_dir || "",
+        values: untestedValues,
+      });
+      showToast(res.ok ? "Reset all [untested] settings to Default" : res.message);
+    });
+  }
+
+  untestedRendered = true;
+  applyUiLanguage();
+}
+
+async function loadUntestedSettings() {
+  buildUntestedUI();
+  if (!invoke) return;
+  const loaded = await invoke("load_untested_ini", {
+    runtimeRoot: cfg.runtime_root,
+    dataDir: cfg.data_dir || "",
+  });
+  untestedValues = { ...loaded };
+  document.querySelectorAll(".untested-sel").forEach((sel) => {
+    const k = sel.dataset.utKey;
+    sel.value = untestedValues[k] || "default";
+  });
+  syncCustomDropdowns();
 }
 
 // ---------------- System Info & Diagnostics ----------------
@@ -1072,8 +1767,18 @@ async function initUpdateWindow() {
 
 // ---------------- Floating (i) Info Popover ----------------
 function showInfoPopover(btn) {
-  const doc = INFO_DOCS[btn.dataset.info];
+  const key = btn.dataset.info;
+  const isId = cfg.ui_lang === "id";
+  let doc = isId && INFO_DOCS_ID[key] ? INFO_DOCS_ID[key] : INFO_DOCS[key];
   if (!doc) return;
+  if (isId && key.startsWith("ut_")) {
+    const rawKey = key.slice(3);
+    doc = {
+      title: doc.title,
+      body: `Pengaturan engine eksperimental untuk ${doc.title} (${doc.body})`,
+      rec: `Kunci INI: [untested] ${rawKey} (biarkan default untuk ikut bawaan game)`,
+    };
+  }
   const pop = document.getElementById("info-popover");
   document.getElementById("info-pop-title").textContent = doc.title;
   document.getElementById("info-pop-body").textContent = doc.body;

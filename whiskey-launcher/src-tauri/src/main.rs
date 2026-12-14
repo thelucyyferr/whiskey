@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -2264,6 +2265,143 @@ Start-Process -FilePath '{exe_esc}'
     }
 }
 
+// ---------------- Untested settings.ini Editor ----------------
+
+fn settings_ini_path(runtime_root: &str, data_dir: &str) -> PathBuf {
+    let d_root = if !data_dir.trim().is_empty() {
+        PathBuf::from(data_dir.trim())
+    } else {
+        PathBuf::from(runtime_root).join("data")
+    };
+    d_root.join("7952987A").join("settings.ini")
+}
+
+#[tauri::command]
+fn load_untested_ini(runtime_root: String, data_dir: String) -> HashMap<String, String> {
+    let path = settings_ini_path(&runtime_root, &data_dir);
+    let mut map = HashMap::new();
+    let Ok(text) = fs::read_to_string(&path) else {
+        return map;
+    };
+    let mut in_untested = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_untested = line.eq_ignore_ascii_case("[untested]");
+            continue;
+        }
+        if in_untested {
+            if let Some((k, v)) = line.split_once('=') {
+                let val = v.split([';', '#']).next().unwrap_or("").trim();
+                if !k.trim().is_empty() && !val.is_empty() {
+                    map.insert(k.trim().to_string(), val.to_string());
+                }
+            }
+        }
+    }
+    map
+}
+
+#[tauri::command]
+fn save_untested_ini(
+    runtime_root: String,
+    data_dir: String,
+    values: HashMap<String, String>,
+) -> ActionResult {
+    let path = settings_ini_path(&runtime_root, &data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut in_untested = false;
+    let mut had_untested = false;
+
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_untested {
+                // Append any newly set keys before leaving [untested]
+                let mut missing: Vec<(&String, &String)> = values
+                    .iter()
+                    .filter(|(k, v)| !seen.contains(*k) && v.as_str() != "default")
+                    .collect();
+                missing.sort_by(|a, b| a.0.cmp(b.0));
+                for (k, v) in missing {
+                    out_lines.push(format!("{k} = {v}"));
+                    seen.insert(k.clone());
+                }
+            }
+            in_untested = trimmed.eq_ignore_ascii_case("[untested]");
+            if in_untested {
+                had_untested = true;
+            }
+            out_lines.push(raw_line.to_string());
+            continue;
+        }
+
+        if in_untested && !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if let Some(new_val) = values.get(key) {
+                    out_lines.push(format!("{key} = {new_val}"));
+                    seen.insert(key.to_string());
+                    continue;
+                }
+            }
+        }
+        out_lines.push(raw_line.to_string());
+    }
+
+    if in_untested {
+        let mut missing: Vec<(&String, &String)> = values
+            .iter()
+            .filter(|(k, v)| !seen.contains(*k) && v.as_str() != "default")
+            .collect();
+        missing.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in missing {
+            out_lines.push(format!("{k} = {v}"));
+        }
+    } else if !had_untested {
+        let mut to_add: Vec<(&String, &String)> = values
+            .iter()
+            .filter(|(_, v)| v.as_str() != "default")
+            .collect();
+        if !to_add.is_empty() {
+            to_add.sort_by(|a, b| a.0.cmp(b.0));
+            if !out_lines.is_empty() {
+                out_lines.push(String::new());
+            }
+            out_lines.push("[untested]".into());
+            for (k, v) in to_add {
+                out_lines.push(format!("{k} = {v}"));
+            }
+        }
+    }
+
+    let content = out_lines.join("\r\n") + "\r\n";
+    let tmp = path.with_extension("ini.tmp");
+    if let Err(e) = fs::write(&tmp, &content).and_then(|_| fs::rename(&tmp, &path)) {
+        // Fallback direct write if rename fails
+        if let Err(e2) = fs::write(&path, &content) {
+            return ActionResult {
+                ok: false,
+                message: format!("Failed to write settings.ini: {e} / {e2}"),
+            };
+        }
+    }
+
+    ActionResult {
+        ok: true,
+        message: "Saved [untested] settings to settings.ini".into(),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState {
@@ -2304,7 +2442,9 @@ fn main() {
             read_latest_log,
             save_logs_as,
             check_app_update,
-            apply_app_update
+            apply_app_update,
+            load_untested_ini,
+            save_untested_ini
         ])
         .run(tauri::generate_context!())
         .expect("error while running Whiskey");

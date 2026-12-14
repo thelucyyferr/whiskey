@@ -1,0 +1,92 @@
+name: Build Whiskey Full (Runtime + Launcher)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-launcher:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Rust cache (launcher)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: whiskey-launcher/src-tauri
+          key: launcher
+
+      - name: Build Whiskey Tauri Launcher
+        shell: pwsh
+        working-directory: whiskey-launcher/src-tauri
+        run: cargo build --release
+
+      - name: Upload Whiskey.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiskey-launcher-bin
+          path: whiskey-launcher/src-tauri/target/release/whiskey-launcher.exe
+
+  build-runtime:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Rust cache (runtime)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: runtime
+
+      - name: Run larp-gpu unit tests
+        run: cargo test -p larp-gpu --lib kept_cap_tests
+
+      - name: Build Whiskey larp.exe (x86-64-v3)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-cpu=x86-64-v3"
+          cargo build --release --bin larp
+
+      - name: Upload larp.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiskey-runtime-bin
+          path: target/release/larp.exe
+
+  package:
+    needs: [build-launcher, build-runtime]
+    runs-on: windows-latest
+    steps:
+      - name: Download launcher
+        uses: actions/download-artifact@v4
+        with:
+          name: whiskey-launcher-bin
+          path: dist/Whiskey
+
+      - name: Download runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: whiskey-runtime-bin
+          path: dist/Whiskey/bin
+
+      - name: Package Whiskey-Win64.zip
+        shell: pwsh
+        run: |
+          Rename-Item dist/Whiskey/whiskey-launcher.exe Whiskey.exe
+          Compress-Archive -Path dist/Whiskey/* -DestinationPath dist/Whiskey-Win64.zip -Force
+
+      - name: Upload Whiskey-Win64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Whiskey-Win64
+          path: dist/Whiskey-Win64.zip

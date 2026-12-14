@@ -103,6 +103,10 @@
           <svg viewBox="0 0 18 18" fill="none"><path d="M6 5 2.5 9 6 13M12 5l3.5 4L12 13M10 3.5 8 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Advanced</span>
         </button>
+        <button class="subtab" data-subtab="untested">
+          <svg viewBox="0 0 18 18" fill="none"><path d="M7 2.5h4M7.8 2.5v4.2L4.2 13a1.6 1.6 0 0 0 1.4 2.4h6.8a1.6 1.6 0 0 0 1.4-2.4l-3.6-6.3V2.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>Untested</span>
+        </button>
       </header>
 
       <main class="content">
@@ -850,6 +854,21 @@
                 <textarea id="cfg-extra" class="textarea-input" rows="4" placeholder="Example:&#10;LARP_SHADER_OPT=1"></textarea>
               </div>
             </div>
+          </div>
+
+          <!-- Sub-tab: Untested (settings.ini [untested]) -->
+          <div class="subtab-panel" id="subtab-untested">
+            <div class="page-header">
+              <div>
+                <h1>Untested Engine Settings</h1>
+                <p class="subtitle">Experimental overrides written directly to <code>data\7952987A\settings.ini</code> (<code>[untested]</code>). Leave at <code>default</code> to keep the title's own value.</p>
+              </div>
+              <div class="header-actions">
+                <input type="text" id="untested-search" class="text-input" style="max-width:220px" placeholder="Filter settings…" />
+                <button class="btn btn-soft" id="btn-reset-untested">Reset All to Default</button>
+              </div>
+            </div>
+            <div class="card-grid two-col" id="untested-grid"></div>
           </div>
         </section>
 
