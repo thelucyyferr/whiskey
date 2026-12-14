@@ -1497,7 +1497,7 @@ if ($killed.Count -eq 0) { 'No optional background bloat running.' } else { "Fre
 // ---------------- Separate Popup Windows ----------------
 
 #[tauri::command]
-fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
+async fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
     let (label, title, mode, w, h) = match kind.as_str() {
         "prepare" => (
             "whiskey-prepare",
@@ -1537,6 +1537,7 @@ fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
         .inner_size(w, h)
         .resizable(false)
         .center()
+        .background_color(tauri::window::Color(15, 14, 13, 255))
         .initialization_script(&init_js)
         .build()
     {
@@ -1800,7 +1801,7 @@ fn install_addon_local(
 }
 
 #[tauri::command]
-fn update_addon_online(runtime_root: String, addon_id: String) -> ActionResult {
+async fn update_addon_online(runtime_root: String, addon_id: String) -> ActionResult {
     let repo = match addon_id.as_str() {
         "vise" => "letilav0/VISE",
         "mfg" => "dashdogy/MFG-Unlocker",
@@ -2139,7 +2140,7 @@ fn save_logs_as(runtime_root: String) -> ActionResult {
 // ---------------- Self-Updater ----------------
 
 #[tauri::command]
-fn check_app_update() -> UpdateCheckResult {
+async fn check_app_update() -> UpdateCheckResult {
     let ps = format!(
         r#"
 try {{
