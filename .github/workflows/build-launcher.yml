@@ -1,0 +1,39 @@
+name: Build Whiskey Launcher (Fast)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-launcher:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Rust cache (launcher)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: whiskey-launcher/src-tauri
+          key: launcher
+
+      - name: Build Whiskey Tauri Launcher
+        shell: pwsh
+        working-directory: whiskey-launcher/src-tauri
+        run: cargo build --release
+
+      - name: Stage Whiskey.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item whiskey-launcher/src-tauri/target/release/whiskey-launcher.exe dist/Whiskey.exe
+
+      - name: Upload Whiskey.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: whiskey-launcher-bin
+          path: dist/Whiskey.exe
