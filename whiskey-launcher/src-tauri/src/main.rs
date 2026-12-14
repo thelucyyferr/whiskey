@@ -130,6 +130,8 @@ struct WhiskeyConfig {
     density: String,
     font_scale: String,
     glass_ui: bool,
+    #[serde(default)]
+    has_configured: bool,
 }
 
 impl Default for WhiskeyConfig {
@@ -214,6 +216,7 @@ impl Default for WhiskeyConfig {
             density: "comfortable".into(),
             font_scale: "100".into(),
             glass_ui: true,
+            has_configured: false,
         }
     }
 }
@@ -989,6 +992,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     cmd.env("LARP_PANEL_SCALE", &cfg.panel_scale);
     cmd.env("LARP_PANEL_OPACITY", &cfg.panel_opacity);
     cmd.env("LARP_PANEL_COLOR", &cfg.panel_color);
+    sync_panel_theme_to_settings_ini(&cfg);
     cmd.env("LARP_NO_ADVISOR", if cfg.advisor { "0" } else { "1" });
     if cfg.motion_blur != "default" {
         cmd.env("LARP_MOTION_BLUR", &cfg.motion_blur);
@@ -1044,6 +1048,8 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
 
     // Core runtime performance flags
     cmd.env("LARP_KEEP_WORLD_LOAD", "1");
+    cmd.env("LARP_KEEP_DRAWN_PIPELINES", "1");
+    cmd.env("LARP_QUAD_PREWARM", "1");
     cmd.env("LARP_XMA_PRIORITY", "1");
     cmd.env("LARP_TITLE_WATCHDOG", "0");
     cmd.env("LARP_SEND_AS_PREPARED", "0");
@@ -1087,6 +1093,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         cmd.env("LARP_DSTORAGE_STAGING_MB", "64");
         cmd.env("LARP_DSTORAGE_WORKERS", "4");
         cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
+        cmd.env("LARP_PIPELINE_WORKERS", "4");
     }
 
     // Controls
@@ -2494,6 +2501,64 @@ fn settings_ini_path(runtime_root: &str, data_dir: &str) -> PathBuf {
         PathBuf::from(runtime_root).join("data")
     };
     d_root.join("7952987A").join("settings.ini")
+}
+
+/// Syncs F9 Performance Panel theme/layout choices into `settings.ini` so larp's
+/// menu store never overrides Whiskey's selected Panel Theme color.
+fn sync_panel_theme_to_settings_ini(cfg: &WhiskeyConfig) {
+    let path = settings_ini_path(&cfg.runtime_root, &cfg.data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let updates: [(&str, &str); 4] = [
+        ("panel_color", cfg.panel_color.as_str()),
+        ("panel_corner", cfg.panel_corner.as_str()),
+        ("panel_scale", cfg.panel_scale.as_str()),
+        ("panel_opacity", cfg.panel_opacity.as_str()),
+    ];
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut seen: Vec<&str> = Vec::new();
+
+    for raw in existing.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if !in_section {
+                for (k, v) in &updates {
+                    if !seen.contains(k) {
+                        out_lines.push(format!("{k} = {v}"));
+                        seen.push(k);
+                    }
+                }
+            }
+            in_section = true;
+            out_lines.push(raw.to_string());
+            continue;
+        }
+        if !in_section {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let k_trim = k.trim();
+                if let Some((_, new_v)) = updates.iter().find(|(uk, _)| uk.eq_ignore_ascii_case(k_trim)) {
+                    out_lines.push(format!("{k_trim} = {new_v}"));
+                    seen.push(k_trim);
+                    continue;
+                }
+            }
+        }
+        out_lines.push(raw.to_string());
+    }
+    for (k, v) in &updates {
+        if !seen.iter().any(|s| s.eq_ignore_ascii_case(k)) {
+            if in_section {
+                out_lines.insert(0, format!("{k} = {v}"));
+            } else {
+                out_lines.push(format!("{k} = {v}"));
+            }
+        }
+    }
+    let _ = fs::write(&path, out_lines.join("\r\n") + "\r\n");
 }
 
 #[tauri::command]

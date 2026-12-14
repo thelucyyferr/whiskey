@@ -1161,6 +1161,7 @@ function updateHeroPills() {
 }
 
 async function persistConfig() {
+  cfg.has_configured = true;
   if (!invoke) return;
   await invoke("save_config", { cfg });
   updateHeroPills();
@@ -1560,11 +1561,19 @@ function computeRecommendedProfile(info) {
 }
 
 function renderPlayRecommendation(info) {
+  const banner = document.getElementById("play-rec-banner");
   const titleEl = document.getElementById("play-rec-title");
   const tierEl = document.getElementById("play-rec-tier");
   const descEl = document.getElementById("play-rec-desc");
   const btnEl = document.getElementById("btn-play-apply-rec");
-  if (!titleEl || !descEl || !btnEl || !info) return;
+  if (!banner || !titleEl || !descEl || !btnEl || !info) return;
+
+  // Only show recommendation banner for first-time users who haven't configured Whiskey yet
+  if (cfg.has_configured) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
 
   const rec = computeRecommendedProfile(info);
   const isId = cfg.ui_lang === "id";
@@ -1581,16 +1590,20 @@ function renderPlayRecommendation(info) {
 async function applyPlayRecommended() {
   if (!lastSysInfo) return;
   const rec = computeRecommendedProfile(lastSysInfo);
-  Object.assign(cfg, rec.patch);
+  Object.assign(cfg, rec.patch, { has_configured: true });
   populateForm();
   await persistConfig();
   const btnEl = document.getElementById("btn-play-apply-rec");
+  const banner = document.getElementById("play-rec-banner");
   const isId = cfg.ui_lang === "id";
   if (btnEl) {
     btnEl.classList.add("applied");
     btnEl.textContent = isId ? "Diterapkan ✓" : "Applied ✓";
   }
   showToast(isId ? `Rekomendasi (${rec.tier}) diterapkan!` : `Recommended settings (${rec.tier}) applied!`);
+  setTimeout(() => {
+    if (banner) banner.hidden = true;
+  }, 1600);
 }
 
 async function runBootSplash() {
@@ -1639,18 +1652,33 @@ async function runBootSplash() {
     finishMorph();
   }, { once: true });
 
-  const stages = isId
+  const isFirstRun = !cfg.has_configured;
+  const stages = isFirstRun
+    ? isId
+      ? [
+          [16, "Mendeteksi prosesor & arsitektur CPU…", 950],
+          [38, "Menganalisis GPU, VRAM & versi driver…", 1050],
+          [62, "Memeriksa RAM sistem, pagefile & storage…", 1050],
+          [84, "Mengkalibrasi shader cache & guard runtime…", 1050],
+          [100, "Giving recommendation settings for you…", 1250],
+        ]
+      : [
+          [16, "Detecting CPU cores & instruction set…", 950],
+          [38, "Analyzing GPU model, VRAM & driver…", 1050],
+          [62, "Checking system RAM, pagefile & storage…", 1050],
+          [84, "Calibrating shader cache & runtime guards…", 1050],
+          [100, "Giving recommendation settings for you…", 1250],
+        ]
+    : isId
     ? [
-        [28, "Membaca profil GPU & VRAM…", 420],
-        [62, "Memeriksa RAM sistem & pagefile…", 460],
-        [90, "Menyiapkan shader & guard runtime…", 460],
-        [100, "Siap digunakan", 260],
+        [34, "Memverifikasi hardware & shader cache…", 720],
+        [74, "Memuat profil Whiskey tersimpan…", 760],
+        [100, "Siap dijalankan", 620],
       ]
     : [
-        [28, "Reading GPU & VRAM profile…", 420],
-        [62, "Checking system RAM & pagefile…", 460],
-        [90, "Preparing shader & runtime guards…", 460],
-        [100, "Ready to launch", 260],
+        [34, "Verifying hardware & shader cache…", 720],
+        [74, "Loading your saved Whiskey profile…", 760],
+        [100, "Ready to launch", 620],
       ];
 
   for (const [pct, text, waitMs] of stages) {
@@ -2165,7 +2193,7 @@ async function init() {
 
   if (!invoke && new URLSearchParams(window.location.search).get("demo") === "1") {
     lastSysInfo = {
-      version: "0.3.1",
+      version: "0.3.2",
       gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU",
       gpu_vram_gb: 6.0,
       gpu_driver: "32.0.16.2147",
