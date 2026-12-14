@@ -117,9 +117,18 @@ pub(crate) struct Figures {
 
 impl Figures {
     /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`] (upstream PR #5690).
+    /// of it, at least [`MARGIN_LEAST`] (upstream PR #5690). When Streamline
+    /// Frame Generation is active on a 6 GB class card and
+    /// `LARP_STREAMLINE_VRAM_GUARD=1`, reserves [`MARGIN_STREAMLINE_6GB`]
+    /// (512 MiB) so Streamline 3x/4x buffers never push local VRAM over the
+    /// WDDM Shared-RAM cliff.
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        let margin = if streamline_vram_guard() && crate::slfg::live() && self.budget < STREAMLINE_GUARD_UNDER {
+            (self.budget / 32).max(MARGIN_STREAMLINE_6GB)
+        } else {
+            (self.budget / 32).max(MARGIN_LEAST)
+        };
+        self.budget.saturating_sub(margin)
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -135,6 +144,22 @@ impl Figures {
 /// 160 MiB / budget/32 raises a 6 GB card's target from 4,830 to 4,991 MB
 /// while staying 161 MB safely below the 5,152 MB WDDM cliff).
 const MARGIN_LEAST: u64 = 160 << 20;
+/// Extra WDDM cliff cushion (512 MiB) for Streamline 3x/4x MFG on 6 GB class GPUs.
+const MARGIN_STREAMLINE_6GB: u64 = 512 << 20;
+const STREAMLINE_GUARD_UNDER: u64 = 7 << 30;
+
+fn streamline_vram_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_STREAMLINE_VRAM_GUARD")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("card memory: Streamline 6 GB VRAM anti-spill guard enabled (LARP_STREAMLINE_VRAM_GUARD=1)");
+        }
+        on
+    })
+}
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
@@ -305,23 +330,6 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
-
-fn fast_poly_recovery() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_FAST_POLY_RECOVERY")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
-    })
-}
-
-fn effective_raise_frames() -> u32 {
-    if fast_poly_recovery() { 24 } else { RAISE_FRAMES }
-}
-
-fn effective_lower_frames() -> u32 {
-    if fast_poly_recovery() { 120 } else { LOWER_FRAMES }
-}
 /// Fast recovery from emergency levels (`> CARD_OVER_MOST`) once refusals
 /// stop, so temporary load-screen refusals never leave near textures down.
 const LOWER_EMERGENCY_FRAMES: u32 = 120;
@@ -369,7 +377,7 @@ impl Pressure {
         if pressed {
             self.calm = 0;
             self.hot += 1;
-            if self.hot >= effective_raise_frames() && self.level < MOST_PRESSURE {
+            if self.hot >= RAISE_FRAMES && self.level < MOST_PRESSURE {
                 self.hot = 0;
                 if self.since_lower <= BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
@@ -398,7 +406,7 @@ impl Pressure {
             return None;
         }
         self.calm += 1;
-        if self.level > 0 && self.calm >= effective_lower_frames() << self.bounces {
+        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
             self.calm = 0;
             self.level -= 1;
             self.since_lower = 0;
@@ -471,7 +479,11 @@ pub(crate) fn pressure_tick(frame: u64) {
                 );
             }
         }
-        let elastic_cap = f.budget.saturating_sub(128 << 20).max(f.target());
+        let elastic_cap = if streamline_vram_guard() && crate::slfg::live() && f.budget < STREAMLINE_GUARD_UNDER {
+            f.target()
+        } else {
+            f.budget.saturating_sub(128 << 20).max(f.target())
+        };
         crate::pager::elastic_tick(effective_used(f), elastic_cap);
     }
 }

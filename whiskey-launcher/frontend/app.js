@@ -276,10 +276,10 @@ const INFO_DOCS = {
     body: "Limits per-frame wait for newly encountered graphics shaders to 16 ms so high-speed driving and races never freeze for seconds while shaders compile in the background.",
     rec: "Recommended: On.",
   },
-  fast_poly_recovery: {
-    title: "Fast Texture Poly Recovery (LARP_FAST_POLY_RECOVERY)",
-    body: "Raises VRAM pressure tolerance (24 frames) and recovers texture detail ~4× faster (120 frames instead of 450) so roads and buildings snap back to sharp quickly on 6 GB GPUs.",
-    rec: "Recommended: On for 6–8 GB VRAM.",
+  streamline_vram_guard: {
+    title: "Streamline VRAM Guard (LARP_STREAMLINE_VRAM_GUARD)",
+    body: "Automatically reserves 512 MB of VRAM headroom on 6 GB class GPUs when Streamline Frame Generation (2x/3x/4x) is active, stopping Windows WDDM from spilling ~1 GB into Shared System RAM over PCIe. Inactive on 8 GB+ GPUs or Native NGX.",
+    rec: "Recommended: On (essential for 6 GB VRAM + Streamline 3x MFG).",
   },
   optimize_6gb_vram: {
     title: "6 GB VRAM Optimization",
@@ -470,7 +470,7 @@ function populateForm() {
   setChk("cfg-submit-ahead", cfg.submit_ahead === true);
   setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines !== false);
   setChk("cfg-anti-freeze", cfg.anti_freeze_wait !== false);
-  setChk("cfg-fast-poly", cfg.fast_poly_recovery !== false);
+  setChk("cfg-sl-vram-guard", cfg.streamline_vram_guard !== false);
   setChk("cfg-12gb", cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb);
   setVal("cfg-kept-mips", cfg.kept_mips_mb);
@@ -849,10 +849,10 @@ const INFO_DOCS_ID = {
     body: "Membatasi waktu tunggu shader baru maksimal 16 ms per frame agar mobil saat balapan/ngebut tidak pernah beku berdetik-detik sambil shader di-compile di background.",
     rec: "Rekomendasi: On.",
   },
-  fast_poly_recovery: {
-    title: "Fast Texture Poly Recovery",
-    body: "Mempercepat pemulihan tekstur jalanan & gedung ~4× lebih cepat (4 detik, bukan 15 detik) saat VRAM sempat penuh di GPU 6–8 GB.",
-    rec: "Rekomendasi: On untuk 6–8 GB VRAM.",
+  streamline_vram_guard: {
+    title: "Streamline VRAM Guard (Anti-Spill)",
+    body: "Menyisakan ruang aman 512 MB di GPU 6 GB khusus saat Streamline Frame Generation (2x/3x/4x) aktif, supaya VRAM tidak tembus batas WDDM dan tumpah ~1 GB ke Shared RAM lewat PCIe. Otomatis tidak aktif di GPU 8 GB+ atau Native NGX.",
+    rec: "Rekomendasi: On (wajib untuk GPU 6 GB + Streamline 3x MFG).",
   },
   optimize_6gb_vram: {
     title: "Optimasi 6 GB VRAM",
@@ -2460,7 +2460,7 @@ async function init() {
   bindChk("cfg-submit-ahead", "submit_ahead");
   bindChk("cfg-keep-drawn", "keep_drawn_pipelines");
   bindChk("cfg-anti-freeze", "anti_freeze_wait");
-  bindChk("cfg-fast-poly", "fast_poly_recovery");
+  bindChk("cfg-sl-vram-guard", "streamline_vram_guard");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");

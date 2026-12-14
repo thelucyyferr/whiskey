@@ -125,7 +125,7 @@ struct WhiskeyConfig {
     #[serde(default = "default_true")]
     anti_freeze_wait: bool,
     #[serde(default = "default_true")]
-    fast_poly_recovery: bool,
+    streamline_vram_guard: bool,
 
     // Advanced
     no_tearing: bool,
@@ -225,7 +225,7 @@ impl Default for WhiskeyConfig {
             keep_drawn_pipelines: true,
             rt_efficiency: false,
             anti_freeze_wait: true,
-            fast_poly_recovery: true,
+            streamline_vram_guard: true,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -1167,8 +1167,8 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.anti_freeze_wait {
         cmd.env("LARP_PIPELINE_WAIT_MS", "16");
     }
-    if cfg.fast_poly_recovery {
-        cmd.env("LARP_FAST_POLY_RECOVERY", "1");
+    if cfg.streamline_vram_guard {
+        cmd.env("LARP_STREAMLINE_VRAM_GUARD", "1");
     }
     if cfg.pipeline_workers != "Auto" {
         if let Ok(w) = cfg.pipeline_workers.trim().parse::<u32>() {
