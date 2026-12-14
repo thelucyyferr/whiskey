@@ -438,8 +438,211 @@ function populateForm() {
   setChk("cfg-glass", cfg.glass_ui !== false);
 
   syncSegGroups();
+  syncCustomDropdowns();
   applyAppearance();
+  applyUiLanguage();
   updateHeroPills();
+}
+
+// ---------------- EN / ID Localization ----------------
+const I18N = {
+  en: {
+    nav_play: "Play",
+    nav_system: "System",
+    nav_settings: "Settings",
+    nav_addons: "Add-ons",
+    nav_saves: "Saves",
+    nav_console: "Console",
+    nav_appearance: "Appearance",
+    check_update: "Check Update",
+    prepare_shaders: "Prepare Shaders",
+    play_btn: "Play",
+    stop_btn: "Stop",
+    addons_title: "Add-ons",
+    addons_sub: "Install official releases directly from GitHub or add your own custom add-ons from Windows Explorer.",
+    add_custom_addon: "+ Add Custom Add-on",
+    load_with_game: "Load with game",
+    install: "Install",
+    update: "Update",
+    verify: "Verify",
+    remove: "Remove",
+    installing: "Installing…",
+    updating: "Updating…",
+    not_installed: "Not installed",
+    checking_upd: "Checking for Updates…",
+    contacting_gh: "Contacting GitHub Releases…",
+    up_to_date: "Whiskey is Up to Date",
+    upd_now: "Update Now",
+    upd_later: "Update Later",
+    close: "Close",
+    done: "Done",
+    cancel: "Cancel",
+    preparing_shaders: "Preparing Shaders",
+    preparing_sub: "Pre-compiling D3D12 pipelines into your shader cache",
+  },
+  id: {
+    nav_play: "Main",
+    nav_system: "Sistem",
+    nav_settings: "Pengaturan",
+    nav_addons: "Add-ons",
+    nav_saves: "Simpanan",
+    nav_console: "Konsol",
+    nav_appearance: "Tampilan",
+    check_update: "Cek Update",
+    prepare_shaders: "Siapkan Shader",
+    play_btn: "Mainkan",
+    stop_btn: "Berhenti",
+    addons_title: "Add-ons",
+    addons_sub: "Install rilis resmi langsung dari GitHub atau tambahkan add-on kustom sendiri lewat Windows Explorer.",
+    add_custom_addon: "+ Tambah Add-on Kustom",
+    load_with_game: "Muat saat main",
+    install: "Install",
+    update: "Update",
+    verify: "Verifikasi",
+    remove: "Hapus",
+    installing: "Menginstall…",
+    updating: "Mengupdate…",
+    not_installed: "Belum terpasang",
+    checking_upd: "Mengecek Update…",
+    contacting_gh: "Menghubungi GitHub Releases…",
+    up_to_date: "Whiskey Sudah Paling Baru",
+    upd_now: "Update Sekarang",
+    upd_later: "Nanti Saja",
+    close: "Tutup",
+    done: "Selesai",
+    cancel: "Batal",
+    preparing_shaders: "Menyiapkan Shader",
+    preparing_sub: "Mempersiapkan pipeline D3D12 ke shader cache agar main lebih lancar",
+  },
+};
+
+function t(key) {
+  const lang = cfg.ui_lang === "id" ? "id" : "en";
+  return I18N[lang][key] || I18N.en[key] || key;
+}
+
+function applyUiLanguage() {
+  const lang = cfg.ui_lang === "id" ? "id" : "en";
+  document.querySelectorAll("#lang-pill .lang-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.lang === lang);
+  });
+
+  const navMap = {
+    play: "nav_play",
+    system: "nav_system",
+    settings: "nav_settings",
+    addons: "nav_addons",
+    saves: "nav_saves",
+    console: "nav_console",
+    appearance: "nav_appearance",
+  };
+  document.querySelectorAll(".nav-item").forEach((item) => {
+    const lbl = item.querySelector(".nav-label");
+    if (lbl && navMap[item.dataset.tab]) lbl.textContent = t(navMap[item.dataset.tab]);
+  });
+
+  const setTxt = (sel, key) => {
+    const el = document.querySelector(sel);
+    if (el) el.textContent = t(key);
+  };
+  setTxt("#btn-check-update span", "check_update");
+  setTxt("#btn-prepare-shaders span", "prepare_shaders");
+  setTxt("#btn-play span", "play_btn");
+  setTxt("#btn-stop span", "stop_btn");
+  setTxt("#btn-add-custom-addon", "add_custom_addon");
+  setTxt("#sp-title", "preparing_shaders");
+  setTxt("#sp-sub", "preparing_sub");
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+}
+
+// ---------------- Custom Interactive Whiskey Dropdowns ----------------
+let openDropdownMenu = null;
+let openDropdownWrap = null;
+
+function closeActiveDropdown() {
+  if (openDropdownMenu) {
+    openDropdownMenu.remove();
+    openDropdownMenu = null;
+  }
+  if (openDropdownWrap) {
+    openDropdownWrap.classList.remove("open");
+    openDropdownWrap = null;
+  }
+}
+
+function syncCustomDropdowns() {
+  document.querySelectorAll("select.select-input").forEach((sel) => {
+    const wrap = sel._whiskeyDd;
+    if (!wrap) return;
+    const opt = sel.options[sel.selectedIndex];
+    const lbl = wrap.querySelector(".w-dd-label");
+    if (lbl) lbl.textContent = opt ? opt.textContent : sel.value;
+  });
+}
+
+function upgradeAllSelects() {
+  document.querySelectorAll("select.select-input").forEach((sel) => {
+    if (sel._whiskeyDd) return;
+    sel.classList.add("w-native-hidden");
+
+    const wrap = document.createElement("div");
+    wrap.className = "w-dd";
+    const trig = document.createElement("button");
+    trig.type = "button";
+    trig.className = "w-dd-trigger";
+    trig.innerHTML = `<span class="w-dd-label"></span><svg class="w-dd-chev" viewBox="0 0 20 20" fill="none"><path d="M5.5 7.5 10 12l4.5-4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    wrap.appendChild(trig);
+    sel.insertAdjacentElement("afterend", wrap);
+    sel._whiskeyDd = wrap;
+
+    trig.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wasOpen = openDropdownWrap === wrap;
+      closeActiveDropdown();
+      if (wasOpen) return;
+
+      wrap.classList.add("open");
+      openDropdownWrap = wrap;
+
+      const menu = document.createElement("div");
+      menu.className = "w-dd-menu";
+      const rect = trig.getBoundingClientRect();
+      menu.style.width = `${Math.max(rect.width, 210)}px`;
+
+      Array.from(sel.options).forEach((opt) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.className = "w-dd-item" + (opt.value === sel.value ? " selected" : "");
+        item.innerHTML = `<span>${opt.textContent}</span><svg class="w-dd-check" viewBox="0 0 18 18" fill="none"><path d="M3.8 9.4 7.2 12.8 14.2 5.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+        item.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          syncCustomDropdowns();
+          closeActiveDropdown();
+        });
+        menu.appendChild(item);
+      });
+
+      document.body.appendChild(menu);
+      const mh = Math.min(menu.scrollHeight + 12, 260);
+      let top = rect.bottom + 6;
+      if (top + mh > window.innerHeight - 12) {
+        top = Math.max(12, rect.top - mh - 6);
+      }
+      let left = rect.left;
+      if (left + rect.width > window.innerWidth - 12) {
+        left = Math.max(12, window.innerWidth - rect.width - 12);
+      }
+      menu.style.top = `${top}px`;
+      menu.style.left = `${left}px`;
+      openDropdownMenu = menu;
+    });
+  });
+  syncCustomDropdowns();
 }
 
 function updateHeroPills() {
@@ -591,16 +794,74 @@ async function refreshAddons() {
   if (!invoke) return;
   const list = await invoke("get_addons_status", { runtimeRoot: cfg.runtime_root });
   let installedCount = 0;
+  const customGrid = document.getElementById("custom-addons-grid");
+  if (customGrid) customGrid.innerHTML = "";
+
   for (const a of list) {
     if (a.installed) installedCount++;
-    const metaEl = document.getElementById(`addon-${a.id}-meta`);
-    if (metaEl) {
-      metaEl.textContent = a.installed
-        ? `${a.version} · ${a.files_count} files (${a.size_kb} KB)`
-        : "Not installed";
+    if (!a.is_custom) {
+      const metaEl = document.getElementById(`addon-${a.id}-meta`);
+      if (metaEl) {
+        metaEl.textContent = a.installed
+          ? `${a.version} · ${a.files_count} files (${a.size_kb} KB)`
+          : t("not_installed");
+      }
+      const btn = document.getElementById(`btn-${a.id}-install`);
+      if (btn && !btn.classList.contains("loading")) {
+        btn.textContent = a.installed ? t("update") : t("install");
+      }
+    } else if (customGrid) {
+      const card = document.createElement("div");
+      card.className = "card addon-card";
+      card.innerHTML = `
+        <div class="addon-top">
+          <div>
+            <h2>${a.name}</h2>
+            <span class="addon-meta">${a.version} · ${a.files_count} files (${a.size_kb} KB)</span>
+          </div>
+          <div class="addon-toggle-wrap">
+            <span class="muted">${t("load_with_game")}</span>
+            <label class="switch"><input type="checkbox" class="custom-addon-toggle" data-id="${a.id}" ${a.enabled ? "checked" : ""} /><span class="slider"></span></label>
+          </div>
+        </div>
+        <p class="addon-desc">Custom user add-on installed in <code>${a.install_dir}</code>.</p>
+        <div class="addon-actions">
+          <button class="btn btn-ghost custom-addon-verify" data-id="${a.id}">${t("verify")}</button>
+          <button class="btn btn-danger-ghost custom-addon-remove" data-id="${a.id}">${t("remove")}</button>
+        </div>
+      `;
+      customGrid.appendChild(card);
     }
   }
-  document.getElementById("badge-addons").textContent = `${installedCount} in`;
+
+  if (customGrid) {
+    customGrid.querySelectorAll(".custom-addon-toggle").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        const res = await invoke("toggle_custom_addon", {
+          runtimeRoot: cfg.runtime_root,
+          addonId: chk.dataset.id,
+          enabled: chk.checked,
+        });
+        showToast(res.message);
+      });
+    });
+    customGrid.querySelectorAll(".custom-addon-verify").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const res = await invoke("verify_addon", { runtimeRoot: cfg.runtime_root, addonId: b.dataset.id });
+        showToast(res.message);
+      });
+    });
+    customGrid.querySelectorAll(".custom-addon-remove").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const res = await invoke("remove_addon", { runtimeRoot: cfg.runtime_root, addonId: b.dataset.id });
+        showToast(res.message);
+        await refreshAddons();
+      });
+    });
+  }
+
+  const badge = document.getElementById("badge-addons");
+  if (badge) badge.textContent = `${installedCount} in`;
 }
 
 // ---------------- Saves ----------------
@@ -658,18 +919,54 @@ async function reloadLog() {
   renderConsole();
 }
 
-// ---------------- Prepare Shaders Modal ----------------
+// ---------------- Separate Popup Windows (Prepare Shaders & Update) ----------------
 async function openPrepareShaders() {
   if (!invoke) return;
   await persistConfig();
-  const res = await invoke("start_prepare_shaders", { cfg });
-  if (!res.ok) {
-    showToast(res.message);
+  await invoke("open_popup_window", { kind: "prepare" });
+}
+
+async function openUpdateCheck(silentIfNone = false) {
+  if (!invoke) return;
+  if (silentIfNone) {
+    const res = await invoke("check_app_update");
+    if (res.ok && res.has_update) {
+      await invoke("open_popup_window", { kind: "update" });
+    }
     return;
   }
-  document.getElementById("modal-prepare").hidden = false;
-  document.getElementById("btn-prep-cancel").hidden = false;
-  document.getElementById("btn-prep-close").hidden = true;
+  await invoke("open_popup_window", { kind: "update" });
+}
+
+async function closeCurrentWindow() {
+  try {
+    const win = window.__TAURI__?.window?.getCurrentWindow?.();
+    if (win) await win.close();
+    else window.close();
+  } catch {
+    window.close();
+  }
+}
+
+async function initPrepareWindow() {
+  document.body.classList.add("popup-mode");
+  document.getElementById("standalone-prepare").hidden = false;
+  applyAppearance();
+  applyUiLanguage();
+
+  const st0 = await invoke("get_prepare_status");
+  if (!st0.running) {
+    const res = await invoke("start_prepare_shaders", { cfg });
+    if (!res.ok) {
+      document.getElementById("prep-last-line").textContent = res.message;
+      document.getElementById("btn-prep-cancel").hidden = true;
+      document.getElementById("btn-prep-close").hidden = false;
+      return;
+    }
+  }
+
+  document.getElementById("btn-prep-cancel").textContent = t("cancel");
+  document.getElementById("btn-prep-close").textContent = t("done");
 
   clearInterval(prepPollTimer);
   prepPollTimer = setInterval(async () => {
@@ -686,61 +983,90 @@ async function openPrepareShaders() {
       clearInterval(prepPollTimer);
       document.getElementById("btn-prep-cancel").hidden = true;
       document.getElementById("btn-prep-close").hidden = false;
-      refreshSystemInfo();
     }
   }, 450);
+
+  document.getElementById("btn-prep-cancel").addEventListener("click", async () => {
+    clearInterval(prepPollTimer);
+    await invoke("cancel_prepare_shaders");
+    await closeCurrentWindow();
+  });
+  document.getElementById("btn-prep-close").addEventListener("click", closeCurrentWindow);
 }
 
-// ---------------- Update Checker Modal ----------------
-async function openUpdateCheck(silentIfNone = false) {
-  if (!invoke) return;
-  const modal = document.getElementById("modal-update");
+async function initUpdateWindow() {
+  document.body.classList.add("popup-mode");
+  document.getElementById("standalone-update").hidden = false;
+  applyAppearance();
+  applyUiLanguage();
+
   const title = document.getElementById("upd-title");
   const badge = document.getElementById("upd-badge");
+  const loadingBox = document.getElementById("upd-loading");
+  const loadingTxt = document.getElementById("upd-loading-text");
   const body = document.getElementById("upd-body");
   const notes = document.getElementById("upd-notes");
+  const dlBox = document.getElementById("upd-downloading");
   const btnNow = document.getElementById("btn-upd-now");
   const btnLater = document.getElementById("btn-upd-later");
 
-  if (!silentIfNone) {
-    title.textContent = "Checking for Updates…";
-    badge.textContent = `v${lastSysInfo?.version || "0.3.0"}`;
-    body.textContent = "Contacting GitHub Releases for thelucyyferr/whiskey…";
-    notes.hidden = true;
-    btnNow.hidden = true;
-    btnLater.textContent = "Close";
-    modal.hidden = false;
-  }
+  title.textContent = t("checking_upd");
+  loadingTxt.textContent = t("contacting_gh");
+  btnLater.textContent = t("close");
+  btnNow.textContent = t("upd_now");
+
+  btnLater.addEventListener("click", closeCurrentWindow);
+  btnNow.addEventListener("click", async () => {
+    if (!pendingUpdateUrl) {
+      await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey/releases" });
+      await closeCurrentWindow();
+      return;
+    }
+    btnNow.classList.add("loading");
+    btnNow.innerHTML = `<span class="spinner"></span><span>${t("updating")}</span>`;
+    btnLater.hidden = true;
+    dlBox.hidden = false;
+    const res = await invoke("apply_app_update", { downloadUrl: pendingUpdateUrl });
+    if (!res.ok) {
+      dlBox.hidden = true;
+      btnNow.classList.remove("loading");
+      btnNow.textContent = t("upd_now");
+      btnLater.hidden = false;
+      body.textContent = res.message;
+      body.hidden = false;
+    }
+  });
 
   const res = await invoke("check_app_update");
+  loadingBox.hidden = true;
+  body.hidden = false;
+
   if (!res.ok) {
-    if (silentIfNone) return;
     title.textContent = "Update Check Failed";
     body.textContent = res.error || "Could not reach GitHub Releases.";
     return;
   }
 
   if (!res.has_update) {
-    if (silentIfNone) return;
-    title.textContent = "Whiskey is Up to Date";
+    title.textContent = t("up_to_date");
     badge.textContent = `v${res.current_version}`;
-    body.textContent = `You're already running the latest Whiskey release (v${res.current_version}).`;
-    notes.hidden = true;
-    btnNow.hidden = true;
-    btnLater.textContent = "Nice";
-    modal.hidden = false;
+    body.textContent = cfg.ui_lang === "id"
+      ? `Kamu sudah memakai versi Whiskey terbaru (v${res.current_version}).`
+      : `You're already running the latest Whiskey release (v${res.current_version}).`;
+    btnLater.textContent = t("done");
   } else {
     pendingUpdateUrl = res.download_url || "";
     title.textContent = `Whiskey v${res.latest_version} Available`;
     badge.textContent = `v${res.current_version} → v${res.latest_version}`;
-    body.textContent = "A newer version of Whiskey is ready. Would you like to update now?";
+    body.textContent = cfg.ui_lang === "id"
+      ? "Versi Whiskey terbaru sudah tersedia. Mau update sekarang?"
+      : "A newer version of Whiskey is ready. Would you like to update now?";
     if (res.release_notes) {
       notes.textContent = res.release_notes;
       notes.hidden = false;
     }
     btnNow.hidden = false;
-    btnLater.textContent = "Update Later";
-    modal.hidden = false;
+    btnLater.textContent = t("upd_later");
   }
 }
 
@@ -779,6 +1105,18 @@ async function init() {
   if (invoke) {
     cfg = await invoke("load_config");
   }
+
+  const mode = new URLSearchParams(window.location.search).get("mode");
+  if (mode === "prepare") {
+    await initPrepareWindow();
+    return;
+  }
+  if (mode === "update") {
+    await initUpdateWindow();
+    return;
+  }
+
+  upgradeAllSelects();
   populateForm();
   await refreshSystemInfo();
   await refreshAddons();
@@ -786,6 +1124,22 @@ async function init() {
   if (cfg.check_updates_at_start) {
     openUpdateCheck(true);
   }
+
+  // EN / ID language pill switcher
+  document.querySelectorAll("#lang-pill .lang-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      cfg.ui_lang = btn.dataset.lang;
+      applyUiLanguage();
+      await persistConfig();
+      await refreshAddons();
+    });
+  });
+
+  document.addEventListener("click", closeActiveDropdown);
+  window.addEventListener("resize", closeActiveDropdown);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeActiveDropdown();
+  });
 
   // Sidebar navigation
   document.querySelectorAll(".nav-item").forEach((b) => {
@@ -951,15 +1305,6 @@ async function init() {
   });
 
   document.getElementById("btn-prepare-shaders").addEventListener("click", openPrepareShaders);
-  document.getElementById("btn-prep-cancel").addEventListener("click", async () => {
-    clearInterval(prepPollTimer);
-    const res = await invoke("cancel_prepare_shaders");
-    document.getElementById("modal-prepare").hidden = true;
-    showToast(res.message);
-  });
-  document.getElementById("btn-prep-close").addEventListener("click", () => {
-    document.getElementById("modal-prepare").hidden = true;
-  });
 
   // Quick & System buttons
   document.getElementById("btn-trim-ram").addEventListener("click", () => runSystemFix("trim_ram"));
@@ -1031,24 +1376,15 @@ async function init() {
     await refreshSystemInfo();
   });
 
-  // Add-ons actions
-  const wireAddon = (id, exts) => {
-    document.getElementById(`btn-${id}-local`).addEventListener("click", async () => {
-      const f = await invoke("pick_file", {
-        title: `Select ${id.toUpperCase()} package`,
-        filterName: "Add-on Package",
-        extensions: exts,
-        initialDir: "D:\\",
-      });
-      if (!f) return;
-      const res = await invoke("install_addon_local", { runtimeRoot: cfg.runtime_root, addonId: id, filePath: f });
-      showToast(res.message);
-      await refreshAddons();
-    });
-
-    document.getElementById(`btn-${id}-update`).addEventListener("click", async () => {
-      showToast(`Downloading latest ${id.toUpperCase()} from GitHub…`);
+  // Add-ons actions: Install/Update directly from GitHub Releases + Custom Add-ons via Windows Explorer
+  const wireAddon = (id) => {
+    const installBtn = document.getElementById(`btn-${id}-install`);
+    installBtn.addEventListener("click", async () => {
+      const wasUpdate = installBtn.textContent.trim().toLowerCase() === "update";
+      installBtn.classList.add("loading");
+      installBtn.innerHTML = `<span class="spinner"></span><span>${wasUpdate ? t("updating") : t("installing")}</span>`;
       const res = await invoke("update_addon_online", { runtimeRoot: cfg.runtime_root, addonId: id });
+      installBtn.classList.remove("loading");
       showToast(res.message);
       await refreshAddons();
     });
@@ -1064,8 +1400,21 @@ async function init() {
       await refreshAddons();
     });
   };
-  wireAddon("mfg", ["zip", "dll"]);
-  wireAddon("vise", ["zip"]);
+  wireAddon("mfg");
+  wireAddon("vise");
+
+  document.getElementById("btn-add-custom-addon").addEventListener("click", async () => {
+    const f = await invoke("pick_file", {
+      title: "Select custom add-on package (.zip, .dll, or .asi)",
+      filterName: "Add-on Package",
+      extensions: ["zip", "dll", "asi"],
+      initialDir: "D:\\",
+    });
+    if (!f) return;
+    const res = await invoke("add_custom_addon", { runtimeRoot: cfg.runtime_root, filePath: f });
+    showToast(res.message);
+    await refreshAddons();
+  });
   document.getElementById("btn-refresh-addons").addEventListener("click", refreshAddons);
 
   // Saves actions
@@ -1137,18 +1486,6 @@ async function init() {
   // Sidebar footer: Check Update & GitHub
   document.getElementById("btn-check-update").addEventListener("click", () => openUpdateCheck(false));
   document.getElementById("btn-check-update-folders").addEventListener("click", () => openUpdateCheck(false));
-  document.getElementById("btn-upd-later").addEventListener("click", () => {
-    document.getElementById("modal-update").hidden = true;
-  });
-  document.getElementById("btn-upd-now").addEventListener("click", async () => {
-    if (!pendingUpdateUrl) {
-      await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey/releases" });
-      return;
-    }
-    showToast("Downloading update and restarting Whiskey…");
-    const res = await invoke("apply_app_update", { downloadUrl: pendingUpdateUrl });
-    if (!res.ok) showToast(res.message);
-  });
   document.getElementById("btn-github").addEventListener("click", async () => {
     await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey" });
   });

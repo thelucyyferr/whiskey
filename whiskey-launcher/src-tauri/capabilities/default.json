@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Whiskey launcher main window",
-  "windows": ["main"],
+  "description": "Default capability for Whiskey launcher windows",
+  "windows": ["main", "whiskey-prepare", "whiskey-update"],
   "permissions": [
     "core:default",
-    "core:window:allow-minimize"
+    "core:window:allow-minimize",
+    "core:window:allow-close"
   ]
 }

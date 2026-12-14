@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -121,7 +121,8 @@ struct WhiskeyConfig {
     // Add-ons
     vise_enabled: bool,
 
-    // Appearance
+    // Appearance & Language
+    ui_lang: String,
     theme: String,
     accent: String,
     radius: String,
@@ -205,6 +206,7 @@ impl Default for WhiskeyConfig {
 
             vise_enabled: true,
 
+            ui_lang: "en".into(),
             theme: "dark".into(),
             accent: "amber".into(),
             radius: "rounded".into(),
@@ -256,6 +258,8 @@ struct AddonStatus {
     id: String,
     name: String,
     installed: bool,
+    enabled: bool,
+    is_custom: bool,
     version: String,
     files_count: usize,
     size_kb: u64,
@@ -1489,24 +1493,84 @@ if ($killed.Count -eq 0) { 'No optional background bloat running.' } else { "Fre
     ActionResult { ok: true, message: msg }
 }
 
-// ---------------- Add-ons (VISE & MFG Unlocker) ----------------
+// ---------------- Separate Popup Windows ----------------
+
+#[tauri::command]
+fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
+    let (label, title, url, w, h) = match kind.as_str() {
+        "prepare" => (
+            "whiskey-prepare",
+            "Whiskey — Preparing Shaders",
+            "index.html?mode=prepare",
+            500.0,
+            340.0,
+        ),
+        "update" => (
+            "whiskey-update",
+            "Whiskey — Check Update",
+            "index.html?mode=update",
+            500.0,
+            400.0,
+        ),
+        _ => {
+            return ActionResult {
+                ok: false,
+                message: "Unknown popup kind".into(),
+            }
+        }
+    };
+
+    if let Some(existing) = app.get_webview_window(label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return ActionResult {
+            ok: true,
+            message: "Focused window".into(),
+        };
+    }
+
+    match WebviewWindowBuilder::new(&app, label, WebviewUrl::App(url.into()))
+        .title(title)
+        .inner_size(w, h)
+        .resizable(false)
+        .center()
+        .build()
+    {
+        Ok(_) => ActionResult {
+            ok: true,
+            message: "Opened window".into(),
+        },
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Could not open window: {e}"),
+        },
+    }
+}
+
+// ---------------- Add-ons (VISE, MFG Unlocker & Custom Add-ons) ----------------
 
 fn addon_dir(runtime_root: &str, addon_id: &str) -> PathBuf {
-    let sub = match addon_id {
-        "vise" => "vise",
-        _ => "mfg",
-    };
-    PathBuf::from(runtime_root).join("bin").join(sub)
+    let bin = PathBuf::from(runtime_root).join("bin");
+    match addon_id {
+        "vise" => bin.join("vise"),
+        "mfg" => bin.join("mfg"),
+        custom => {
+            let clean = custom.strip_prefix("custom:").unwrap_or(custom);
+            bin.join("addons").join(clean)
+        }
+    }
 }
 
 #[tauri::command]
 fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
+    let cfg = load_config();
     let defs = [
-        ("mfg", "MFG Unlocker"),
-        ("vise", "VISE Script Extender"),
+        ("mfg", "MFG Unlocker", cfg.mfg_unlocker),
+        ("vise", "VISE Script Extender", cfg.vise_enabled),
     ];
     let mut out = Vec::new();
-    for (id, name) in defs {
+    for (id, name, enabled) in defs {
         let dir = addon_dir(&runtime_root, id);
         let (files_count, bytes) = count_files_and_bytes(&dir);
         let meta_path = dir.join(".whiskey-addon.json");
@@ -1525,13 +1589,110 @@ fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
             id: id.into(),
             name: name.into(),
             installed: files_count > 0,
+            enabled,
+            is_custom: false,
             version,
             files_count,
             size_kb: bytes / 1024,
             install_dir: dir.to_string_lossy().to_string(),
         });
     }
+
+    // Scan custom user add-ons in bin\addons\*
+    let custom_root = PathBuf::from(&runtime_root).join("bin").join("addons");
+    if let Ok(entries) = fs::read_dir(&custom_root) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let slug = entry.file_name().to_string_lossy().to_string();
+            let (files_count, bytes) = count_files_and_bytes(&dir);
+            let meta_path = dir.join(".whiskey-addon.json");
+            let meta: serde_json::Value = fs::read_to_string(&meta_path)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let name = meta["name"]
+                .as_str()
+                .unwrap_or(&slug)
+                .to_string();
+            let version = meta["version"]
+                .as_str()
+                .unwrap_or("Local Package")
+                .to_string();
+            let enabled = meta["enabled"].as_bool().unwrap_or(true);
+            out.push(AddonStatus {
+                id: format!("custom:{slug}"),
+                name,
+                installed: files_count > 0,
+                enabled,
+                is_custom: true,
+                version,
+                files_count,
+                size_kb: bytes / 1024,
+                install_dir: dir.to_string_lossy().to_string(),
+            });
+        }
+    }
     out
+}
+
+#[tauri::command]
+fn add_custom_addon(runtime_root: String, file_path: String) -> ActionResult {
+    let src = PathBuf::from(&file_path);
+    if !src.exists() {
+        return ActionResult {
+            ok: false,
+            message: "Selected file does not exist".into(),
+        };
+    }
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "custom-addon".into());
+    let slug: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let slug = slug.trim_matches('-').to_string();
+    let slug = if slug.is_empty() { "custom-addon".into() } else { slug };
+
+    let addon_id = format!("custom:{slug}");
+    let res = install_addon_local(runtime_root.clone(), addon_id.clone(), file_path);
+    if res.ok {
+        let dest = addon_dir(&runtime_root, &addon_id);
+        let meta = serde_json::json!({
+            "name": stem,
+            "version": "Custom Add-on",
+            "source": "local",
+            "enabled": true,
+        });
+        let _ = fs::write(dest.join(".whiskey-addon.json"), meta.to_string());
+    }
+    res
+}
+
+#[tauri::command]
+fn toggle_custom_addon(runtime_root: String, addon_id: String, enabled: bool) -> ActionResult {
+    let dir = addon_dir(&runtime_root, &addon_id);
+    if !dir.exists() {
+        return ActionResult {
+            ok: false,
+            message: "Add-on not found".into(),
+        };
+    }
+    let meta_path = dir.join(".whiskey-addon.json");
+    let mut meta: serde_json::Value = fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    meta["enabled"] = serde_json::Value::Bool(enabled);
+    let _ = fs::write(&meta_path, meta.to_string());
+    ActionResult {
+        ok: true,
+        message: if enabled { "Add-on enabled".into() } else { "Add-on disabled".into() },
+    }
 }
 
 fn write_addon_meta(dir: &Path, version: &str, source: &str) {
@@ -2119,6 +2280,7 @@ fn main() {
             pick_file,
             open_in_explorer,
             open_url,
+            open_popup_window,
             launch_game,
             stop_game,
             start_prepare_shaders,
@@ -2131,6 +2293,8 @@ fn main() {
             get_addons_status,
             install_addon_local,
             update_addon_online,
+            add_custom_addon,
+            toggle_custom_addon,
             verify_addon,
             remove_addon,
             list_saves,
