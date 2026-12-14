@@ -492,7 +492,31 @@ fn format_system_time(st: SystemTime) -> String {
 fn load_config() -> WhiskeyConfig {
     let path = config_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<WhiskeyConfig>(&raw) {
+        if let Ok(mut cfg) = serde_json::from_str::<WhiskeyConfig>(&raw) {
+            let mut changed = false;
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    if dir.join("bin").join("larp.exe").exists() {
+                        let exe_dir = dir.to_string_lossy().to_string();
+                        if !cfg.runtime_root.eq_ignore_ascii_case(&exe_dir) {
+                            cfg.runtime_root = exe_dir;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !PathBuf::from(&cfg.runtime_root).join("bin").join("larp.exe").exists() {
+                let fallback = default_runtime_root();
+                if PathBuf::from(&fallback).join("bin").join("larp.exe").exists() {
+                    cfg.runtime_root = fallback;
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Ok(json) = serde_json::to_string_pretty(&cfg) {
+                    let _ = fs::write(&path, json);
+                }
+            }
             return cfg;
         }
     }
@@ -967,12 +991,24 @@ fn open_url(url: String) -> ActionResult {
 
 #[tauri::command]
 fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> ActionResult {
-    let root = PathBuf::from(&cfg.runtime_root);
+    let mut root = PathBuf::from(&cfg.runtime_root);
+    if !root.join("bin").join("larp.exe").exists() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("bin").join("larp.exe").exists() {
+                    root = dir.to_path_buf();
+                }
+            }
+        }
+    }
     let larp_exe = root.join("bin").join("larp.exe");
     if !larp_exe.exists() {
         return ActionResult {
             ok: false,
-            message: format!("Runtime binary not found at {}", larp_exe.display()),
+            message: format!(
+                "bin\\larp.exe not found in {}. Extract the full ZIP (including the 'bin' folder) or restore larp.exe from Windows Defender.",
+                root.display()
+            ),
         };
     }
     let game_exe = PathBuf::from(&cfg.game_dir).join("game_scarlett_master.exe");
@@ -1377,13 +1413,25 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         }
     }
 
-    let root = PathBuf::from(&cfg.runtime_root);
+    let mut root = PathBuf::from(&cfg.runtime_root);
+    if !root.join("bin").join("larp.exe").exists() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                if dir.join("bin").join("larp.exe").exists() {
+                    root = dir.to_path_buf();
+                }
+            }
+        }
+    }
     let larp_exe = root.join("bin").join("larp.exe");
     let game_exe = PathBuf::from(&cfg.game_dir).join("game_scarlett_master.exe");
     if !larp_exe.exists() {
         return ActionResult {
             ok: false,
-            message: "bin\\larp.exe not found".into(),
+            message: format!(
+                "bin\\larp.exe not found in {}. Extract the full ZIP (including the 'bin' folder) or restore larp.exe from Windows Defender.",
+                root.display()
+            ),
         };
     }
     if !game_exe.exists() {
