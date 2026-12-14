@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey</div>
-          <div class="brand-ver" id="brand-ver">v0.4.0</div>
+          <div class="brand-ver" id="brand-ver">v0.4.1</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -855,6 +855,20 @@
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-keep-drawn" /><span class="slider"></span></label>
                 </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Anti-Freeze Shader Wait (16 ms) <button type="button" class="info-btn" data-info="anti_freeze_wait">i</button></span>
+                    <small>Caps new shader wait to 16 ms/frame so high-speed driving never freezes.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-anti-freeze" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Fast Texture Poly Recovery <button type="button" class="info-btn" data-info="fast_poly_recovery">i</button></span>
+                    <small>4× faster VRAM pressure recovery so roads &amp; buildings don't stay low-poly.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-fast-poly" /><span class="slider"></span></label>
+                </div>
               </div>
 
               <div class="card">
@@ -1072,9 +1086,9 @@
 
           <div class="console-toolbar">
             <div class="seg-group" id="console-filter-group">
-              <button type="button" class="seg-btn active" data-filter="all">All <span class="log-count" id="cnt-log-all">0</span></button>
-              <button type="button" class="seg-btn" data-filter="warn">Warnings <span class="log-count warn" id="cnt-log-warn">0</span></button>
-              <button type="button" class="seg-btn" data-filter="error">Errors <span class="log-count err" id="cnt-log-err">0</span></button>
+              <button type="button" class="seg-btn active" data-filter="all">All</button>
+              <button type="button" class="seg-btn" data-filter="warn">Warnings</button>
+              <button type="button" class="seg-btn" data-filter="error">Errors</button>
             </div>
             <div class="console-right-tools">
               <label class="inline-switch">
@@ -1240,7 +1254,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.4.0</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.4.1</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

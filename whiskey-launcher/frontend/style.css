@@ -1415,6 +1415,9 @@ body.popup-mode .app-shell {
   font-size: 12.2px;
   color: var(--text-muted);
   line-height: 1.45;
+  max-height: 155px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .upd-summary-list li {

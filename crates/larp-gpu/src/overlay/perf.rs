@@ -285,14 +285,10 @@ mod sampler {
         if size == Size::Off {
             return;
         }
-        if size == Size::Small {
-            // (The small panel is painted: its record is `painted`'s.)
-            super::super::painted::frame(PRESENTS.load(Ordering::Relaxed));
-            return;
-        }
         let mut held = lock();
         let t = TOGGLES.load(Ordering::Acquire);
-        if Size::of(t) != Size::Medium {
+        let cur_size = Size::of(t);
+        if cur_size == Size::Off {
             return;
         }
         let now = Instant::now();
@@ -330,8 +326,13 @@ mod sampler {
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
         }
-        let panel = s.panel().fit(s.columns);
-        s.columns = panel.columns;
+        let panel = if cur_size == Size::Small {
+            s.small_panel().fit(COLUMNS)
+        } else {
+            let p = s.panel().fit(s.columns);
+            s.columns = p.columns;
+            p
+        };
         super::super::show_in_corner(panel);
     }
 
@@ -453,6 +454,74 @@ mod sampler {
     }
 
     impl Sampler {
+        /// Ultra-compact 3-row Whiskey F9 HUD using the exact bitmap monospace font:
+        /// Row 1: <FPS> (<FG>) fps       <ms> ms
+        /// Row 2: Render    <rw>x<rh> > <ow>x<oh>
+        /// Row 3: 1% low       <1%> fps   <1%ms> ms
+        fn small_panel(&self) -> Panel {
+            let (mut n, mut sum) = (0u32, 0.0f32);
+            for &ms in self.times.iter().rev() {
+                if sum >= RATE_OVER_MS {
+                    break;
+                }
+                (n, sum) = (n + 1, sum + ms);
+            }
+            let (each, _, _, streamline) = super::generation();
+            let cfg_mult = super::configured_fg_mult();
+            let eff_mult = each.max(cfg_mult);
+            let shown = if streamline || (each <= 1 && cfg_mult > 1) {
+                (eff_mult > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(eff_mult))
+            } else {
+                match (self.presents.front(), self.presents.back()) {
+                    (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
+                        Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
+                    }
+                    _ => (cfg_mult > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(cfg_mult)),
+                }
+            };
+            let mut head = Vec::new();
+            if n > 0 {
+                let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
+                let mut after = rate.chars().count() as u16 * 2 + 1;
+                head.push(span(0, rate, Tone::Heading));
+                if let Some(shown) = shown {
+                    let fg_txt = format!("({shown:.0})");
+                    let width = fg_txt.chars().count() as u16;
+                    head.push(span(after, fg_txt, Tone::Rgb(GENERATED)));
+                    after += width + 1;
+                }
+                head.push(span(after, "fps", Tone::Dim));
+                head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
+            } else {
+                head.push(span(0, "-", Tone::Dim));
+                head.push(span(3, "fps", Tone::Dim));
+            }
+            let mut rows = vec![Row { band: Band::Head, spans: head }];
+            if super::super::panels::shows(super::super::panels::Part::SmallDetail) {
+                let (ow, oh) = std::env::var("LARP_RESOLUTION")
+                    .ok()
+                    .and_then(|v| {
+                        let mut it = v.trim().split('x');
+                        Some((it.next()?.parse::<u32>().ok()?, it.next()?.parse::<u32>().ok()?))
+                    })
+                    .unwrap_or((1920, 1080));
+                let scale = std::env::var("LARP_UPSCALER_SCALE")
+                    .ok()
+                    .and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|&s| s > 0.1 && s <= 1.0)
+                    .unwrap_or(1.0);
+                let round16 = |v: f32| (((v / 16.0).round() as u32) * 16).max(16);
+                let (rw, rh) = (round16(ow as f32 * scale), round16(oh as f32 * scale));
+                rows.push(line("Render", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
+                if let Some([one, _, _]) = super::frame_lows(self.minute.iter().copied()) {
+                    rows.push(line("1% low", rate_and_time(one), Tone::Value));
+                } else {
+                    rows.push(line("1% low", "-", Tone::Dim));
+                }
+            }
+            Panel { columns: COLUMNS, rows }
+        }
+
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain

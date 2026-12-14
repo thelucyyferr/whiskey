@@ -271,6 +271,16 @@ const INFO_DOCS = {
     body: "Number of CPU threads loading & compiling cached D3D12 pipelines at startup. Raising from 2 to 4 doubles startup speed on 12 GB RAM systems with a 16-24 GB SSD pagefile.",
     rec: "Recommended: 4 Workers.",
   },
+  anti_freeze_wait: {
+    title: "Anti-Freeze Shader Wait (LARP_PIPELINE_WAIT_MS=16)",
+    body: "Limits per-frame wait for newly encountered graphics shaders to 16 ms so high-speed driving and races never freeze for seconds while shaders compile in the background.",
+    rec: "Recommended: On.",
+  },
+  fast_poly_recovery: {
+    title: "Fast Texture Poly Recovery (LARP_FAST_POLY_RECOVERY)",
+    body: "Raises VRAM pressure tolerance (24 frames) and recovers texture detail ~4× faster (120 frames instead of 450) so roads and buildings snap back to sharp quickly on 6 GB GPUs.",
+    rec: "Recommended: On for 6–8 GB VRAM.",
+  },
   optimize_6gb_vram: {
     title: "6 GB VRAM Optimization",
     body: "Activates Tier-A ray tracing & roughness trims to prevent VRAM overflow on 6 GB GPUs.",
@@ -457,8 +467,10 @@ function populateForm() {
   setChk("cfg-alpha-low", cfg.alpha_trans_low);
   setChk("cfg-rt-fast", cfg.rt_fast_trace);
   setChk("cfg-rt-eff", cfg.rt_efficiency !== false);
-  setChk("cfg-submit-ahead", cfg.submit_ahead !== false);
+  setChk("cfg-submit-ahead", cfg.submit_ahead === true);
   setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines !== false);
+  setChk("cfg-anti-freeze", cfg.anti_freeze_wait !== false);
+  setChk("cfg-fast-poly", cfg.fast_poly_recovery !== false);
   setChk("cfg-12gb", cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb);
   setVal("cfg-kept-mips", cfg.kept_mips_mb);
@@ -831,6 +843,16 @@ const INFO_DOCS_ID = {
     title: "Worker Compile Pipeline",
     body: "Jumlah thread CPU untuk memuat pipeline D3D12 saat startup. 4 Worker bikin loading awal 2× lebih cepat (aman dengan pagefile SSD 16-24 GB).",
     rec: "Rekomendasi: 4 Workers.",
+  },
+  anti_freeze_wait: {
+    title: "Anti-Freeze Shader Wait (16 ms)",
+    body: "Membatasi waktu tunggu shader baru maksimal 16 ms per frame agar mobil saat balapan/ngebut tidak pernah beku berdetik-detik sambil shader di-compile di background.",
+    rec: "Rekomendasi: On.",
+  },
+  fast_poly_recovery: {
+    title: "Fast Texture Poly Recovery",
+    body: "Mempercepat pemulihan tekstur jalanan & gedung ~4× lebih cepat (4 detik, bukan 15 detik) saat VRAM sempat penuh di GPU 6–8 GB.",
+    rec: "Rekomendasi: On untuk 6–8 GB VRAM.",
   },
   optimize_6gb_vram: {
     title: "Optimasi 6 GB VRAM",
@@ -1228,7 +1250,10 @@ function switchTab(tabId) {
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabId}`));
   document.getElementById("settings-subtabs").hidden = tabId !== "settings";
 
-  if (tabId === "console") reloadLog();
+  if (tabId === "console") {
+    if (sessionHasLogs) reloadLog();
+    else renderConsole();
+  }
   if (tabId === "addons") refreshAddons();
   if (tabId === "saves") refreshSaves();
   if (tabId === "system") refreshSystemInfo();
@@ -1921,35 +1946,23 @@ function classifyLogLine(line) {
   return "info";
 }
 
+let sessionHasLogs = false;
+
 function renderConsole() {
   const box = document.getElementById("console-output");
   if (!box) return;
-  let warnCount = 0;
-  let errCount = 0;
   const nonEmpty = rawLogLines.filter((l) => l.length > 0);
-  const classified = nonEmpty.map((l) => {
-    const kind = classifyLogLine(l);
-    if (kind === "warn") warnCount++;
-    if (kind === "error") errCount++;
-    return { text: l, kind };
-  });
-
-  const cAll = document.getElementById("cnt-log-all");
-  const cWarn = document.getElementById("cnt-log-warn");
-  const cErr = document.getElementById("cnt-log-err");
-  if (cAll) cAll.textContent = String(classified.length);
-  if (cWarn) cWarn.textContent = String(warnCount);
-  if (cErr) cErr.textContent = String(errCount);
+  const classified = nonEmpty.map((l) => ({ text: l, kind: classifyLogLine(l) }));
 
   const filtered = classified.filter((item) => logFilter === "all" || item.kind === logFilter);
   if (filtered.length === 0) {
     const isId = cfg.ui_lang === "id";
     const msg =
       logFilter === "error"
-        ? isId ? "Tidak ada error pada log terbaru." : "No errors found in the latest log."
+        ? isId ? "Tidak ada error pada sesi ini." : "No errors in this session."
         : logFilter === "warn"
-        ? isId ? "Tidak ada warning pada log terbaru." : "No warnings found in the latest log."
-        : isId ? "Log masih kosong." : "No log entries yet.";
+        ? isId ? "Tidak ada warning pada sesi ini." : "No warnings in this session."
+        : isId ? "Console bersih — jalankan game untuk melihat log sesi ini." : "Console cleared — launch the game to view live session logs.";
     box.innerHTML = `<div class="console-empty">${msg}</div>`;
   } else {
     box.innerHTML = filtered
@@ -1968,6 +1981,7 @@ function renderConsole() {
 
 async function reloadLog() {
   if (!invoke) return;
+  sessionHasLogs = true;
   const text = await invoke("read_latest_log", { runtimeRoot: cfg.runtime_root });
   rawLogLines = text.split(/\r?\n/);
   renderConsole();
@@ -2067,7 +2081,7 @@ function summarizeReleaseNotes(raw) {
   if (!raw) return [];
   const bullets = [];
   for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
+    const trimmed = line.replace(/^[\uFEFF?]+/, "").trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     const cleaned = trimmed
       .replace(/^[-*•]\s*/, "")
@@ -2075,7 +2089,6 @@ function summarizeReleaseNotes(raw) {
       .replace(/`([^`]+)`/g, "$1")
       .trim();
     if (cleaned.length > 6) {
-      // Keep each bullet crisp (title or first ~95 chars)
       const short = cleaned.length > 96 ? cleaned.slice(0, 93).trimEnd() + "…" : cleaned;
       bullets.push(short);
       if (bullets.length >= 4) break;
@@ -2248,7 +2261,7 @@ async function init() {
 
   if (!invoke && new URLSearchParams(window.location.search).get("demo") === "1") {
     lastSysInfo = {
-      version: "0.4.0",
+      version: "0.4.1",
       gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU",
       gpu_vram_gb: 6.0,
       gpu_driver: "32.0.16.2147",
@@ -2446,6 +2459,8 @@ async function init() {
   bindChk("cfg-rt-eff", "rt_efficiency");
   bindChk("cfg-submit-ahead", "submit_ahead");
   bindChk("cfg-keep-drawn", "keep_drawn_pipelines");
+  bindChk("cfg-anti-freeze", "anti_freeze_wait");
+  bindChk("cfg-fast-poly", "fast_poly_recovery");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");
@@ -2484,9 +2499,32 @@ async function init() {
     }
   });
 
+  // Clear Console on launcher startup so old session logs never linger
+  rawLogLines = [];
+  sessionHasLogs = false;
+  renderConsole();
+
+  // Poll game process every 2s so force-closing via End task / Close window flips Stop -> Play automatically
+  if (invoke) {
+    setInterval(async () => {
+      try {
+        const running = await invoke("is_game_running");
+        const stopBtn = document.getElementById("btn-stop");
+        const playBtn = document.getElementById("btn-play");
+        if (stopBtn && playBtn) {
+          stopBtn.hidden = !running;
+          playBtn.hidden = running;
+        }
+      } catch {}
+    }, 2000);
+  }
+
   // Play / Stop / Prepare Shaders
   document.getElementById("btn-play").addEventListener("click", async () => {
     await persistConfig();
+    rawLogLines = [];
+    sessionHasLogs = true;
+    renderConsole();
     const res = await invoke("launch_game", { cfg });
     showToast(res.message);
     await refreshSystemInfo();

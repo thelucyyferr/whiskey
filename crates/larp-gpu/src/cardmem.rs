@@ -305,6 +305,23 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 const CARD_OVER_MOST: u32 = 2;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
+
+fn fast_poly_recovery() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_FAST_POLY_RECOVERY")
+            .ok()
+            .is_some_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+fn effective_raise_frames() -> u32 {
+    if fast_poly_recovery() { 24 } else { RAISE_FRAMES }
+}
+
+fn effective_lower_frames() -> u32 {
+    if fast_poly_recovery() { 120 } else { LOWER_FRAMES }
+}
 /// Fast recovery from emergency levels (`> CARD_OVER_MOST`) once refusals
 /// stop, so temporary load-screen refusals never leave near textures down.
 const LOWER_EMERGENCY_FRAMES: u32 = 120;
@@ -352,7 +369,7 @@ impl Pressure {
         if pressed {
             self.calm = 0;
             self.hot += 1;
-            if self.hot >= RAISE_FRAMES && self.level < MOST_PRESSURE {
+            if self.hot >= effective_raise_frames() && self.level < MOST_PRESSURE {
                 self.hot = 0;
                 if self.since_lower <= BOUNCE_FRAMES {
                     self.bounces = (self.bounces + 1).min(MOST_BOUNCES);
@@ -381,7 +398,7 @@ impl Pressure {
             return None;
         }
         self.calm += 1;
-        if self.level > 0 && self.calm >= LOWER_FRAMES << self.bounces {
+        if self.level > 0 && self.calm >= effective_lower_frames() << self.bounces {
             self.calm = 0;
             self.level -= 1;
             self.since_lower = 0;

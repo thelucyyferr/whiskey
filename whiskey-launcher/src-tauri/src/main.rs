@@ -112,7 +112,7 @@ struct WhiskeyConfig {
     inflate_cache_mb: String,
     kept_mips_mb: String,
     stream_budget: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     submit_ahead: bool,
     #[serde(default = "default_dstorage_cache")]
     dstorage_cache_gb: String,
@@ -120,8 +120,12 @@ struct WhiskeyConfig {
     pipeline_workers: String,
     #[serde(default = "default_true")]
     keep_drawn_pipelines: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     rt_efficiency: bool,
+    #[serde(default = "default_true")]
+    anti_freeze_wait: bool,
+    #[serde(default = "default_true")]
+    fast_poly_recovery: bool,
 
     // Advanced
     no_tearing: bool,
@@ -163,7 +167,7 @@ impl Default for WhiskeyConfig {
             skip_intro: true,
             trainer: true,
             language: "default".into(),
-            check_updates_at_start: false,
+            check_updates_at_start: true,
 
             resolution: "1920x1080".into(),
             display_mode: "borderless".into(),
@@ -215,11 +219,13 @@ impl Default for WhiskeyConfig {
             inflate_cache_mb: "128".into(),
             kept_mips_mb: "128".into(),
             stream_budget: "Auto".into(),
-            submit_ahead: true,
+            submit_ahead: false,
             dstorage_cache_gb: "4".into(),
             pipeline_workers: "4".into(),
             keep_drawn_pipelines: true,
-            rt_efficiency: true,
+            rt_efficiency: false,
+            anti_freeze_wait: true,
+            fast_poly_recovery: true,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -530,15 +536,37 @@ fn get_system_info(
     let ps = format!(
         r#"
 $os = Get-CimInstance Win32_OperatingSystem
-$gpu = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -notmatch 'Intel|Microsoft|Basic' }} | Select-Object -First 1
-if (-not $gpu) {{ $gpu = Get-CimInstance Win32_VideoController | Select-Object -First 1 }}
-$igpu = Get-CimInstance Win32_VideoController | Where-Object {{ $_.Name -match 'Intel|AMD Radeon\(TM\) Graphics' }} | Select-Object -First 1
+$allGpus = @(Get-CimInstance Win32_VideoController)
+$virtualRx = 'Microsoft|Basic|Parsec|Virtual|Remote|Indirect|LuminonCore|Citrix|Meta|Oculus|spacedesk|DisplayLink|Mirror|RDP|VNC|TeamViewer|AnyDesk|USB'
+$igpuRx = 'Intel\(R\)\s*(UHD|HD|Iris)|Intel\s+Graphics|AMD\s+Radeon\(TM\)\s+Graphics|Radeon\(TM\)\s+Vega|AMD\s+Radeon\s+\d{{3}}M'
+$dgpuRx = 'NVIDIA|GeForce|RTX|GTX|Quadro|Radeon\s+RX|Radeon\s+Pro|Radeon\s+VII|Intel.*Arc'
+$realGpus = @($allGpus | Where-Object {{ $_.Name -and ($_.Name -notmatch $virtualRx) }})
+$dgpus = @($realGpus | Where-Object {{ ($_.Name -match $dgpuRx) -and ($_.Name -notmatch $igpuRx) }})
+if ($dgpus.Count -gt 0) {{
+  $gpu = $dgpus | Sort-Object -Property AdapterRAM -Descending | Select-Object -First 1
+}} elseif ($realGpus.Count -gt 0) {{
+  $gpu = $realGpus | Sort-Object -Property AdapterRAM -Descending | Select-Object -First 1
+}} else {{
+  $gpu = $allGpus | Select-Object -First 1
+}}
+$igpu = $realGpus | Where-Object {{ ($_.Name -match $igpuRx) -and (-not $gpu -or $_.Name -ne $gpu.Name) }} | Select-Object -First 1
 $pf = (Get-CimInstance Win32_PageFileUsage | Measure-Object -Property AllocatedBaseSize -Sum).Sum
 if (-not $pf) {{ $pf = 0 }}
 $c = (Get-PSDrive C -ErrorAction SilentlyContinue).Free
 $d = (Get-PSDrive D -ErrorAction SilentlyContinue).Free
-$vram = [math]::Round(($gpu.AdapterRAM / 1GB), 1)
-if ($gpu.Name -match '4050') {{ $vram = 6.0 }}
+$vramBytes = 0
+if ($gpu) {{
+  try {{
+    $regGpus = Get-ItemProperty -Path 'HKLM:\SYSTEM\ControlSet001\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\0*' -ErrorAction SilentlyContinue
+    $matchReg = $regGpus | Where-Object {{ $_.DriverDesc -eq $gpu.Name }} | Select-Object -First 1
+    if ($matchReg -and $matchReg.'HardwareInformation.qwMemorySize') {{
+      $vramBytes = [double]$matchReg.'HardwareInformation.qwMemorySize'
+    }}
+  }} catch {{}}
+  if ($vramBytes -le 0 -and $gpu.AdapterRAM) {{ $vramBytes = [double]$gpu.AdapterRAM }}
+}}
+$vram = [math]::Round(($vramBytes / 1GB), 1)
+if ($gpu -and $gpu.Name -match '4050' -and $vram -lt 5.5) {{ $vram = 6.0 }}
 $devMode = 0
 try {{ $devMode = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense }} catch {{}}
 $hags = 0
@@ -857,6 +885,27 @@ if (Test-Path '{larp_esc}') {{
 }
 
 #[tauri::command]
+fn is_game_running(state: State<AppState>) -> bool {
+    let out = Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq larp.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let running = out
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("larp.exe")
+        })
+        .unwrap_or(false);
+    if !running {
+        if let Ok(mut pid) = state.game_pid.lock() {
+            *pid = None;
+        }
+    }
+    running
+}
+
+#[tauri::command]
 fn pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
     let mut dlg = rfd::FileDialog::new().set_title(&title);
     if let Some(dir) = initial_dir {
@@ -1078,6 +1127,12 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.rt_efficiency {
         cmd.env("LARP_PONGO_RT_TUNE", "1");
         cmd.env("LARP_CLEAR_POOLED_RT", "1");
+    }
+    if cfg.anti_freeze_wait {
+        cmd.env("LARP_PIPELINE_WAIT_MS", "16");
+    }
+    if cfg.fast_poly_recovery {
+        cmd.env("LARP_FAST_POLY_RECOVERY", "1");
     }
     if cfg.pipeline_workers != "Auto" {
         if let Ok(w) = cfg.pipeline_workers.trim().parse::<u32>() {
@@ -1694,7 +1749,7 @@ async fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
             "Whiskey — Check Update",
             "update",
             500.0,
-            455.0,
+            525.0,
         ),
         _ => {
             return ActionResult {
@@ -2444,7 +2499,15 @@ try {{
 
     let tag = v["tag"].as_str().unwrap_or(CURRENT_VERSION).trim();
     let latest_clean = tag.trim_start_matches('v').to_string();
-    let has_update = latest_clean != CURRENT_VERSION && !latest_clean.is_empty();
+    let parse_ver = |s: &str| -> (u32, u32, u32) {
+        let mut parts = s.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    };
+    let has_update = !latest_clean.is_empty() && parse_ver(&latest_clean) > parse_ver(CURRENT_VERSION);
 
     UpdateCheckResult {
         ok: true,
@@ -2681,6 +2744,7 @@ fn main() {
             load_config,
             save_config,
             get_system_info,
+            is_game_running,
             pick_folder,
             pick_file,
             open_in_explorer,

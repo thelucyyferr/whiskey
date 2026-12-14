@@ -821,11 +821,23 @@ const INPUT_COPY_PAIRS: usize = 3;
 /// Under `LARP_FG_FENCE_CAP=1` (default), in-flight GPU work is capped to 1 real
 /// frame so 2 pairs keep `COPIES_BUSY == 0` while saving one depth+MV pair (~8–16 MB).
 const INPUT_COPY_PAIRS_CAPPED: usize = 2;
+/// Streamline FG does not run the native `V_K` fence cap and holds each tagged
+/// pair until the following present; 4 pairs keep `COPIES_BUSY == 0` even with
+/// 3-stage pipelining and 3x/4x MFG.
+const INPUT_COPY_PAIRS_STREAMLINE: usize = 4;
+const INPUT_COPY_PAIRS_MAX: usize = INPUT_COPY_PAIRS_STREAMLINE;
 
 #[inline]
 fn input_copy_cap(single: bool, fence_cap: bool) -> usize {
+    input_copy_cap_for(single, fence_cap, false)
+}
+
+#[inline]
+fn input_copy_cap_for(single: bool, fence_cap: bool, streamline: bool) -> usize {
     if single {
         1
+    } else if streamline {
+        INPUT_COPY_PAIRS_STREAMLINE
     } else if fence_cap {
         INPUT_COPY_PAIRS_CAPPED
     } else {
@@ -1094,17 +1106,17 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Copy
     let (vectors_desc, vectors_key) = describe(vectors);
     let made_for = [depth_key, vectors_key];
     let single = single_input_copy();
-    let cap = input_copy_cap(single, fg_fence_cap_enabled());
+    let cap = input_copy_cap_for(single, fg_fence_cap_enabled(), crate::slfg::live());
     let mut pool = held(&COPIES);
     let format_changed = pool.pairs.first().is_some_and(|pair| pair.copies.made_for != made_for);
     let present = STREAMLINE_PRESENT.load(Relaxed);
     // On the stack: this runs every dispatch, and the pool never grows past
     // its cap.
-    let mut free = [false; INPUT_COPY_PAIRS];
+    let mut free = [false; INPUT_COPY_PAIRS_MAX];
     for (slot, pair) in free.iter_mut().zip(pool.pairs.iter_mut()) {
         *slot = pair.free(present);
     }
-    let pairs = pool.pairs.len().min(INPUT_COPY_PAIRS);
+    let pairs = pool.pairs.len().min(INPUT_COPY_PAIRS_MAX);
     let choice = copy_choice_with_cap(format_changed, &free[..pairs], single, cap);
     if choice == CopyChoice::Reset {
         pool.pairs.clear();
