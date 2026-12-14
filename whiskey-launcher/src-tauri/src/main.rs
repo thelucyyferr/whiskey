@@ -178,7 +178,7 @@ impl Default for WhiskeyConfig {
             mfg_unlocker: false,
 
             controls_mode: "auto".into(),
-            prompts: "xbox".into(),
+            prompts: "auto".into(),
             mouse_sens: "1".into(),
             invert_y: false,
             wheel_invert: false,
@@ -1026,12 +1026,20 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     }
     cmd.env("LARP_MFG_UNLOCKER", if cfg.mfg_unlocker { "1" } else { "0" });
 
-    // VISE toggle: only enable if installed and toggled on
-    let vise_dir = root.join("bin").join("vise");
-    if !cfg.vise_enabled {
-        cmd.env("LARP_NO_VISE", "1");
-    } else if vise_dir.exists() {
-        cmd.env("LARP_VISE_DIR", &vise_dir);
+    // VISE toggle: VISE installs via xinput1_4.dll proxy into bin\ beside larp.exe
+    let bin_dir = root.join("bin");
+    let xi_on = bin_dir.join("xinput1_4.dll");
+    let xi_off = bin_dir.join("xinput1_4.dll.disabled");
+    let vise_installed = bin_dir.join(".vise-install-manifest.json").exists()
+        || bin_dir.join("vise_core.dll").exists();
+    if vise_installed {
+        if cfg.vise_enabled {
+            if !xi_on.exists() && xi_off.exists() {
+                let _ = fs::rename(&xi_off, &xi_on);
+            }
+        } else if xi_on.exists() {
+            let _ = fs::rename(&xi_on, &xi_off);
+        }
     }
 
     // Core runtime performance flags
@@ -1092,7 +1100,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     );
     cmd.env("LARP_VEHICLE_AUTO_CENTER", &cfg.vehicle_auto_center);
     if cfg.hide_pad_cursor {
-        cmd.env("LARP_HIDE_PAD_CURSOR", "1");
+        cmd.env("LARP_MAP_MOUSE", "0");
     }
     if cfg.dualsense {
         cmd.env("LARP_DS_TRIGGERS", "1");
@@ -1464,6 +1472,134 @@ fn set_shader_heap(runtime_root: String, mb: u32) -> ActionResult {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct FixedDriveInfo {
+    letter: String,
+    label: String,
+    free_gb: f64,
+    total_gb: f64,
+    has_pagefile: bool,
+}
+
+#[tauri::command]
+fn list_fixed_drives() -> Vec<FixedDriveInfo> {
+    let ps = r#"
+$pfNames = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | ForEach-Object { $_.Name.Substring(0,2).ToUpper() })
+$usbLetters = @()
+try {
+  $usbDisks = Get-Disk | Where-Object { $_.BusType -eq 'USB' }
+  foreach ($d in $usbDisks) {
+    $parts = Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter }
+    foreach ($p in $parts) { $usbLetters += ($p.DriveLetter + ':').ToUpper() }
+  }
+} catch {}
+$vols = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction SilentlyContinue | Where-Object { $usbLetters -notcontains $_.DeviceID.ToUpper() }
+$res = @()
+foreach ($v in $vols) {
+  $res += [PSCustomObject]@{
+    letter = $v.DeviceID.ToUpper()
+    label = if ($v.VolumeName) { $v.VolumeName } else { 'Local Disk' }
+    free_gb = [math]::Round($v.FreeSpace / 1GB, 1)
+    total_gb = [math]::Round($v.Size / 1GB, 1)
+    has_pagefile = ($pfNames -contains $v.DeviceID.ToUpper())
+  }
+}
+$res | ConvertTo-Json -Compress
+"#;
+    let raw = run_ps(ps);
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let arr = match val {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(_) => vec![val],
+        _ => Vec::new(),
+    };
+    arr.into_iter()
+        .filter_map(|v| {
+            Some(FixedDriveInfo {
+                letter: v["letter"].as_str()?.to_string(),
+                label: v["label"].as_str().unwrap_or("Local Disk").to_string(),
+                free_gb: v["free_gb"].as_f64().unwrap_or(0.0),
+                total_gb: v["total_gb"].as_f64().unwrap_or(0.0),
+                has_pagefile: v["has_pagefile"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn apply_pagefile_setting(drive_letter: String, size_gb: u32) -> ActionResult {
+    let dl = drive_letter.trim().to_uppercase();
+    if dl.len() != 2 || !dl.ends_with(':') || !dl.chars().next().unwrap().is_ascii_alphabetic() {
+        return ActionResult {
+            ok: false,
+            message: "Invalid drive letter selected.".into(),
+        };
+    }
+
+    let script = if size_gb == 0 {
+        r#"
+$cs = Get-CimInstance Win32_ComputerSystem
+Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $true }
+"#
+        .to_string()
+    } else {
+        let mb = size_gb * 1024;
+        format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='{dl}'"
+if (-not $vol) {{ throw "Drive {dl} not found." }}
+$freeMb = [math]::Floor($vol.FreeSpace / 1MB)
+if ($freeMb -lt ({mb} + 2048)) {{ throw "Not enough free space on {dl} (need at least {size_gb} GB + 2 GB headroom)." }}
+$cs = Get-CimInstance Win32_ComputerSystem
+if ($cs.AutomaticManagedPagefile) {{
+  Set-CimInstance -InputObject $cs -Property @{{ AutomaticManagedPagefile = $false }}
+}}
+Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue
+New-CimInstance -ClassName Win32_PageFileSetting -Property @{{ Name = '{dl}\pagefile.sys'; InitialSize = {mb}; MaximumSize = {mb} }} | Out-Null
+"#
+        )
+    };
+
+    let tmp_ps1 = std::env::temp_dir().join("whiskey-set-pagefile.ps1");
+    if let Err(e) = fs::write(&tmp_ps1, script) {
+        return ActionResult {
+            ok: false,
+            message: format!("Failed to prepare pagefile script: {e}"),
+        };
+    }
+    let p_esc = tmp_ps1.to_string_lossy().replace('\'', "''");
+    let launch_ps = format!(
+        "try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{p_esc}' -Verb RunAs -Wait -PassThru; if ($p.ExitCode -eq 0) {{ 'OK' }} else {{ 'EXIT_' + $p.ExitCode }} }} catch {{ $_.Exception.Message }}"
+    );
+    let out = run_ps(&launch_ps);
+    let _ = fs::remove_file(&tmp_ps1);
+
+    if out == "OK" {
+        if size_gb == 0 {
+            ActionResult {
+                ok: true,
+                message: "Pagefile set to Windows System Managed. Restart Windows to apply.".into(),
+            }
+        } else {
+            ActionResult {
+                ok: true,
+                message: format!(
+                    "Pagefile configured on {dl}\\pagefile.sys ({size_gb} GB). Restart Windows to apply."
+                ),
+            }
+        }
+    } else {
+        ActionResult {
+            ok: false,
+            message: format!("Pagefile update cancelled or failed ({out})."),
+        }
+    }
+}
+
 #[tauri::command]
 fn open_pagefile_settings() -> ActionResult {
     let _ = run_ps("Start-Process -FilePath 'SystemPropertiesPerformance.exe' -Verb RunAs");
@@ -1557,15 +1693,22 @@ async fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
 // ---------------- Add-ons (VISE, MFG Unlocker & Custom Add-ons) ----------------
 
 fn addon_dir(runtime_root: &str, addon_id: &str) -> PathBuf {
-    let bin = PathBuf::from(runtime_root).join("bin");
+    let root = PathBuf::from(runtime_root);
     match addon_id {
-        "vise" => bin.join("vise"),
-        "mfg" => bin.join("mfg"),
+        "vise" => root.join("bin").join("vise-bundle"),
+        "mfg" => root.join("bin").join("mfg"),
         custom => {
             let clean = custom.strip_prefix("custom:").unwrap_or(custom);
-            bin.join("addons").join(clean)
+            root.join("bin").join("addons").join(clean)
         }
     }
+}
+
+fn is_vise_installed(runtime_root: &str) -> bool {
+    let bin = PathBuf::from(runtime_root).join("bin");
+    bin.join(".vise-install-manifest.json").exists()
+        && bin.join("vise_core.dll").exists()
+        && bin.join("plugins").join("vise-menu.asi").exists()
 }
 
 #[tauri::command]
@@ -1580,12 +1723,17 @@ fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
         let dir = addon_dir(&runtime_root, id);
         let (files_count, bytes) = count_files_and_bytes(&dir);
         let meta_path = dir.join(".whiskey-addon.json");
+        let installed = if id == "vise" {
+            is_vise_installed(&runtime_root)
+        } else {
+            files_count > 0
+        };
         let version = fs::read_to_string(&meta_path)
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v["version"].as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| {
-                if files_count > 0 {
+                if installed {
                     "Installed".into()
                 } else {
                     "Not installed".into()
@@ -1594,7 +1742,7 @@ fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
         out.push(AddonStatus {
             id: id.into(),
             name: name.into(),
-            installed: files_count > 0,
+            installed,
             enabled,
             is_custom: false,
             version,
@@ -1821,7 +1969,8 @@ async fn update_addon_online(runtime_root: String, addon_id: String) -> ActionRe
         r#"
 try {{
   $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{repo}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
-  $asset = $rel.assets | Where-Object {{ $_.name -match '\.zip$' }} | Select-Object -First 1
+  $asset = $rel.assets | Where-Object {{ $_.name -match 'Runner-Bundle.*\.zip$' }} | Select-Object -First 1
+  if (-not $asset) {{ $asset = $rel.assets | Where-Object {{ $_.name -match '\.zip$' }} | Select-Object -First 1 }}
   if (-not $asset) {{ $asset = $rel.assets | Where-Object {{ $_.name -match '\.dll$' }} | Select-Object -First 1 }}
   if (-not $asset) {{ throw 'No downloadable .zip/.dll asset found in latest release.' }}
   $tmp = Join-Path $env:TEMP ("whiskey-" + $asset.name)
@@ -1847,13 +1996,36 @@ try {{
     let tag = v["tag"].as_str().unwrap_or("latest");
     let file = PathBuf::from(v["file"].as_str().unwrap_or(""));
     let _ = dest_esc;
-    let res = install_addon_local(runtime_root, addon_id.clone(), file.to_string_lossy().to_string());
+    let res = install_addon_local(runtime_root.clone(), addon_id.clone(), file.to_string_lossy().to_string());
     let _ = fs::remove_file(&file);
     if res.ok {
+        // If VISE bundle contains Install-VISE.cmd, execute silent /install into bin\
+        if addon_id == "vise" {
+            let installer = dest.join("Install-VISE.cmd");
+            let bin_dir = PathBuf::from(&runtime_root).join("bin");
+            if installer.exists() {
+                let mut cmd = Command::new("cmd");
+                cmd.args([
+                    "/c",
+                    &installer.to_string_lossy(),
+                    "/install",
+                    &bin_dir.to_string_lossy(),
+                ]);
+                #[cfg(target_os = "windows")]
+                cmd.creation_flags(CREATE_NO_WINDOW);
+                let status = cmd.status();
+                if !status.map(|s| s.success()).unwrap_or(false) {
+                    return ActionResult {
+                        ok: false,
+                        message: "Downloaded VISE bundle, but Install-VISE.cmd /install failed.".into(),
+                    };
+                }
+            }
+        }
         write_addon_meta(&dest, tag, repo);
         ActionResult {
             ok: true,
-            message: format!("Updated to {tag} from GitHub ({repo})"),
+            message: format!("Installed/Updated {tag} cleanly from GitHub ({repo})"),
         }
     } else {
         res
@@ -1862,12 +2034,39 @@ try {{
 
 #[tauri::command]
 fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
+    if addon_id == "vise" {
+        let bin = PathBuf::from(&runtime_root).join("bin");
+        let has_manifest = bin.join(".vise-install-manifest.json").exists();
+        let has_core = bin.join("vise_core.dll").exists();
+        let has_menu = bin.join("plugins").join("vise-menu.asi").exists();
+        let has_proxy = bin.join("xinput1_4.dll").exists() || bin.join("xinput1_4.dll.disabled").exists();
+        if !has_manifest || !has_core || !has_menu || !has_proxy {
+            return ActionResult {
+                ok: false,
+                message: "VISE is NOT installed in bin\\ yet (missing manifest, vise_core.dll, xinput1_4.dll, or plugins\\vise-menu.asi). Click Install.".into(),
+            };
+        }
+        return ActionResult {
+            ok: true,
+            message: "VISE Verified OK: installed in bin\\ with plugins\\vise-menu.asi (F4 / Insert).".into(),
+        };
+    }
+
     let dir = addon_dir(&runtime_root, &addon_id);
     if !dir.exists() {
         return ActionResult {
             ok: false,
             message: "Add-on is not installed yet.".into(),
         };
+    }
+    if addon_id == "mfg" {
+        let has_dll = dir.join("winmm.dll").exists() || dir.join("MFGUnlocker.dll").exists();
+        if !has_dll {
+            return ActionResult {
+                ok: false,
+                message: "Missing winmm.dll or MFGUnlocker.dll in bin\\mfg\\. Click Install.".into(),
+            };
+        }
     }
     let (count, bytes) = count_files_and_bytes(&dir);
     if count == 0 || bytes == 0 {
@@ -1885,6 +2084,22 @@ fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
 #[tauri::command]
 fn remove_addon(runtime_root: String, addon_id: String) -> ActionResult {
     let dir = addon_dir(&runtime_root, &addon_id);
+    if addon_id == "vise" {
+        let installer = dir.join("Install-VISE.cmd");
+        let bin_dir = PathBuf::from(&runtime_root).join("bin");
+        if installer.exists() {
+            let mut cmd = Command::new("cmd");
+            cmd.args([
+                "/c",
+                &installer.to_string_lossy(),
+                "/uninstall",
+                &bin_dir.to_string_lossy(),
+            ]);
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let _ = cmd.status();
+        }
+    }
     if !dir.exists() {
         return ActionResult {
             ok: true,
@@ -2431,6 +2646,8 @@ fn main() {
             cancel_prepare_shaders,
             set_high_perf_gpu,
             set_shader_heap,
+            list_fixed_drives,
+            apply_pagefile_setting,
             open_pagefile_settings,
             trim_background_ram,
             get_addons_status,

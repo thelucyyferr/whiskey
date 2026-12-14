@@ -316,6 +316,16 @@ const INFO_DOCS = {
     body: "Pass any extra KEY=VALUE runtime environment variables (automatically prefixed with LARP_ if omitted).",
     rec: "Leave blank unless testing custom flags.",
   },
+  pf_drive: {
+    title: "Pagefile Drive",
+    body: "Internal fixed SSD/drive where Windows stores pagefile.sys. External USB drives are hidden because Windows does not support stable paging over USB.",
+    rec: "Recommended: Your fastest internal NVMe SSD with at least 26+ GB free.",
+  },
+  pf_size: {
+    title: "Pagefile Size",
+    body: "Amount of virtual memory reserved on your SSD to extend 12 GB RAM and prevent 0x8007000E out-of-memory crashes.",
+    rec: "Recommended: 24 GB for 12 GB RAM PCs.",
+  },
 };
 
 let cfg = {};
@@ -837,6 +847,16 @@ const INFO_DOCS_ID = {
     body: "Tambahkan variabel KEY=VALUE kustom (otomatis ditambah awalan LARP_ jika belum ada).",
     rec: "Kosongkan kecuali sedang menguji flag khusus.",
   },
+  pf_drive: {
+    title: "Drive Pagefile",
+    body: "SSD internal tempat Windows menyimpan pagefile.sys. Drive USB eksternal otomatis disembunyikan karena Windows tidak mendukung pagefile stabil di USB.",
+    rec: "Rekomendasi: NVMe SSD internal dengan ruang kosong minimal 26+ GB.",
+  },
+  pf_size: {
+    title: "Ukuran Pagefile",
+    body: "Besarnya virtual memory di SSD untuk membantu RAM 12 GB agar bebas dari crash Out-of-Memory (0x8007000E).",
+    rec: "Rekomendasi: 24 GB untuk PC RAM 12 GB.",
+  },
 };
 
 const PHRASE_ID = {
@@ -973,6 +993,11 @@ const PHRASE_ID = {
   "Shadows & Ray Tracing": "Bayangan & Ray Tracing",
   "Textures, LOD & Streaming": "Tekstur, LOD & Streaming",
   "Water & Volumetrics": "Air & Volumetrik",
+  "Windows Pagefile Manager": "Pengelola Pagefile Windows",
+  "Pagefile Drive": "Drive Pagefile",
+  "Pagefile Size": "Ukuran Pagefile",
+  "Apply Pagefile (Admin)": "Terapkan Pagefile (Admin)",
+  "Open Virtual Memory": "Buka Virtual Memory",
 };
 
 function translateTextNode(el, lang) {
@@ -1442,6 +1467,218 @@ async function refreshSystemInfo() {
   list.querySelectorAll("button[data-fix]").forEach((btn) => {
     btn.addEventListener("click", () => runSystemFix(btn.dataset.fix));
   });
+
+  await refreshFixedDrives();
+  renderPlayRecommendation(info);
+}
+
+function computeRecommendedProfile(info) {
+  const vram = Number(info?.gpu_vram_gb || 6);
+  const ram = Number(info?.ram_total_gb || 12);
+  const isNvidia = (info?.gpu_name || "").toLowerCase().includes("nvidia") || (info?.gpu_name || "").toLowerCase().includes("rtx") || (info?.gpu_name || "").toLowerCase().includes("gtx");
+  const isLowRam = ram <= 13;
+
+  if (vram <= 6.5) {
+    return {
+      tier: isLowRam ? "6 GB VRAM · ≤12 GB RAM" : "6 GB VRAM",
+      patch: {
+        console: "series-s",
+        resolution: "1920x1080",
+        fps_cap: "30",
+        upscaler: isNvidia ? "dlss" : "fsr",
+        upscaler_scale: "0.5",
+        dlss_preset: "M",
+        frame_gen: "2x",
+        frame_generator: isNvidia ? "dlss" : "fsr",
+        fg_backend: isNvidia ? "streamline" : "ngx",
+        reflex: isNvidia ? "on" : "off",
+        texture_detail: "1 level down",
+        motion_blur: "off",
+        optimize_6gb_vram: true,
+        whiskey_low_ram_12gb: isLowRam,
+        shader_rt_profile: "extreme",
+        stream_budget: "4000",
+        controls_mode: "auto",
+        prompts: "auto",
+      },
+      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Performance · 2x FG · 30 FPS Cap · 6 GB VRAM${isLowRam ? " & ≤12 GB RAM" : ""} Guards`,
+      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Performance · 2x FG · Cap 30 FPS · Guard 6 GB VRAM${isLowRam ? " & ≤12 GB RAM" : ""}`,
+    };
+  }
+  if (vram <= 9) {
+    return {
+      tier: "8 GB VRAM",
+      patch: {
+        console: "series-s",
+        resolution: "1920x1080",
+        fps_cap: "40",
+        upscaler: isNvidia ? "dlss" : "fsr",
+        upscaler_scale: "0.58",
+        dlss_preset: "M",
+        frame_gen: "2x",
+        frame_generator: isNvidia ? "dlss" : "fsr",
+        fg_backend: isNvidia ? "streamline" : "ngx",
+        reflex: isNvidia ? "on" : "off",
+        texture_detail: "full",
+        motion_blur: "off",
+        optimize_6gb_vram: false,
+        whiskey_low_ram_12gb: isLowRam,
+        shader_rt_profile: "balanced",
+        stream_budget: "Auto",
+        controls_mode: "auto",
+        prompts: "auto",
+      },
+      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Balanced · 2x FG · 40 FPS Cap · Full Textures`,
+      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Balanced · 2x FG · Cap 40 FPS · Tekstur Full`,
+    };
+  }
+  return {
+    tier: `${Math.round(vram)} GB VRAM High`,
+    patch: {
+      console: "series-x",
+      resolution: vram >= 15 ? "2560x1440" : "1920x1080",
+      fps_cap: "60",
+      upscaler: isNvidia ? "dlss" : "fsr",
+      upscaler_scale: "0.667",
+      dlss_preset: "K",
+      frame_gen: "2x",
+      frame_generator: isNvidia ? "dlss" : "fsr",
+      fg_backend: isNvidia ? "streamline" : "ngx",
+      reflex: isNvidia ? "on" : "off",
+      texture_detail: "full",
+      motion_blur: "off",
+      optimize_6gb_vram: false,
+      whiskey_low_ram_12gb: isLowRam,
+      shader_rt_profile: "balanced",
+      stream_budget: "Auto",
+      controls_mode: "auto",
+      prompts: "auto",
+    },
+    summaryEn: `Series X · ${vram >= 15 ? "1440p" : "1080p"} · ${isNvidia ? "DLSS" : "FSR 3.1"} Quality · 2x FG · 60 FPS Cap`,
+    summaryId: `Series X · ${vram >= 15 ? "1440p" : "1080p"} · ${isNvidia ? "DLSS" : "FSR 3.1"} Quality · 2x FG · Cap 60 FPS`,
+  };
+}
+
+function renderPlayRecommendation(info) {
+  const titleEl = document.getElementById("play-rec-title");
+  const tierEl = document.getElementById("play-rec-tier");
+  const descEl = document.getElementById("play-rec-desc");
+  const btnEl = document.getElementById("btn-play-apply-rec");
+  if (!titleEl || !descEl || !btnEl || !info) return;
+
+  const rec = computeRecommendedProfile(info);
+  const isId = cfg.ui_lang === "id";
+  const shortGpu = (info.gpu_name || "Your GPU").replace("NVIDIA GeForce ", "");
+  titleEl.textContent = isId
+    ? `Rekomendasi untuk ${shortGpu} (${info.gpu_vram_gb} GB) · ${info.ram_total_gb} GB RAM`
+    : `Recommended for ${shortGpu} (${info.gpu_vram_gb} GB) · ${info.ram_total_gb} GB RAM`;
+  if (tierEl) tierEl.textContent = rec.tier;
+  descEl.textContent = isId ? rec.summaryId : rec.summaryEn;
+  btnEl.textContent = isId ? "Terapkan Rekomendasi" : "Apply Recommended";
+  btnEl.classList.remove("applied");
+}
+
+async function applyPlayRecommended() {
+  if (!lastSysInfo) return;
+  const rec = computeRecommendedProfile(lastSysInfo);
+  Object.assign(cfg, rec.patch);
+  populateForm();
+  await persistConfig();
+  const btnEl = document.getElementById("btn-play-apply-rec");
+  const isId = cfg.ui_lang === "id";
+  if (btnEl) {
+    btnEl.classList.add("applied");
+    btnEl.textContent = isId ? "Diterapkan ✓" : "Applied ✓";
+  }
+  showToast(isId ? `Rekomendasi (${rec.tier}) diterapkan!` : `Recommended settings (${rec.tier}) applied!`);
+}
+
+async function runBootSplash() {
+  const splash = document.getElementById("boot-splash");
+  const shell = document.querySelector(".app-shell");
+  const brandMark = document.querySelector(".brand-mark");
+  const logoWrap = document.getElementById("splash-logo-wrap");
+  const stepEl = document.getElementById("splash-step");
+  const barEl = document.getElementById("splash-progress-fill");
+  const titleEl = document.getElementById("splash-title");
+  const skipEl = document.getElementById("splash-skip-hint");
+  if (!splash || !shell || !logoWrap) return;
+
+  const isId = cfg.ui_lang === "id";
+  if (titleEl) titleEl.textContent = isId ? "Selamat Datang di Whiskey" : "Welcome to Whiskey";
+  if (skipEl) skipEl.textContent = isId ? "Klik di mana saja untuk lewati" : "Click anywhere to skip";
+
+  shell.classList.add("splash-revealing");
+  if (brandMark) brandMark.classList.add("morph-hidden");
+
+  let skipped = false;
+  const finishMorph = () => {
+    if (splash.dataset.morphed === "1") return;
+    splash.dataset.morphed = "1";
+
+    // Measure exact distance from splash center logo to top-left sidebar logo
+    const src = logoWrap.getBoundingClientRect();
+    const dst = brandMark ? brandMark.getBoundingClientRect() : { left: 20, top: 20, width: 38, height: 38 };
+    const dx = (dst.left + dst.width / 2) - (src.left + src.width / 2);
+    const dy = (dst.top + dst.height / 2) - (src.top + src.height / 2);
+    const scale = Math.max(0.28, dst.width / Math.max(1, src.width));
+
+    splash.classList.add("is-morphing");
+    shell.classList.remove("splash-revealing");
+    logoWrap.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${scale.toFixed(3)})`;
+
+    setTimeout(() => {
+      if (brandMark) brandMark.classList.remove("morph-hidden");
+      splash.classList.add("is-done");
+      setTimeout(() => { splash.hidden = true; }, 420);
+    }, 640);
+  };
+
+  splash.addEventListener("click", () => {
+    skipped = true;
+    finishMorph();
+  }, { once: true });
+
+  const stages = isId
+    ? [
+        [28, "Membaca profil GPU & VRAM…", 420],
+        [62, "Memeriksa RAM sistem & pagefile…", 460],
+        [90, "Menyiapkan shader & guard runtime…", 460],
+        [100, "Siap digunakan", 260],
+      ]
+    : [
+        [28, "Reading GPU & VRAM profile…", 420],
+        [62, "Checking system RAM & pagefile…", 460],
+        [90, "Preparing shader & runtime guards…", 460],
+        [100, "Ready to launch", 260],
+      ];
+
+  for (const [pct, text, waitMs] of stages) {
+    if (skipped) return;
+    if (stepEl) stepEl.textContent = text;
+    if (barEl) barEl.style.width = `${pct}%`;
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  if (!skipped) finishMorph();
+}
+
+async function refreshFixedDrives() {
+  if (!invoke) return;
+  const sel = document.getElementById("pf-drive-select");
+  if (!sel) return;
+  const drives = await invoke("list_fixed_drives");
+  if (!drives || !drives.length) return;
+  const prev = sel.value;
+  sel.innerHTML = drives
+    .map((d) => `<option value="${d.letter}">${d.letter} (${d.label}) — ${d.free_gb} GB free${d.has_pagefile ? " · Active" : ""}</option>`)
+    .join("");
+  const active = drives.find((d) => d.has_pagefile);
+  if (prev && drives.some((d) => d.letter === prev)) {
+    sel.value = prev;
+  } else if (active) {
+    sel.value = active.letter;
+  }
+  syncCustomDropdowns();
 }
 
 async function runSystemFix(action) {
@@ -1581,28 +1818,67 @@ async function refreshSaves() {
 
 // ---------------- Console ----------------
 function classifyLogLine(line) {
-  const up = line.toUpperCase();
-  if (up.includes(" ERROR ") || up.includes("ERR:") || up.includes("FATAL") || up.includes("CRASH")) return "error";
-  if (up.includes(" WARN ") || up.includes("WARNING")) return "warn";
+  const s = line.trim();
+  if (!s) return "info";
+  const up = s.toUpperCase();
+  // Exclude benign diagnostic counters like error=0 / failure=0 / errors: 0
+  const benignZero = /(?:ERROR|FAILURE|ERRORS)\s*[=:]\s*0\b/i.test(s);
+  if (
+    !benignZero &&
+    (/\b(ERROR|FATAL|PANIC|CRASH|UNHANDLED EXCEPTION|ACCESS VIOLATION)\b/.test(up) ||
+      up.includes("[ERROR]") ||
+      up.includes("ERR:") ||
+      /\bFAILED\b/.test(up))
+  ) {
+    return "error";
+  }
+  if (/\b(WARN|WARNING)\b/.test(up) || up.includes("[WARN]")) {
+    return "warn";
+  }
   return "info";
 }
 
 function renderConsole() {
   const box = document.getElementById("console-output");
-  const filtered = rawLogLines.filter((l) => {
+  if (!box) return;
+  let warnCount = 0;
+  let errCount = 0;
+  const nonEmpty = rawLogLines.filter((l) => l.length > 0);
+  const classified = nonEmpty.map((l) => {
     const kind = classifyLogLine(l);
-    if (logFilter === "all") return true;
-    return kind === logFilter;
+    if (kind === "warn") warnCount++;
+    if (kind === "error") errCount++;
+    return { text: l, kind };
   });
-  box.innerHTML = filtered
-    .map((l) => {
-      const kind = classifyLogLine(l);
-      const safe = l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      return `<div class="log-line ${kind}">${safe}</div>`;
-    })
-    .join("");
 
-  if (document.getElementById("console-autoscroll").checked) {
+  const cAll = document.getElementById("cnt-log-all");
+  const cWarn = document.getElementById("cnt-log-warn");
+  const cErr = document.getElementById("cnt-log-err");
+  if (cAll) cAll.textContent = String(classified.length);
+  if (cWarn) cWarn.textContent = String(warnCount);
+  if (cErr) cErr.textContent = String(errCount);
+
+  const filtered = classified.filter((item) => logFilter === "all" || item.kind === logFilter);
+  if (filtered.length === 0) {
+    const isId = cfg.ui_lang === "id";
+    const msg =
+      logFilter === "error"
+        ? isId ? "Tidak ada error pada log terbaru." : "No errors found in the latest log."
+        : logFilter === "warn"
+        ? isId ? "Tidak ada warning pada log terbaru." : "No warnings found in the latest log."
+        : isId ? "Log masih kosong." : "No log entries yet.";
+    box.innerHTML = `<div class="console-empty">${msg}</div>`;
+  } else {
+    box.innerHTML = filtered
+      .map((item) => {
+        const safe = item.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        return `<div class="log-line ${item.kind}">${safe}</div>`;
+      })
+      .join("");
+  }
+
+  const autoEl = document.getElementById("console-autoscroll");
+  if (autoEl && autoEl.checked) {
     box.scrollTop = box.scrollHeight;
   }
 }
@@ -1869,18 +2145,69 @@ async function init() {
 
   const mode = window.__WHISKEY_POPUP_MODE || new URLSearchParams(window.location.search).get("mode");
   if (mode === "prepare") {
+    const sp = document.getElementById("boot-splash");
+    if (sp) sp.hidden = true;
     await initPrepareWindow();
     return;
   }
   if (mode === "update") {
+    const sp = document.getElementById("boot-splash");
+    if (sp) sp.hidden = true;
     await initUpdateWindow();
     return;
   }
 
+  // Launch Boot Splash immediately while hardware telemetry loads in parallel
+  const splashPromise = runBootSplash();
+
   upgradeAllSelects();
   populateForm();
-  await refreshSystemInfo();
-  await refreshAddons();
+
+  if (!invoke && new URLSearchParams(window.location.search).get("demo") === "1") {
+    lastSysInfo = {
+      version: "0.3.1",
+      gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU",
+      gpu_vram_gb: 6.0,
+      gpu_driver: "32.0.16.2147",
+      ram_total_gb: 11.7,
+      ram_free_gb: 5.8,
+      pagefile_gb: 24.0,
+      cpu_threads: 16,
+      c_free_gb: 27.8,
+      d_free_gb: 13.8,
+      cache_size_mb: 4374,
+      game_found: true,
+      larp_found: true,
+      game_running: false,
+      issues_count: 0,
+      checks: [],
+    };
+    document.getElementById("stat-gpu").textContent = "NVIDIA GeForce RTX 4050 Laptop GPU (6 GB)";
+    document.getElementById("stat-driver").textContent = "Driver 32.0.16.2147";
+    document.getElementById("stat-ram").textContent = "5.8 / 11.7 GB free";
+    document.getElementById("ram-fill").style.width = "50%";
+    document.getElementById("stat-pf").textContent = "24 GB";
+    document.getElementById("stat-commit").textContent = "35.7 GB commit";
+    document.getElementById("stat-cache").textContent = "4374 MB";
+    document.getElementById("stat-disk").textContent = "C: 27.8 GB · D: 13.8 GB";
+    document.getElementById("hero-subtitle").textContent = "Tuned for 6 GB VRAM & 11.7 GB RAM · 16 Threads";
+    document.getElementById("bottom-hint").textContent = "NVIDIA GeForce RTX 4050 Laptop GPU (6 GB) · 11.7 GB RAM + 24 GB Pagefile";
+    renderPlayRecommendation(lastSysInfo);
+    rawLogLines = [
+      "2026-12-14T04:53:57.754812Z  INFO larp::mods: MFG Unlocker loaded path=D:\\WHISKEY LAUNCHER\\bin\\mfg\\winmm.dll",
+      "2026-12-14T04:53:59.422682Z  WARN larp_hle::modules::gameinput::haptics: no 4-channel DualSense audio endpoint; retrying",
+      "2026-12-14T04:54:03.222896Z  WARN streamline: [streamline][warn] Ignoring duplicate plugin sl.dlss_g v2.14.16",
+      "2026-12-14T04:54:03.540842Z  INFO larp_gpu::slfg: Streamline loaded adapter=\"NVIDIA GeForce RTX 4050 Laptop GPU\" framegen=true",
+      "2026-12-14T04:54:07.321405Z  INFO larp_gpu::slfg: Streamline: DLSS Frame Generation loaded streamline=2.14.16",
+      "2026-12-14T04:54:18.902114Z  ERROR larp_gpu::alloc: transient VRAM pool pressure exceeded 5120 MiB; trimming cold mips",
+      "2026-12-14T04:54:19.104552Z  INFO larp_gpu::pipeline: 84161 cached pipelines ready; session stable",
+    ];
+    renderConsole();
+  } else {
+    await refreshSystemInfo();
+    await refreshAddons();
+  }
+  await splashPromise;
 
   if (cfg.check_updates_at_start) {
     openUpdateCheck(true);
@@ -1891,10 +2218,18 @@ async function init() {
     btn.addEventListener("click", async () => {
       cfg.ui_lang = btn.dataset.lang;
       applyUiLanguage();
+      if (lastSysInfo) renderPlayRecommendation(lastSysInfo);
+      renderConsole();
       await persistConfig();
       await refreshAddons();
     });
   });
+
+  // Play tab 1-click Hardware Recommendation button
+  const btnPlayRec = document.getElementById("btn-play-apply-rec");
+  if (btnPlayRec) {
+    btnPlayRec.addEventListener("click", applyPlayRecommended);
+  }
 
   document.addEventListener("click", closeActiveDropdown);
   window.addEventListener("resize", closeActiveDropdown);
@@ -1918,6 +2253,16 @@ async function init() {
     group.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         cfg[key] = btn.dataset.val;
+        if (key === "controls_mode" && btn.dataset.val === "auto") {
+          cfg.prompts = "auto";
+          setVal("cfg-prompts", "auto");
+          syncCustomDropdowns();
+          showToast(
+            cfg.ui_lang === "id"
+              ? "Input & Tombol Prompt diatur ke Auto (Keyboard ↔ Xbox ↔ PS otomatis)"
+              : "Input & Button Prompts set to Auto (switches live between KB, Xbox & PS)"
+          );
+        }
         syncSegGroups();
         applyAppearance();
         await persistConfig();
@@ -2071,6 +2416,17 @@ async function init() {
   document.getElementById("btn-trim-ram").addEventListener("click", () => runSystemFix("trim_ram"));
   document.getElementById("btn-refresh-sys").addEventListener("click", refreshSystemInfo);
   document.getElementById("btn-open-pf-quick").addEventListener("click", () => runSystemFix("open_pagefile"));
+  document.getElementById("btn-open-pf-sys").addEventListener("click", () => runSystemFix("open_pagefile"));
+  document.getElementById("btn-apply-pf").addEventListener("click", async () => {
+    const driveLetter = document.getElementById("pf-drive-select").value;
+    const sizeGb = parseInt(document.getElementById("pf-size-select").value, 10) || 0;
+    const btn = document.getElementById("btn-apply-pf");
+    btn.classList.add("loading");
+    const res = await invoke("apply_pagefile_setting", { driveLetter, sizeGb });
+    btn.classList.remove("loading");
+    showToast(res.message);
+    await refreshSystemInfo();
+  });
   document.getElementById("btn-sys-recheck").addEventListener("click", refreshSystemInfo);
   document.getElementById("btn-sys-apply-all").addEventListener("click", async () => {
     await runSystemFix("apply_whiskey_6_12");

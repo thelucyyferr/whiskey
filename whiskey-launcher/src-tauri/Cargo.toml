@@ -2,7 +2,7 @@
 
 [package]
 name = "whiskey-launcher"
-version = "0.3.0"
+version = "0.3.1"
 description = "Whiskey — Standalone Windows x64 Compatibility Launcher"
 authors = ["thelucyyferr"]
 license = "GPL-3.0-or-later"

@@ -7,6 +7,26 @@
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <!-- Boot Splash Screen (animates Whiskey logo to top-left corner) -->
+  <div class="boot-splash" id="boot-splash" aria-hidden="true">
+    <div class="splash-ambient"></div>
+    <div class="splash-center" id="splash-center">
+      <div class="splash-logo-wrap" id="splash-logo-wrap">
+        <div class="splash-logo-ring"></div>
+        <img src="whiskey-logo.png" alt="Whiskey" class="splash-logo-img" />
+      </div>
+      <div class="splash-copy" id="splash-copy">
+        <div class="splash-eyebrow">WHISKEY LAUNCHER</div>
+        <h2 class="splash-title" id="splash-title">Welcome to Whiskey</h2>
+        <p class="splash-step" id="splash-step">Reading hardware &amp; VRAM profile…</p>
+        <div class="splash-progress">
+          <div class="splash-progress-fill" id="splash-progress-fill"></div>
+        </div>
+      </div>
+    </div>
+    <div class="splash-skip-hint" id="splash-skip-hint">Click anywhere to skip</div>
+  </div>
+
   <div class="app-shell">
     <!-- Left Sidebar -->
     <aside class="sidebar">
@@ -16,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey</div>
-          <div class="brand-ver" id="brand-ver">v0.3.0</div>
+          <div class="brand-ver" id="brand-ver">v0.3.1</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -123,6 +143,22 @@
               <span class="status-pill" id="pill-res">1080p</span>
               <span class="status-pill" id="pill-upscaler">DLSS · 2x FG</span>
             </div>
+          </div>
+
+          <div class="rec-banner" id="play-rec-banner">
+            <div class="rec-banner-left">
+              <div class="rec-banner-ico" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none"><path d="M10 2.5 12.2 7l4.8.7-3.5 3.4.8 4.9L10 13.7 5.7 16l.8-4.9L3 7.7 7.8 7 10 2.5Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+              </div>
+              <div class="rec-banner-text">
+                <div class="rec-banner-title-row">
+                  <strong id="play-rec-title">Recommended settings for your PC</strong>
+                  <span class="rec-badge" id="play-rec-tier">Auto-tuned</span>
+                </div>
+                <p class="rec-banner-desc" id="play-rec-desc">Analyzing GPU VRAM, system RAM, and pagefile…</p>
+              </div>
+            </div>
+            <button type="button" class="btn btn-primary rec-apply-btn" id="btn-play-apply-rec">Apply Recommended</button>
           </div>
 
           <div class="telemetry-grid">
@@ -248,6 +284,30 @@
               <span class="muted">Nothing changes on your PC until you press a fix button.</span>
             </div>
             <div class="sys-spec-grid" id="sys-spec-grid"></div>
+          </div>
+
+          <div class="card">
+            <h2>Windows Pagefile Manager</h2>
+            <p class="subtitle" style="margin-bottom:10px">Choose which internal SSD/drive stores <code>pagefile.sys</code> and its size (USB drives are excluded for safety). Restart Windows after applying.</p>
+            <div class="form-row">
+              <label class="field-label">Pagefile Drive <button type="button" class="info-btn" data-info="pf_drive">i</button></label>
+              <select id="pf-drive-select" class="select-input">
+                <option value="D:">Scanning internal drives…</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label class="field-label">Pagefile Size <button type="button" class="info-btn" data-info="pf_size">i</button></label>
+              <select id="pf-size-select" class="select-input">
+                <option value="16">16 GB (16384 MB)</option>
+                <option value="24" selected>24 GB (24576 MB — Recommended)</option>
+                <option value="32">32 GB (32768 MB)</option>
+                <option value="0">System Managed (Auto)</option>
+              </select>
+            </div>
+            <div class="action-row">
+              <button class="btn btn-primary" id="btn-apply-pf">Apply Pagefile (Admin)</button>
+              <button class="btn btn-soft" id="btn-open-pf-sys">Open Virtual Memory</button>
+            </div>
           </div>
 
           <div class="card">
@@ -572,7 +632,7 @@
                   <label class="switch"><input type="checkbox" id="cfg-wheel-invert" /><span class="slider"></span></label>
                 </div>
                 <div class="toggle-row">
-                  <div><span class="field-label">Hide Mouse Cursor on Gamepad <button type="button" class="info-btn" data-info="hide_pad_cursor">i</button></span></div>
+                  <div><span class="field-label">Hide Mouse Cursor on Map / Gamepad <button type="button" class="info-btn" data-info="hide_pad_cursor">i</button></span></div>
                   <label class="switch"><input type="checkbox" id="cfg-hide-cursor" /><span class="slider"></span></label>
                 </div>
               </div>
@@ -918,7 +978,7 @@
                   <label class="switch"><input type="checkbox" id="addon-vise-toggle" /><span class="slider"></span></label>
                 </div>
               </div>
-              <p class="addon-desc">Script extender &amp; mod loader (F4 / Insert opens in-game menu) from <code>letilav0/VISE</code>. Installed into <code>bin\vise\</code>.</p>
+              <p class="addon-desc">Script extender &amp; mod loader (F4 / Insert opens in-game menu) from <code>letilav0/VISE</code>. Installed into <code>mods\</code>.</p>
               <div class="addon-actions">
                 <button class="btn btn-primary" id="btn-vise-install">Install</button>
                 <button class="btn btn-ghost" id="btn-vise-verify">Verify</button>
@@ -968,9 +1028,9 @@
 
           <div class="console-toolbar">
             <div class="seg-group" id="console-filter-group">
-              <button type="button" class="seg-btn active" data-filter="all">All</button>
-              <button type="button" class="seg-btn" data-filter="warn">Warnings</button>
-              <button type="button" class="seg-btn" data-filter="error">Errors</button>
+              <button type="button" class="seg-btn active" data-filter="all">All <span class="log-count" id="cnt-log-all">0</span></button>
+              <button type="button" class="seg-btn" data-filter="warn">Warnings <span class="log-count warn" id="cnt-log-warn">0</span></button>
+              <button type="button" class="seg-btn" data-filter="error">Errors <span class="log-count err" id="cnt-log-err">0</span></button>
             </div>
             <div class="console-right-tools">
               <label class="inline-switch">
@@ -1136,7 +1196,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.3.0</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.3.1</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>
