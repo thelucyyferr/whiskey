@@ -246,6 +246,31 @@ const INFO_DOCS = {
     body: "Optional custom controls.ini file for mouse & keyboard keybindings.",
     rec: "Leave blank for default keybinds.",
   },
+  submit_ahead: {
+    title: "Async Queue Submit (LARP_SUBMIT_AHEAD)",
+    body: "Offloads D3D12 command list submission to a dedicated worker thread, cutting CPU frame-prep time and smoothing frame pacing with zero visual loss.",
+    rec: "Recommended: On.",
+  },
+  keep_drawn_pipelines: {
+    title: "Keep Drawn Pipelines & Quad Prewarm",
+    body: "Keeps previously rendered graphics pipelines warm in memory and pre-warms quad mask variants to prevent micro-stutters on camera turns and interior entries.",
+    rec: "Recommended: On.",
+  },
+  rt_efficiency: {
+    title: "RT Efficiency & Pooled Target Reuse",
+    body: "Enables tuned RT shader passes (LARP_PONGO_RT_TUNE) and reuses pooled render target heaps (LARP_CLEAR_POOLED_RT) to save VRAM without disabling reflections or GI.",
+    rec: "Recommended: On.",
+  },
+  dstorage_cache_gb: {
+    title: "DirectStorage NVMe Cache",
+    body: "Controls how much NVMe SSD space stores decompressed city & interior assets. Larger caches speed up area streaming with zero visual loss.",
+    rec: "Recommended: 4 GB (or 6 GB if SSD has plenty of space).",
+  },
+  pipeline_workers: {
+    title: "Pipeline Compile Workers",
+    body: "Number of CPU threads loading & compiling cached D3D12 pipelines at startup. Raising from 2 to 4 doubles startup speed on 12 GB RAM systems with a 16-24 GB SSD pagefile.",
+    rec: "Recommended: 4 Workers.",
+  },
   optimize_6gb_vram: {
     title: "6 GB VRAM Optimization",
     body: "Activates Tier-A ray tracing & roughness trims to prevent VRAM overflow on 6 GB GPUs.",
@@ -431,10 +456,15 @@ function populateForm() {
   setChk("cfg-vol-low", cfg.vol_raymarch_low);
   setChk("cfg-alpha-low", cfg.alpha_trans_low);
   setChk("cfg-rt-fast", cfg.rt_fast_trace);
+  setChk("cfg-rt-eff", cfg.rt_efficiency !== false);
+  setChk("cfg-submit-ahead", cfg.submit_ahead !== false);
+  setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines !== false);
   setChk("cfg-12gb", cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb);
   setVal("cfg-kept-mips", cfg.kept_mips_mb);
   setVal("cfg-stream-budget", cfg.stream_budget);
+  setVal("cfg-dstorage-cache", cfg.dstorage_cache_gb || "4");
+  setVal("cfg-pipeline-workers", cfg.pipeline_workers || "4");
 
   // Advanced
   setChk("cfg-no-tearing", cfg.no_tearing);
@@ -776,6 +806,31 @@ const INFO_DOCS_ID = {
     title: "File Kontrol Kustom (controls.ini)",
     body: "File controls.ini kustom untuk keybinding mouse & keyboard.",
     rec: "Kosongkan untuk keybind bawaan.",
+  },
+  submit_ahead: {
+    title: "Async Queue Submit (LARP_SUBMIT_AHEAD)",
+    body: "Memindahkan pengiriman command D3D12 ke thread khusus, memangkas waktu persiapan CPU & bikin frame pacing lebih mulus tanpa mengurangi grafik sama sekali.",
+    rec: "Rekomendasi: On.",
+  },
+  keep_drawn_pipelines: {
+    title: "Keep Drawn Pipelines & Quad Prewarm",
+    body: "Menahan pipeline yang sudah digambar tetap hangat di memori & pre-warm varian quad agar tidak ada micro-stutter saat muter kamera atau masuk gedung.",
+    rec: "Rekomendasi: On.",
+  },
+  rt_efficiency: {
+    title: "Efisiensi RT & Reuse Pooled Target",
+    body: "Mengoptimalkan efisiensi shader Ray Tracing & mendaur ulang heap Render Target agar hemat VRAM tanpa mematikan refleksi/GI.",
+    rec: "Rekomendasi: On.",
+  },
+  dstorage_cache_gb: {
+    title: "Cache DirectStorage NVMe",
+    body: "Ukuran cache aset terdekompresi di SSD NVMe. Cache lebih besar mempercepat streaming kota & bangunan tanpa menurunkan detail grafik.",
+    rec: "Rekomendasi: 4 GB (atau 6 GB jika SSD lega).",
+  },
+  pipeline_workers: {
+    title: "Worker Compile Pipeline",
+    body: "Jumlah thread CPU untuk memuat pipeline D3D12 saat startup. 4 Worker bikin loading awal 2× lebih cepat (aman dengan pagefile SSD 16-24 GB).",
+    rec: "Rekomendasi: 4 Workers.",
   },
   optimize_6gb_vram: {
     title: "Optimasi 6 GB VRAM",
@@ -2193,7 +2248,7 @@ async function init() {
 
   if (!invoke && new URLSearchParams(window.location.search).get("demo") === "1") {
     lastSysInfo = {
-      version: "0.3.2",
+      version: "0.4.0",
       gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU",
       gpu_vram_gb: 6.0,
       gpu_driver: "32.0.16.2147",
@@ -2388,9 +2443,14 @@ async function init() {
   bindChk("cfg-vol-low", "vol_raymarch_low");
   bindChk("cfg-alpha-low", "alpha_trans_low");
   bindChk("cfg-rt-fast", "rt_fast_trace");
+  bindChk("cfg-rt-eff", "rt_efficiency");
+  bindChk("cfg-submit-ahead", "submit_ahead");
+  bindChk("cfg-keep-drawn", "keep_drawn_pipelines");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");
+  bindVal("cfg-dstorage-cache", "dstorage_cache_gb");
+  bindVal("cfg-pipeline-workers", "pipeline_workers");
 
   bindChk("cfg-no-tearing", "no_tearing");
   bindVal("cfg-extra", "extra_switches");

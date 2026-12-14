@@ -1,9 +1,11 @@
-//! The small performance panel: one line in the style of the others, the frame rate (and with frame
-//! generation the rate shown), then unless hidden the frame time and the 1 % low.
+//! The small performance panel: compact 3-row Whiskey HUD box
+//! Row 1: <FPS> (<FG>) fps       <ms> ms
+//! Row 2: Render    <rw>x<rh> > <ow>x<oh>
+//! Row 3: 1% low       <1%> fps   <1%ms> ms
 
 use super::super::panels::{self, Part};
 use super::canvas::{Align, Canvas};
-use super::paint::{O_CYAN, O_LABEL, O_WHITE, Snapshot};
+use super::paint::{O_AMBER, O_CYAN, O_LABEL, O_WHITE, Snapshot};
 
 /// The reference's height: layouts are drawn for a screen of this many pixels and scaled to the
 /// screen's own.
@@ -14,78 +16,163 @@ pub(super) fn scale(height: u32) -> f32 {
     (height as f32 / REF_H).max(0.5)
 }
 
-/// The small panel: one line in the medium panel's style, the frame rate (and with frame
-/// generation the rate shown), then unless hidden the frame time and the 1 % low.
+/// The small panel: ultra-compact 3-row Whiskey card.
 pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let k = scale(height) * panels::scale();
-    let mut parts: Vec<(String, i32, [u8; 3])> = vec![
-        (format!("{:.0}", s.fps), 600, O_WHITE),
-        ("FPS".into(), 400, O_LABEL),
-    ];
-    if s.generation.0 > 1 {
-        parts.push(("FG".into(), 400, O_LABEL));
-        parts.push((format!("{:.0}", s.screen_fps), 600, O_CYAN));
-    }
-    if panels::shows(Part::SmallDetail) {
-        parts.push((format!("{:.1}", s.frame_ms), 600, O_WHITE));
-        parts.push(("ms".into(), 400, O_LABEL));
-        if s.counted {
-            parts.push(("1%".into(), 400, O_LABEL));
-            parts.push((format!("{:.0}", s.low1_fps), 600, O_WHITE));
+    let fg_mult = s.generation.0.max(s.fg_configured);
+    let fg_val = if s.generation.0 > 1 {
+        s.screen_fps
+    } else if fg_mult > 1 {
+        s.fps * f64::from(fg_mult)
+    } else {
+        0.0
+    };
+
+    let show_detail = panels::shows(Part::SmallDetail);
+    let card_w: f32 = 258.0;
+    let pad_x: f32 = 12.0;
+    let pad_top: f32 = 9.0;
+    let pad_bot: f32 = 8.0;
+    let head_h: f32 = 26.0;
+    let row_h: f32 = 19.0;
+    let card_h: f32 = if show_detail {
+        pad_top + head_h + row_h * 2.0 + pad_bot
+    } else {
+        pad_top + head_h + pad_bot
+    };
+
+    let w = (card_w * k).ceil() as u32;
+    let h = (card_h * k).ceil() as u32;
+    let mut c = Canvas::new(w, h);
+    c.k = k;
+
+    // Subtle Whiskey amber top accent bar (2px)
+    let bar_h = (2.0 * k).round().max(1.0) as u32;
+    for y in 0..bar_h.min(h) {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            if idx + 3 < c.px.len() {
+                c.px[idx] = O_AMBER[0];
+                c.px[idx + 1] = O_AMBER[1];
+                c.px[idx + 2] = O_AMBER[2];
+                c.px[idx + 3] = 255;
+            }
         }
     }
-    let size = 18.0;
-    let pad = 14.0;
-    let gaps: Vec<f32> = parts
-        .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if i == 0 {
-                0.0
-            } else if p.1 == 600
-                && parts[i - 1].1 == 400
-                && parts[i - 1].0 != "FG"
-                && parts[i - 1].0 != "1%"
-            {
-                14.0
-            } else {
-                6.0
-            }
-        })
-        .collect();
-    // Drawn on a wide picture first, then cut to what it took: the same room at both ends.
-    let h = ((16.0 + 18.0) * k).ceil() as u32;
-    let mut c = Canvas::new((1400.0 * k).ceil() as u32, h);
-    c.k = k;
-    let mut x = pad;
-    for (i, (t, weight, colour)) in parts.iter().enumerate() {
-        x += gaps[i];
-        // (Each text's middle on the box's: the figures are drawn larger than the size asked,
-        // `canvas::FIGURES`, and Bahnschrift sits a little lower in its cell.)
-        let (drawn, lift) = if *weight >= 600 {
-            (size * super::canvas::FIGURES, 1.5)
-        } else {
-            (size, 0.0)
-        };
-        let mid = (8.0 + 9.0) - lift;
+
+    // Row 1: Big bold FPS + always-on (FG) + dim "fps" | right: frame time in Whiskey amber
+    let mut x = pad_x;
+    let fps_str = format!("{:.0}", s.fps);
+    x += c.text(
+        x * k,
+        (pad_top - 1.0) * k,
+        22.0 * k,
+        700,
+        O_WHITE,
+        1.0,
+        Align::Left,
+        &fps_str,
+    ) / k;
+    x += 7.0;
+
+    if fg_mult > 1 {
+        let fg_str = format!("({:.0})", fg_val);
         x += c.text(
             x * k,
-            (mid - drawn * 0.62) * k,
-            size * k,
-            *weight,
-            *colour,
+            (pad_top + 4.0) * k,
+            14.5 * k,
+            700,
+            O_CYAN,
             1.0,
             Align::Left,
-            t,
+            &fg_str,
         ) / k;
+        x += 6.0;
     }
-    let w = (((x + pad) * k).ceil() as u32).min(c.w);
-    let mut out = Canvas::new(w, h);
-    out.k = k;
-    for row in 0..h {
-        let from = (row * c.w * 4) as usize;
-        let to = (row * w * 4) as usize;
-        out.px[to..to + (w * 4) as usize].copy_from_slice(&c.px[from..from + (w * 4) as usize]);
+
+    c.text(
+        x * k,
+        (pad_top + 4.0) * k,
+        14.0 * k,
+        400,
+        O_LABEL,
+        1.0,
+        Align::Left,
+        "fps",
+    );
+
+    let ms_str = format!("{:.1} ms", s.frame_ms);
+    c.text(
+        (card_w - pad_x) * k,
+        (pad_top + 4.0) * k,
+        14.5 * k,
+        600,
+        O_AMBER,
+        1.0,
+        Align::Right,
+        &ms_str,
+    );
+
+    if show_detail {
+        // Row 2: Render   960x540 > 1920x1080
+        let y2 = pad_top + head_h;
+        c.text(
+            pad_x * k,
+            y2 * k,
+            13.5 * k,
+            400,
+            O_LABEL,
+            1.0,
+            Align::Left,
+            "Render",
+        );
+        let (rw, rh) = s.render_size;
+        let (ow, oh) = s.output_size;
+        let res_str = format!("{rw}x{rh} > {ow}x{oh}");
+        c.text(
+            (card_w - pad_x) * k,
+            y2 * k,
+            13.5 * k,
+            600,
+            O_AMBER,
+            1.0,
+            Align::Right,
+            &res_str,
+        );
+
+        // Row 3: 1% low     28 fps   35.7 ms
+        let y3 = pad_top + head_h + row_h;
+        c.text(
+            pad_x * k,
+            y3 * k,
+            13.5 * k,
+            400,
+            O_LABEL,
+            1.0,
+            Align::Left,
+            "1% low",
+        );
+        let low_str = if s.counted && s.low1_fps > 0.0 {
+            let low_ms = 1000.0 / s.low1_fps;
+            if low_ms >= 99.95 {
+                format!("{:.0} fps   {:.0} ms", s.low1_fps, low_ms)
+            } else {
+                format!("{:.0} fps   {:.1} ms", s.low1_fps, low_ms)
+            }
+        } else {
+            "--".into()
+        };
+        c.text(
+            (card_w - pad_x) * k,
+            y3 * k,
+            13.5 * k,
+            600,
+            O_AMBER,
+            1.0,
+            Align::Right,
+            &low_str,
+        );
     }
-    out
+
+    c
 }

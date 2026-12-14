@@ -14,10 +14,16 @@ pub(super) struct Snapshot {
     pub(super) screen_fps: f64,
     /// Whether any frame counts yet (until then the figures show "--").
     pub(super) counted: bool,
+    /// Configured FG multiplier from LARP_FRAME_GENERATION (so FG stays visible even in menus/loading).
+    pub(super) fg_configured: u32,
+    /// Render and output dimensions for the "Render WxH > WxH" row.
+    pub(super) render_size: (u32, u32),
+    pub(super) output_size: (u32, u32),
     pub(super) height: u32,
 }
 
-// Palette (sRGB 0..255), the settings menu's.
-pub(super) const O_WHITE: [u8; 3] = [255, 255, 255];
-pub(super) const O_LABEL: [u8; 3] = [213, 162, 212];
-pub(super) const O_CYAN: [u8; 3] = [253, 116, 175];
+// Whiskey Signature Palette (sRGB 0..255): warm ivory, taupe label, Whiskey amber-orange, bright gold FG.
+pub(super) const O_WHITE: [u8; 3] = [252, 248, 242];
+pub(super) const O_LABEL: [u8; 3] = [176, 162, 148];
+pub(super) const O_CYAN: [u8; 3] = [252, 206, 98];
+pub(super) const O_AMBER: [u8; 3] = [232, 132, 42];

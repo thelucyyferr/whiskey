@@ -179,6 +179,17 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
 
 pub(crate) use sampler::frame;
 
+/// Configured FG multiplier from LARP_FRAME_GENERATION (e.g. "2x" -> 2, "3x" -> 3).
+pub(super) fn configured_fg_mult() -> u32 {
+    static CFG_MULT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *CFG_MULT.get_or_init(|| {
+        let raw = std::env::var("LARP_FRAME_GENERATION").unwrap_or_default();
+        let s = raw.trim().to_ascii_lowercase();
+        let digits = s.strip_suffix('x').unwrap_or(&s);
+        digits.parse::<u32>().ok().filter(|&m| m >= 2 && m <= 6).unwrap_or(0)
+    })
+}
+
 /// Frame times (ms) for the 1% low, 0.1% low, and longest frame. Both F9
 /// panels use the mean duration of the slowest fraction of title frames.
 pub(super) fn frame_lows(times: impl ExactSizeIterator<Item = f32>) -> Option<[f32; 3]> {
@@ -384,8 +395,8 @@ mod sampler {
         }
     }
 
-    /// The rate frame generation presents at, in the head.
-    const GENERATED: [u8; 3] = [132, 204, 148];
+    /// The rate frame generation presents at, in the head (Whiskey Gold).
+    const GENERATED: [u8; 3] = [252, 206, 98];
 
     /// The free space of the layer's heaps, what is under [`ROW_LEAST`]
     /// together, and the card's memory no pool names.
@@ -454,15 +465,17 @@ mod sampler {
                 (n, sum) = (n + 1, sum + ms);
             }
             let (each, _, _, streamline) = super::generation();
-            let shown = if streamline {
-                // (Streamline presents the generated frames itself: the title's rate times them.)
-                (each > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(each))
+            let cfg_mult = super::configured_fg_mult();
+            let eff_mult = each.max(cfg_mult);
+            let shown = if streamline || (each <= 1 && cfg_mult > 1) {
+                // Keep FG readout visible whenever FG is enabled (including menus/loading).
+                (eff_mult > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(eff_mult))
             } else {
                 match (self.presents.front(), self.presents.back()) {
                     (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
                         Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
                     }
-                    _ => None,
+                    _ => (cfg_mult > 1 && n > 0).then(|| f64::from(n) * 1000.0 / f64::from(sum) * f64::from(cfg_mult)),
                 }
             };
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
@@ -472,7 +485,7 @@ mod sampler {
                 let mut after = rate.chars().count() as u16 * 2 + 1;
                 head.push(span(0, rate, Tone::Heading));
                 if let Some(shown) = shown {
-                    let shown = format!("({shown:.0})");
+                    let shown = format!("FG {shown:.0}");
                     let width = shown.chars().count() as u16;
                     head.push(span(after, shown, Tone::Rgb(GENERATED)));
                     after += width + 1;
@@ -483,7 +496,21 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
-            let mut rows = vec![Row { band: Band::Head, spans: head }];
+            let title_tag = if eff_mult > 1 {
+                format!("FG {eff_mult}x")
+            } else {
+                "TELEMETRY".to_owned()
+            };
+            let mut rows = vec![
+                Row {
+                    band: Band::Title,
+                    spans: vec![
+                        span(0, "WHISKEY", Tone::Rgb([238, 158, 66])),
+                        right(title_tag, Tone::Rgb(GENERATED)),
+                    ],
+                },
+                Row { band: Band::Head, spans: head },
+            ];
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.

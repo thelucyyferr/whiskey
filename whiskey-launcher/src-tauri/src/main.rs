@@ -112,6 +112,16 @@ struct WhiskeyConfig {
     inflate_cache_mb: String,
     kept_mips_mb: String,
     stream_budget: String,
+    #[serde(default = "default_true")]
+    submit_ahead: bool,
+    #[serde(default = "default_dstorage_cache")]
+    dstorage_cache_gb: String,
+    #[serde(default = "default_pipeline_workers")]
+    pipeline_workers: String,
+    #[serde(default = "default_true")]
+    keep_drawn_pipelines: bool,
+    #[serde(default = "default_true")]
+    rt_efficiency: bool,
 
     // Advanced
     no_tearing: bool,
@@ -133,6 +143,10 @@ struct WhiskeyConfig {
     #[serde(default)]
     has_configured: bool,
 }
+
+fn default_true() -> bool { true }
+fn default_dstorage_cache() -> String { "4".into() }
+fn default_pipeline_workers() -> String { "4".into() }
 
 impl Default for WhiskeyConfig {
     fn default() -> Self {
@@ -201,6 +215,11 @@ impl Default for WhiskeyConfig {
             inflate_cache_mb: "128".into(),
             kept_mips_mb: "128".into(),
             stream_budget: "Auto".into(),
+            submit_ahead: true,
+            dstorage_cache_gb: "4".into(),
+            pipeline_workers: "4".into(),
+            keep_drawn_pipelines: true,
+            rt_efficiency: true,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -1047,8 +1066,29 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
 
     // Core runtime performance flags
     cmd.env("LARP_KEEP_WORLD_LOAD", "1");
-    cmd.env("LARP_KEEP_DRAWN_PIPELINES", "1");
-    cmd.env("LARP_QUAD_PREWARM", "1");
+    if cfg.keep_drawn_pipelines {
+        cmd.env("LARP_KEEP_DRAWN_PIPELINES", "1");
+        cmd.env("LARP_QUAD_PREWARM", "1");
+    } else {
+        cmd.env("LARP_KEEP_DRAWN_PIPELINES", "0");
+    }
+    if cfg.submit_ahead {
+        cmd.env("LARP_SUBMIT_AHEAD", "1");
+    }
+    if cfg.rt_efficiency {
+        cmd.env("LARP_PONGO_RT_TUNE", "1");
+        cmd.env("LARP_CLEAR_POOLED_RT", "1");
+    }
+    if cfg.pipeline_workers != "Auto" {
+        if let Ok(w) = cfg.pipeline_workers.trim().parse::<u32>() {
+            cmd.env("LARP_PIPELINE_WORKERS", w.to_string());
+        }
+    }
+    if cfg.dstorage_cache_gb != "Auto" {
+        if let Ok(gb) = cfg.dstorage_cache_gb.trim().parse::<u32>() {
+            cmd.env("LARP_DSTORAGE_CACHE_GB", gb.to_string());
+        }
+    }
     cmd.env("LARP_XMA_PRIORITY", "1");
     cmd.env("LARP_TITLE_WATCHDOG", "0");
     cmd.env("LARP_SEND_AS_PREPARED", "0");
@@ -1091,8 +1131,9 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         cmd.env("LARP_DRIVER_CACHE_QUIET", "1");
         cmd.env("LARP_DSTORAGE_STAGING_MB", "64");
         cmd.env("LARP_DSTORAGE_WORKERS", "4");
-        cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
-        cmd.env("LARP_PIPELINE_WORKERS", "4");
+        if cfg.dstorage_cache_gb == "Auto" {
+            cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
+        }
     }
 
     // Controls

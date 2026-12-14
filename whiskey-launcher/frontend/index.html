@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey</div>
-          <div class="brand-ver" id="brand-ver">v0.3.2</div>
+          <div class="brand-ver" id="brand-ver">v0.4.0</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -834,6 +834,27 @@
                   <div><span class="field-label">RT Fast-Trace TLAS <button type="button" class="info-btn" data-info="rt_fast_trace">i</button></span></div>
                   <label class="switch"><input type="checkbox" id="cfg-rt-fast" /><span class="slider"></span></label>
                 </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">RT Efficiency &amp; Pooled Target Reuse <button type="button" class="info-btn" data-info="rt_efficiency">i</button></span>
+                    <small>Zero visual loss — optimizes RT shader passes &amp; reuses RT heap memory.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-rt-eff" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Async Queue Submit <button type="button" class="info-btn" data-info="submit_ahead">i</button></span>
+                    <small>Zero visual loss — offloads D3D12 command submission to a dedicated worker thread.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-submit-ahead" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Keep Drawn Pipelines &amp; Quad Prewarm <button type="button" class="info-btn" data-info="keep_drawn_pipelines">i</button></span>
+                    <small>Zero visual loss — eliminates camera-pan &amp; interior entry micro-stutters.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-keep-drawn" /><span class="slider"></span></label>
+                </div>
               </div>
 
               <div class="card">
@@ -871,7 +892,27 @@
                     <option value="2000">2000 MB</option>
                     <option value="2560">2560 MB</option>
                     <option value="3000">3000 MB</option>
+                    <option value="3200">3200 MB (6 GB Sweet Spot)</option>
+                    <option value="3500">3500 MB</option>
                     <option value="4000">4000 MB</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">DirectStorage NVMe Cache <button type="button" class="info-btn" data-info="dstorage_cache_gb">i</button></label>
+                  <select id="cfg-dstorage-cache" class="select-input">
+                    <option value="Auto">Auto (2 GB)</option>
+                    <option value="2">2 GB (Compact)</option>
+                    <option value="4">4 GB (Recommended)</option>
+                    <option value="6">6 GB (Fastest City Streaming)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">Pipeline Compile Workers <button type="button" class="info-btn" data-info="pipeline_workers">i</button></label>
+                  <select id="cfg-pipeline-workers" class="select-input">
+                    <option value="Auto">Auto</option>
+                    <option value="2">2 Workers (Ultra-Low RAM)</option>
+                    <option value="4">4 Workers (Recommended w/ Pagefile)</option>
+                    <option value="6">6 Workers (16 GB+ RAM)</option>
                   </select>
                 </div>
                 <div class="action-row">
@@ -1199,7 +1240,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.3.2</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.4.0</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

@@ -105,7 +105,15 @@ impl Recorder {
         self.counts = (presents, now, 0);
         let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
         let (times, _, amd, streamline) = super::perf::generation();
-        let (_, height) = output();
+        let fg_configured = super::perf::configured_fg_mult();
+        let (out_w, out_h) = output();
+        let scale = std::env::var("LARP_UPSCALER_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|&s| s > 0.1 && s <= 1.0)
+            .unwrap_or(1.0);
+        let round16 = |v: f32| (((v / 16.0).round() as u32) * 16).max(16);
+        let render_size = (round16(out_w as f32 * scale), round16(out_h as f32 * scale));
         Snapshot {
             fps: title,
             frame_ms: if title > 0.0 { 1000.0 / title } else { 0.0 },
@@ -116,12 +124,17 @@ impl Recorder {
                 title * f64::from(times)
             } else if times > 1 {
                 screen
+            } else if fg_configured > 1 {
+                title * f64::from(fg_configured)
             } else {
                 title
             },
             counted: lows.is_some(),
+            fg_configured,
+            render_size,
+            output_size: (out_w, out_h),
 
-            height,
+            height: out_h,
         }
     }
 }
