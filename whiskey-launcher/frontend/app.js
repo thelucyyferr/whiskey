@@ -534,33 +534,44 @@ function applyEditionAndLocks() {
     if (cfg.fg_backend === "streamline") cfg.fg_backend = "ngx";
   }
 
-  // Lock 3x / 4x / 5x Frame Gen unless MFG Unlocker is installed AND enabled (NVIDIA Edition)
+  // Lock 3x / 4x / 5x Frame Gen until MFG Unlocker is installed (NVIDIA Edition)
+  // Unlocks automatically as soon as MFG Unlocker is installed — no padlock icon, clean hover tooltip instead.
   const mfgInstalled = !!lastSysInfo?.mfg_installed;
-  const mfgUnlocked = edition !== "amd" && mfgInstalled && !!cfg.mfg_unlocker;
+  const mfgUnlocked = edition !== "amd" && mfgInstalled;
   const fgGroup = document.getElementById("fg-mult-group");
   if (fgGroup) {
     fgGroup.querySelectorAll('.seg-btn[data-requires-mfg="1"]').forEach((btn) => {
       const base = btn.dataset.val;
       btn.classList.toggle("locked", !mfgUnlocked);
-      btn.disabled = !mfgUnlocked;
-      btn.textContent = mfgUnlocked ? base : `🔒 ${base}`;
-      btn.title = mfgUnlocked
-        ? `Multi-Frame Generation ${base}`
-        : (cfg.ui_lang === "id"
-          ? "Terkunci — pasang MFG Unlocker di tab Add-ons & aktifkan toggle MFG Unlocker dulu."
-          : "Locked — install MFG Unlocker in Add-ons & enable MFG Unlocker first.");
+      btn.disabled = false;
+      btn.setAttribute("aria-disabled", String(!mfgUnlocked));
+      btn.textContent = base;
+      if (mfgUnlocked) {
+        delete btn.dataset.lockTip;
+        btn.title = `Multi-Frame Generation ${base}`;
+      } else {
+        btn.removeAttribute("title");
+        btn.dataset.lockTip = cfg.ui_lang === "id"
+          ? `Download MFG Unlocker di tab Add-ons dulu untuk membuka ${base} Frame Generation.`
+          : `Install MFG Unlocker in the Add-ons tab first to unlock ${base} Frame Generation.`;
+      }
     });
   }
   const lockHint = document.getElementById("fg-lock-hint");
-  if (lockHint) lockHint.hidden = edition === "amd" || mfgUnlocked;
+  if (lockHint) {
+    lockHint.hidden = edition === "amd" || mfgUnlocked;
+    lockHint.textContent = cfg.ui_lang === "id"
+      ? "3x / 4x / 5x butuh MFG Unlocker — install di tab Add-ons agar otomatis terbuka."
+      : "3x / 4x / 5x require MFG Unlocker — install it in the Add-ons tab to unlock automatically.";
+  }
   const mfgHint = document.getElementById("mfg-status-hint");
   if (mfgHint) {
     mfgHint.textContent = mfgInstalled
-      ? (cfg.mfg_unlocker ? "MFG Unlocker active — 3x / 4x / 5x unlocked." : "MFG Unlocker installed — turn ON to unlock 3x / 4x / 5x.")
+      ? (cfg.mfg_unlocker ? "MFG Unlocker active — 3x / 4x / 5x unlocked." : "MFG Unlocker installed — 3x / 4x / 5x ready (auto-enables when selected).")
       : "Not installed — install MFG Unlocker in the Add-ons tab to unlock 3x / 4x / 5x.";
   }
 
-  // If MFG is locked and current FG is 3x/4x/5x, clamp UI back to 2x
+  // If MFG is not installed and current FG is 3x/4x/5x, clamp UI back to 2x
   if (!mfgUnlocked && ["3x", "4x", "5x"].includes(cfg.frame_gen)) {
     cfg.frame_gen = "2x";
     syncSegGroups();
@@ -1611,7 +1622,13 @@ async function refreshSystemInfo() {
     else if (c.status === "warn") logEvent("warn", `[Check] ${c.title}: ${c.detail}`);
   }
 
-  document.getElementById("alert-pf").hidden = info.pagefile_gb >= 12.0;
+  const pfCheck = (info.checks || []).find((c) => c.id === "pagefile");
+  const alertPf = document.getElementById("alert-pf");
+  if (alertPf) {
+    alertPf.hidden = !pfCheck || pfCheck.status === "ok";
+    const pfDetailEl = document.getElementById("alert-pf-detail");
+    if (pfDetailEl && pfCheck?.detail) pfDetailEl.textContent = pfCheck.detail;
+  }
   if (info.running_from_zip && !sessionStorage.getItem("whiskey_zip_warned")) {
     sessionStorage.setItem("whiskey_zip_warned", "1");
     showToast(
@@ -1981,6 +1998,77 @@ async function refreshFixedDrives() {
   syncCustomDropdowns();
 }
 
+async function runAutoScanGame(deep, triggerBtn = null) {
+  if (!invoke) return false;
+  const prevHtml = triggerBtn ? triggerBtn.innerHTML : null;
+  if (triggerBtn) {
+    triggerBtn.classList.add("loading");
+    triggerBtn.disabled = true;
+    triggerBtn.innerHTML = `<span class="spinner"></span><span>${cfg.ui_lang === "id" ? "Mencari…" : "Scanning…"}</span>`;
+  }
+  logEvent("info", deep ? "Scanning fixed drives for game_scarlett_master.exe..." : "Quick auto-detecting game_scarlett_master.exe...");
+  let found = null;
+  try {
+    found = await invoke("auto_detect_game_dir", { deep });
+  } catch (e) {
+    logEvent("warn", `Auto-scan failed: ${e}`);
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.classList.remove("loading");
+      triggerBtn.disabled = false;
+      triggerBtn.innerHTML = prevHtml;
+    }
+  }
+  if (found) {
+    cfg.game_dir = found;
+    populateForm();
+    await persistConfig();
+    logEvent("info", `Auto-detected game folder: ${found}`);
+    showToast(
+      cfg.ui_lang === "id"
+        ? `Folder game ditemukan otomatis: ${found}`
+        : `Auto-detected game folder: ${found}`,
+      5500
+    );
+    await refreshSystemInfo();
+    return true;
+  }
+  if (deep) {
+    logEvent("warn", "Auto-scan did not find game_scarlett_master.exe on fixed drives.");
+    showToast(
+      cfg.ui_lang === "id"
+        ? "game_scarlett_master.exe tidak ditemukan otomatis — silakan pilih manual lewat Change…"
+        : "game_scarlett_master.exe not found automatically — please select it with Change…",
+      5500
+    );
+  }
+  return false;
+}
+
+async function pickAndResolveGameFolder() {
+  const dir = await invoke("pick_folder", {
+    title: "Select Game folder (game_scarlett_master.exe)",
+    initialDir: cfg.game_dir || cfg.runtime_root,
+  });
+  if (!dir) return false;
+  const resolved = await invoke("resolve_game_folder", { selectedDir: dir });
+  const finalDir = resolved || dir;
+  cfg.game_dir = finalDir;
+  populateForm();
+  await persistConfig();
+  if (resolved && resolved.toLowerCase() !== dir.toLowerCase()) {
+    logEvent("info", `Auto-resolved game subfolder: ${resolved}`);
+    showToast(
+      cfg.ui_lang === "id"
+        ? `Otomatis diarahkan ke subfolder game: ${resolved}`
+        : `Found game_scarlett_master.exe in subfolder: ${resolved}`,
+      5000
+    );
+  }
+  await refreshSystemInfo();
+  return true;
+}
+
 async function runSystemFix(action) {
   if (!invoke) return;
   logEvent("info", `Running system action: ${action}`);
@@ -2000,13 +2088,15 @@ async function runSystemFix(action) {
     const res = await invoke("trim_background_ram");
     logEvent(res.ok ? "info" : "warn", `trim_background_ram: ${res.message}`);
     showToast(res.message);
-  } else if (action === "pick_game") {
-    const dir = await invoke("pick_folder", { title: "Select folder containing game_scarlett_master.exe", initialDir: cfg.game_dir });
-    if (dir) {
-      cfg.game_dir = dir;
-      populateForm();
-      await persistConfig();
+  } else if (action === "auto_scan_game") {
+    const ok = await runAutoScanGame(true);
+    if (!ok) {
+      await pickAndResolveGameFolder();
     }
+    return;
+  } else if (action === "pick_game") {
+    await pickAndResolveGameFolder();
+    return;
   } else if (action === "apply_whiskey_6_12") {
     cfg.console = "series-s";
     cfg.texture_detail = "1 level down";
@@ -2545,6 +2635,10 @@ async function init() {
   } else {
     await refreshSystemInfo();
     await refreshAddons();
+    if (lastSysInfo && !lastSysInfo.game_found) {
+      // Tier 1: Fast background auto-detect of game_scarlett_master.exe without blocking startup
+      runAutoScanGame(false);
+    }
   }
   await splashPromise;
 
@@ -2557,6 +2651,7 @@ async function init() {
     btn.addEventListener("click", async () => {
       cfg.ui_lang = btn.dataset.lang;
       applyUiLanguage();
+      applyEditionAndLocks();
       if (lastSysInfo) renderPlayRecommendation(lastSysInfo);
       renderConsole();
       await persistConfig();
@@ -2611,14 +2706,26 @@ async function init() {
       btn.addEventListener("click", async () => {
         if (btn.disabled || btn.classList.contains("locked")) {
           showToast(
-            btn.title || (cfg.ui_lang === "id"
-              ? "Terkunci — pasang & aktifkan MFG Unlocker terlebih dahulu."
-              : "Locked — install & enable MFG Unlocker first."),
+            btn.dataset.lockTip || btn.title || (cfg.ui_lang === "id"
+              ? "Download MFG Unlocker di tab Add-ons dulu untuk membuka 3x / 4x / 5x."
+              : "Install MFG Unlocker in the Add-ons tab first to unlock 3x / 4x / 5x."),
             4000
           );
           return;
         }
         cfg[key] = btn.dataset.val;
+        if (key === "frame_gen" && ["3x", "4x", "5x"].includes(btn.dataset.val) && !cfg.mfg_unlocker) {
+          cfg.mfg_unlocker = true;
+          setChk("cfg-mfg", true);
+          setChk("addon-mfg-toggle", true);
+          applyEditionAndLocks();
+          showToast(
+            cfg.ui_lang === "id"
+              ? `MFG Unlocker diaktifkan otomatis untuk ${btn.dataset.val} Frame Generation`
+              : `MFG Unlocker enabled automatically for ${btn.dataset.val} Frame Generation`,
+            3500
+          );
+        }
         if (key === "controls_mode" && btn.dataset.val === "auto") {
           cfg.prompts = "auto";
           setVal("cfg-prompts", "auto");
@@ -2896,7 +3003,10 @@ async function init() {
       }
     });
   };
-  wireFolderPicker("btn-pick-game", "game_dir", "Select GTA VI folder (game_scarlett_master.exe)");
+  document.getElementById("btn-pick-game").addEventListener("click", pickAndResolveGameFolder);
+  document.getElementById("btn-scan-game")?.addEventListener("click", (e) => {
+    runAutoScanGame(true, e.currentTarget);
+  });
   wireFolderPicker("btn-pick-runtime", "runtime_root", "Select Whiskey runtime folder");
   wireFolderPicker("btn-pick-cache", "cache_dir", "Select Shader Cache folder (reuse any existing cache)");
   wireFolderPicker("btn-pick-data", "data_dir", "Select Data & Saves folder");
@@ -2963,8 +3073,16 @@ async function init() {
       installBtn.innerHTML = `<span class="spinner"></span><span>${wasUpdate ? t("updating") : t("installing")}</span>`;
       const res = await invoke("update_addon_online", { runtimeRoot: cfg.runtime_root, addonId: id });
       installBtn.classList.remove("loading");
+      logEvent(res.ok ? "info" : "error", `Add-on ${id}: ${res.message}`);
       showToast(res.message);
+      if (id === "mfg" && res.ok) {
+        cfg.mfg_unlocker = true;
+        setChk("cfg-mfg", true);
+        setChk("addon-mfg-toggle", true);
+        await persistConfig();
+      }
       await refreshAddons();
+      await refreshSystemInfo();
     });
 
     document.getElementById(`btn-${id}-verify`).addEventListener("click", async () => {
@@ -2974,8 +3092,10 @@ async function init() {
 
     document.getElementById(`btn-${id}-remove`).addEventListener("click", async () => {
       const res = await invoke("remove_addon", { runtimeRoot: cfg.runtime_root, addonId: id });
+      logEvent(res.ok ? "info" : "warn", `Remove add-on ${id}: ${res.message}`);
       showToast(res.message);
       await refreshAddons();
+      await refreshSystemInfo();
     });
   };
   wireAddon("mfg");

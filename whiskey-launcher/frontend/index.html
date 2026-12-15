@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey <span class="edition-pill" id="edition-pill">NVIDIA</span></div>
-          <div class="brand-ver" id="brand-ver">v0.6.3</div>
+          <div class="brand-ver" id="brand-ver">v0.6.4</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -187,7 +187,7 @@
           <div class="alert-banner" id="alert-pf" hidden>
             <div>
               <strong>Windows Pagefile is off or too small</strong>
-              <p>On 12 GB RAM systems, set at least 16–24 GB on an internal SSD to prevent out-of-memory crashes.</p>
+              <p id="alert-pf-detail">On 12 GB RAM systems, set at least 16–24 GB on an internal SSD to prevent out-of-memory crashes.</p>
             </div>
             <button class="btn btn-soft" id="btn-open-pf-quick">Open Virtual Memory</button>
           </div>
@@ -546,7 +546,7 @@
                     <button type="button" class="seg-btn" data-val="4x" data-requires-mfg="1" data-edition="nvidia">4x</button>
                     <button type="button" class="seg-btn" data-val="5x" data-requires-mfg="1" data-edition="nvidia">5x</button>
                   </div>
-                  <small class="fg-lock-hint" id="fg-lock-hint" data-edition="nvidia" hidden>3x / 4x / 5x locked — install &amp; enable MFG Unlocker first.</small>
+                  <small class="fg-lock-hint" id="fg-lock-hint" data-edition="nvidia" hidden>3x / 4x / 5x require MFG Unlocker — install it in the Add-ons tab.</small>
                 </div>
                 <div class="form-row">
                   <label class="field-label">Frame Generator <button type="button" class="info-btn" data-info="frame_generator">i</button></label>
@@ -726,6 +726,7 @@
                 <label class="field-label">Game Folder <button type="button" class="info-btn" data-info="game_dir">i</button></label>
                 <div class="path-picker">
                   <input type="text" id="cfg-gamedir" class="text-input" />
+                  <button class="btn btn-soft" id="btn-scan-game">Auto-Scan PC</button>
                   <button class="btn btn-soft" id="btn-pick-game">Change…</button>
                 </div>
               </div>
@@ -1301,7 +1302,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.6.3</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.6.4</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

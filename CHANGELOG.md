@@ -1,5 +1,21 @@
 # Whiskey Changelog
 
+## v0.6.4 - Bundled DirectX 12 Agility SDK, Smart Game Folder Auto-Detect, FG Lock UX & RAM-Aware Pagefile Check
+
+### Compatibility & Runtime Packaging
+- **Bundled Microsoft DirectX 12 Agility SDK 1.620.2 (`D3D12\D3D12Core.dll`):** Included directly in both NVIDIA and AMD Edition releases (and copied automatically by the built-in auto-updater). Fixes `no D3D12 enhanced barriers` startup failures on Windows 10 and Windows 11 22H2/23H2 without manual downloads.
+- **Root-Layout VISE & MFG Add-on Fix:** `Install-VISE.cmd /install` and MFG Unlocker installation now resolve root-level `larp.exe` and legacy `bin\larp.exe` installations automatically.
+
+### Launcher UX
+- **3-Tier Async Game Folder Auto-Detection (`game_scarlett_master.exe`):**
+  - Fast background startup scan across fixed drives when the configured game folder is missing.
+  - New `Auto-Scan PC` button in Game & Folders and System Check for deeper async drive scanning.
+  - Smart subfolder auto-resolution when picking a parent folder via `Change...` (automatically locates `_game\`, `Game\`, or nested `game_scarlett_master.exe`).
+- **Frame Gen `3x / 4x / 5x` Lock Polish (NVIDIA Edition):**
+  - Removed padlock icons from `3x / 4x / 5x` buttons and added an instant dark-amber hover tooltip when MFG Unlocker is not installed.
+  - Automatically unlocks `3x / 4x / 5x` immediately after installing MFG Unlocker in the Add-ons tab (no restart required) and auto-enables MFG Unlocker when `3x`, `4x`, or `5x` is selected.
+- **RAM-Aware Windows Pagefile Check:** Evaluates total commit (`RAM + Pagefile`) by physical RAM tier so 24 GB / 32 GB / 64 GB RAM systems are no longer warned to set a large pagefile, while 8-12 GB RAM systems keep OOM protection guidance.
+
 ## v0.6.3 — Split NVIDIA & AMD Editions, FG 3x Pacing, Reflex 2 (BETA) & Full Dev Console
 
 ### Editions & Clean Package Layout

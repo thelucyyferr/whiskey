@@ -75,9 +75,38 @@ fn ensure_runtime_layout(root: &Path) {
     }
 }
 
+fn dir_has_dll(dir: &Path, depth: u8) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    if dir.join("MFGUnlocker.dll").is_file() || dir.join("winmm.dll").is_file() {
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("dll"))
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            } else if p.is_dir() && dir_has_dll(&p, depth - 1) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_mfg_installed(root: &Path) -> bool {
     for dir in [root.join("mfg"), root.join("bin").join("mfg")] {
-        if dir.join("MFGUnlocker.dll").exists() || dir.join("winmm.dll").exists() {
+        if dir_has_dll(&dir, 2) {
             return true;
         }
     }
@@ -862,12 +891,12 @@ if (Test-Path '{larp_esc}') {{
         fix_action: if game_found {
             None
         } else {
-            Some("pick_game".into())
+            Some("auto_scan_game".into())
         },
         fix_label: if game_found {
             None
         } else {
-            Some("Select Game Folder".into())
+            Some("Auto-Scan PC".into())
         },
     });
 
@@ -978,21 +1007,56 @@ if (Test-Path '{larp_esc}') {{
         },
     });
 
-    let pf_ok = pagefile_gb >= 12.0;
+    let total_commit_gb = ram_total_gb + pagefile_gb;
+    let (pf_status, pf_detail) = if ram_total_gb >= 24.0 {
+        if total_commit_gb >= 30.0 {
+            (
+                "ok",
+                format!(
+                    "{pagefile_gb:.1} GB active ({total_commit_gb:.1} GB total commit - plenty of RAM, large pagefile not required)."
+                ),
+            )
+        } else {
+            (
+                "warn",
+                format!(
+                    "{pagefile_gb:.1} GB active ({total_commit_gb:.1} GB total commit). Enable System Managed pagefile for extra headroom."
+                ),
+            )
+        }
+    } else if ram_total_gb > 13.0 {
+        if total_commit_gb >= 26.0 {
+            (
+                "ok",
+                format!("{pagefile_gb:.1} GB active ({total_commit_gb:.1} GB total commit with RAM)."),
+            )
+        } else {
+            (
+                "warn",
+                format!(
+                    "{pagefile_gb:.1} GB active ({total_commit_gb:.1} GB total commit). Recommend System Managed or >=12 GB pagefile to avoid OOM during shader prep."
+                ),
+            )
+        }
+    } else if pagefile_gb >= 14.0 && total_commit_gb >= 28.0 {
+        (
+            "ok",
+            format!("{pagefile_gb:.1} GB active ({total_commit_gb:.1} GB total commit with RAM)."),
+        )
+    } else {
+        (
+            "problem",
+            format!(
+                "{pagefile_gb:.1} GB active. On <=12 GB RAM systems, set 16-24 GB on an internal SSD to prevent OOM crashes."
+            ),
+        )
+    };
+    let pf_ok = pf_status == "ok";
     checks.push(SystemCheckItem {
         id: "pagefile".into(),
         title: "Windows Pagefile".into(),
-        status: if pf_ok { "ok" } else { "problem" }.into(),
-        detail: if pf_ok {
-            format!(
-                "{pagefile_gb:.1} GB active ({:.1} GB total commit with RAM).",
-                ram_total_gb + pagefile_gb
-            )
-        } else {
-            format!(
-                "{pagefile_gb:.1} GB active. Set at least 16–24 GB on an internal SSD to prevent OOM crashes."
-            )
-        },
+        status: pf_status.into(),
+        detail: pf_detail,
         fix_action: if pf_ok {
             None
         } else {
@@ -1101,6 +1165,285 @@ async fn is_game_running(state: State<'_, AppState>) -> Result<bool, String> {
         }
     }
     Ok(running)
+}
+
+#[cfg(target_os = "windows")]
+extern "system" {
+    fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
+}
+
+fn list_fixed_drive_roots() -> Vec<PathBuf> {
+    let mut non_c = Vec::new();
+    let mut c_drive = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        for letter in b'C'..=b'Z' {
+            let root_str = format!("{}:\\", letter as char);
+            let wide: Vec<u16> = root_str.encode_utf16().chain(std::iter::once(0)).collect();
+            let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            // DRIVE_FIXED == 3
+            if kind == 3 {
+                let p = PathBuf::from(&root_str);
+                if p.exists() {
+                    if letter == b'C' {
+                        c_drive.push(p);
+                    } else {
+                        non_c.push(p);
+                    }
+                }
+            }
+        }
+    }
+    non_c.extend(c_drive);
+    non_c
+}
+
+fn should_skip_scan_dir(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "windows"
+            | "programdata"
+            | "appdata"
+            | "$recycle.bin"
+            | "system volume information"
+            | "recovery"
+            | "$winreagent"
+            | "perflogs"
+            | "msocache"
+            | "node_modules"
+            | ".git"
+            | "windowsapps"
+            | "common files"
+            | "package cache"
+            | "intel"
+            | "amd"
+            | "nvidia"
+            | "drivers"
+            | "winsxs"
+    ) || name_lower.starts_with('$')
+}
+
+fn has_game_exe(dir: &Path) -> bool {
+    dir.join("game_scarlett_master.exe").is_file()
+}
+
+fn resolve_game_dir_candidate(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    if has_game_exe(dir) {
+        return Some(dir.to_path_buf());
+    }
+    // Check common immediate subfolders first
+    for sub in ["_game", "Game", "game", "Content", "content", "bin", "build"] {
+        let cand = dir.join(sub);
+        if has_game_exe(&cand) {
+            return Some(cand);
+        }
+    }
+    // Check up to 2 levels deep inside the chosen folder
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back((dir.to_path_buf(), 0u8));
+    let mut visited = 0usize;
+    while let Some((cur, depth)) = queue.pop_front() {
+        if depth >= 2 || visited >= 400 {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if !meta.is_dir() {
+                continue;
+            }
+            if entry
+                .path()
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            visited += 1;
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if should_skip_scan_dir(&name) {
+                continue;
+            }
+            if has_game_exe(&p) {
+                return Some(p);
+            }
+            if depth + 1 < 2 {
+                queue.push_back((p, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+#[tauri::command]
+fn resolve_game_folder(selected_dir: String) -> Option<String> {
+    let trimmed = selected_dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    resolve_game_dir_candidate(Path::new(trimmed)).map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn auto_detect_game_dir(deep: bool) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let start = Instant::now();
+        let drives = list_fixed_drive_roots();
+        let mut queue: std::collections::VecDeque<(PathBuf, u8)> = std::collections::VecDeque::new();
+
+        if !deep {
+            // Tier 1: Fast startup scan (<0.4s) across fixed drives & common game folders (depth <= 3)
+            let common_roots = [
+                "Games",
+                "Game",
+                "PC Games",
+                "XboxGames",
+                "SteamLibrary",
+                "SteamLibrary\\steamapps\\common",
+                "Program Files",
+                "Program Files (x86)",
+            ];
+            for drive in &drives {
+                if has_game_exe(drive) {
+                    return Some(drive.to_string_lossy().to_string());
+                }
+                for rel in &common_roots {
+                    let p = drive.join(rel);
+                    if p.is_dir() {
+                        if has_game_exe(&p) {
+                            return Some(p.to_string_lossy().to_string());
+                        }
+                        queue.push_back((p, 0));
+                    }
+                }
+                // On non-C drives, also seed top-level folders (e.g. D:\MyGame\_game)
+                let is_c = drive
+                    .to_string_lossy()
+                    .to_uppercase()
+                    .starts_with("C:");
+                if !is_c {
+                    if let Ok(entries) = fs::read_dir(drive) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if !p.is_dir() {
+                                continue;
+                            }
+                            let name = entry.file_name().to_string_lossy().to_lowercase();
+                            if should_skip_scan_dir(&name) {
+                                continue;
+                            }
+                            if has_game_exe(&p) {
+                                return Some(p.to_string_lossy().to_string());
+                            }
+                            queue.push_back((p, 1));
+                        }
+                    }
+                }
+            }
+            if let Ok(profile) = std::env::var("USERPROFILE") {
+                for sub in ["Downloads", "Desktop", "Games", "Documents"] {
+                    let p = PathBuf::from(&profile).join(sub);
+                    if p.is_dir() {
+                        if has_game_exe(&p) {
+                            return Some(p.to_string_lossy().to_string());
+                        }
+                        queue.push_back((p, 1));
+                    }
+                }
+            }
+
+            let max_depth = 3u8;
+            let max_dirs = 6_000usize;
+            let mut visited = 0usize;
+            while let Some((cur, depth)) = queue.pop_front() {
+                if visited >= max_dirs || start.elapsed().as_millis() > 1500 {
+                    break;
+                }
+                if depth >= max_depth {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&cur) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.symlink_metadata()
+                        .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if should_skip_scan_dir(&name) {
+                        continue;
+                    }
+                    visited += 1;
+                    if has_game_exe(&p) {
+                        return Some(p.to_string_lossy().to_string());
+                    }
+                    if depth + 1 < max_depth {
+                        queue.push_back((p, depth + 1));
+                    }
+                }
+            }
+            None
+        } else {
+            // Tier 2: Deeper recursive BFS across all fixed drives (up to depth 6, capped at 12s / 80k dirs)
+            for drive in drives {
+                if has_game_exe(&drive) {
+                    return Some(drive.to_string_lossy().to_string());
+                }
+                queue.push_back((drive, 0));
+            }
+            let max_depth = 6u8;
+            let max_dirs = 80_000usize;
+            let mut visited = 0usize;
+            while let Some((cur, depth)) = queue.pop_front() {
+                if visited >= max_dirs || start.elapsed().as_secs() >= 12 {
+                    break;
+                }
+                if depth >= max_depth {
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(&cur) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.symlink_metadata()
+                        .map(|m| m.file_type().is_symlink() || !m.is_dir())
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if should_skip_scan_dir(&name) {
+                        continue;
+                    }
+                    visited += 1;
+                    if has_game_exe(&p) {
+                        return Some(p.to_string_lossy().to_string());
+                    }
+                    if depth + 1 < max_depth {
+                        queue.push_back((p, depth + 1));
+                    }
+                }
+            }
+            None
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -2263,8 +2606,8 @@ fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
         });
     }
 
-    // Scan custom user add-ons in bin\addons\*
-    let custom_root = PathBuf::from(&runtime_root).join("bin").join("addons");
+    // Scan custom user add-ons in addons\* (root layout or legacy bin\addons\*)
+    let custom_root = resolve_larp_dir(Path::new(&runtime_root)).join("addons");
     if let Ok(entries) = fs::read_dir(&custom_root) {
         for entry in entries.flatten() {
             let dir = entry.path();
@@ -3160,6 +3503,18 @@ try {{
         Copy-Item -Path (Join-Path $newSr.FullName '*') -Destination $legacySr -Recurse -Force -ErrorAction SilentlyContinue
       }}
     }}
+    $newD3d = Get-ChildItem -Path $tmpDir -Recurse -Directory -Filter 'D3D12' | Select-Object -First 1
+    if ($newD3d -and '{exe_dir}') {{
+      $dstD3d = Join-Path '{exe_dir}' 'D3D12'
+      New-Item -ItemType Directory -Force -Path $dstD3d | Out-Null
+      Copy-Item -Path (Join-Path $newD3d.FullName '*') -Destination $dstD3d -Recurse -Force -ErrorAction SilentlyContinue
+      $legacyLarpBin = Join-Path (Join-Path '{exe_dir}' 'bin') 'larp.exe'
+      if (Test-Path $legacyLarpBin) {{
+        $legacyD3d = Join-Path (Join-Path '{exe_dir}' 'bin') 'D3D12'
+        New-Item -ItemType Directory -Force -Path $legacyD3d | Out-Null
+        Copy-Item -Path (Join-Path $newD3d.FullName '*') -Destination $legacyD3d -Recurse -Force -ErrorAction SilentlyContinue
+      }}
+    }}
   }} else {{
     for ($i = 0; $i -lt 6; $i++) {{
       try {{ Copy-Item -Force $tmpZip '{exe_esc}'; break }} catch {{ Start-Sleep -Milliseconds 600 }}
@@ -3357,6 +3712,8 @@ fn main() {
             save_config,
             get_system_info,
             is_game_running,
+            auto_detect_game_dir,
+            resolve_game_folder,
             pick_folder,
             pick_file,
             open_in_explorer,
