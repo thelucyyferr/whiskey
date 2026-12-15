@@ -268,7 +268,7 @@ const INFO_DOCS = {
   },
   streamline_vram_guard: {
     title: "Streamline VRAM Guard (LARP_STREAMLINE_VRAM_GUARD)",
-    body: "Automatically reserves 512 MB of VRAM headroom on 6 GB class GPUs when Streamline Frame Generation (2x/3x/4x) is active, stopping Windows WDDM from spilling ~1 GB into Shared System RAM over PCIe. Inactive on 8 GB+ GPUs or Native NGX.",
+    body: "Automatically reserves 256 MB of VRAM headroom on 6 GB class GPUs when Streamline Frame Generation (2x/3x/4x) is active without causing texture compaction storms. Inactive on 8 GB+ GPUs or Native NGX.",
     rec: "Recommended: On (essential for 6 GB VRAM + Streamline 3x MFG).",
   },
   async_heap_reap: {
@@ -847,7 +847,7 @@ const INFO_DOCS_ID = {
   },
   streamline_vram_guard: {
     title: "Streamline VRAM Guard (Anti-Spill)",
-    body: "Menyisakan ruang aman 512 MB di GPU 6 GB khusus saat Streamline Frame Generation (2x/3x/4x) aktif, supaya VRAM tidak tembus batas WDDM dan tumpah ~1 GB ke Shared RAM lewat PCIe. Otomatis tidak aktif di GPU 8 GB+ atau Native NGX.",
+    body: "Menyisakan ruang aman 256 MB di GPU 6 GB khusus saat Streamline Frame Generation (2x/3x/4x) aktif tanpa memicu compaction storm. Otomatis tidak aktif di GPU 8 GB+ atau Native NGX.",
     rec: "Rekomendasi: On (wajib untuk GPU 6 GB + Streamline 3x MFG).",
   },
   async_heap_reap: {

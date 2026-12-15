@@ -3037,10 +3037,6 @@ fn normalize_build_flags(top: bool, flags: u32, mode: FastTraceMode) -> u32 {
     };
     if promote {
         (flags & !(PREFER_FAST_BUILD | MINIMIZE_MEMORY)) | PREFER_FAST_TRACE
-    } else if !top && crate::cardmem::figures().is_some_and(|f| f.budget < (9 << 30)) {
-        // On <=8 GB class GPUs (<9 GiB budget), minimize BLAS memory footprint
-        // while keeping TLAS fast-trace untouched (~50-70 MB VRAM saved).
-        (flags & !(PREFER_FAST_TRACE | PREFER_FAST_BUILD)) | MINIMIZE_MEMORY
     } else {
         flags
     }

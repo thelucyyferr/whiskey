@@ -854,7 +854,7 @@
                 <div class="toggle-row">
                   <div>
                     <span class="field-label">Streamline VRAM Guard (Anti-Spill) <button type="button" class="info-btn" data-info="streamline_vram_guard">i</button></span>
-                    <small>Reserves 512 MB WDDM headroom on 6 GB GPUs during Streamline 2x/3x FG to prevent 1 GB Shared-RAM PCIe stalls.</small>
+                    <small>Reserves 256 MB WDDM headroom on 6 GB GPUs during Streamline 2x/3x FG without triggering compaction storms.</small>
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-sl-vram-guard" /><span class="slider"></span></label>
                 </div>

@@ -144,8 +144,8 @@ impl Figures {
 /// 160 MiB / budget/32 raises a 6 GB card's target from 4,830 to 4,991 MB
 /// while staying 161 MB safely below the 5,152 MB WDDM cliff).
 const MARGIN_LEAST: u64 = 160 << 20;
-/// Extra WDDM cliff cushion (512 MiB) for Streamline 3x/4x MFG on 6 GB class GPUs.
-const MARGIN_STREAMLINE_6GB: u64 = 512 << 20;
+/// Extra WDDM cliff cushion (256 MiB) for Streamline 2x/3x/4x MFG on 6 GB class GPUs.
+const MARGIN_STREAMLINE_6GB: u64 = 256 << 20;
 const STREAMLINE_GUARD_UNDER: u64 = 7 << 30;
 
 fn streamline_vram_guard() -> bool {
@@ -601,15 +601,7 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    // On 6 GB class cards (<7 GiB budget), tighten copy placement cap to 62%
-    // (~3.2 GB) so non-essential Copies spill to system RAM and free ~150-250 MB
-    // of local VRAM for textures & Streamline FG with zero visual loss.
-    let cap = if f.budget < STREAMLINE_GUARD_UNDER {
-        f.budget / 100 * 62
-    } else {
-        f.budget / 10 * 8
-    };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= cap;
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
