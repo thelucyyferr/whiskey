@@ -955,7 +955,7 @@ impl Hub {
         larp_gpu::framewarp::set_menu_locked(blocked);
         if !blocked && larp_gpu::framewarp::active() {
             larp_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
-            if let Some(p0) = pads.first() {
+            if let Some(Some(p0)) = pads.first() {
                 larp_gpu::framewarp::record_stick(p0.right_x, p0.right_y);
             }
         }

@@ -215,7 +215,7 @@ fn take_motion(block: usize) -> (i32, i32) {
         larp_gpu::framewarp::discard_mouse();
         (0, 0)
     } else {
-        larp_gpu::framewarp::mark_input_consumed(1.0);
+        larp_gpu::framewarp::mark_input_consumed([1.0, 1.0]);
         (dx, dy)
     };
     *latch = (block, now, dx, dy);
