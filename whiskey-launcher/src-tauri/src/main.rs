@@ -960,7 +960,7 @@ if (Test-Path '{larp_esc}') {{
 }
 
 #[tauri::command]
-async fn is_game_running(state: State<'_, AppState>) -> bool {
+async fn is_game_running(state: State<'_, AppState>) -> Result<bool, String> {
     let running = tauri::async_runtime::spawn_blocking(|| {
         Command::new("tasklist")
             .args(["/FI", "IMAGENAME eq larp.exe", "/NH"])
@@ -980,7 +980,7 @@ async fn is_game_running(state: State<'_, AppState>) -> bool {
             *pid = None;
         }
     }
-    running
+    Ok(running)
 }
 
 #[tauri::command]
@@ -1377,7 +1377,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
 }
 
 #[tauri::command]
-async fn stop_game(state: State<'_, AppState>) -> ActionResult {
+async fn stop_game(state: State<'_, AppState>) -> Result<ActionResult, String> {
     let saved = state.game_pid.lock().ok().and_then(|mut g| g.take());
     if let Some(pid) = saved {
         let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -1387,10 +1387,10 @@ async fn stop_game(state: State<'_, AppState>) -> ActionResult {
                 .output();
         })
         .await;
-        return ActionResult {
+        return Ok(ActionResult {
             ok: true,
             message: format!("Stopped process {pid}"),
-        };
+        });
     }
     let _ = tauri::async_runtime::spawn_blocking(|| {
         let _ = Command::new("taskkill")
@@ -1399,10 +1399,10 @@ async fn stop_game(state: State<'_, AppState>) -> ActionResult {
             .output();
     })
     .await;
-    ActionResult {
+    Ok(ActionResult {
         ok: true,
         message: "Stopped game runtime".into(),
-    }
+    })
 }
 
 // ---------------- Prepare Shaders ----------------
