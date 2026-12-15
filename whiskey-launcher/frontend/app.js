@@ -2017,7 +2017,7 @@ async function reloadLog(forceRender = false) {
   const text = await invoke("read_latest_log", { runtimeRoot: cfg.runtime_root });
   if (!forceRender && text === lastLogSnapshot) return;
   lastLogSnapshot = text;
-  rawLogLines = text ? text.split(/\r?\n/) : [];
+  rawLogLines = text ? text.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/) : [];
   renderConsole();
 }
 
@@ -2577,7 +2577,7 @@ async function init() {
     // Zero-lag live Console auto-refresh (1.5s, only while Console tab is visible & active)
     setInterval(() => {
       if (document.hidden || !sessionHasLogs) return;
-      const view = document.getElementById("view-console");
+      const view = document.getElementById("tab-console");
       if (view && view.classList.contains("active")) {
         reloadLog(false);
       }

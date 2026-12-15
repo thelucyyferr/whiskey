@@ -961,23 +961,25 @@ if (Test-Path '{larp_esc}') {{
 
 #[tauri::command]
 async fn is_game_running(state: State<'_, AppState>) -> Result<bool, String> {
-    let running = tauri::async_runtime::spawn_blocking(|| {
+    let saved_pid = state.game_pid.lock().ok().and_then(|g| *g);
+    let Some(pid) = saved_pid else {
+        return Ok(false);
+    };
+    let running = tauri::async_runtime::spawn_blocking(move || {
         Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq larp.exe", "/NH"])
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .to_ascii_lowercase()
-                    .contains("larp.exe")
-            })
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
             .unwrap_or(false)
     })
     .await
     .unwrap_or(false);
     if !running {
-        if let Ok(mut pid) = state.game_pid.lock() {
-            *pid = None;
+        if let Ok(mut g) = state.game_pid.lock() {
+            if *g == Some(pid) {
+                *g = None;
+            }
         }
     }
     Ok(running)
