@@ -984,35 +984,45 @@ async fn is_game_running(state: State<'_, AppState>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
-    let mut dlg = rfd::FileDialog::new().set_title(&title);
-    if let Some(dir) = initial_dir {
-        let p = PathBuf::from(&dir);
-        if p.exists() {
-            dlg = dlg.set_directory(p);
+async fn pick_folder(title: String, initial_dir: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dlg = rfd::FileDialog::new().set_title(&title);
+        if let Some(dir) = initial_dir {
+            let p = PathBuf::from(&dir);
+            if p.exists() {
+                dlg = dlg.set_directory(p);
+            }
         }
-    }
-    dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
+        dlg.pick_folder().map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
-fn pick_file(
+async fn pick_file(
     title: String,
     filter_name: String,
     extensions: Vec<String>,
     initial_dir: Option<String>,
 ) -> Option<String> {
-    let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
-    let mut dlg = rfd::FileDialog::new()
-        .set_title(&title)
-        .add_filter(&filter_name, &ext_refs);
-    if let Some(dir) = initial_dir {
-        let p = PathBuf::from(&dir);
-        if p.exists() {
-            dlg = dlg.set_directory(p);
+    tauri::async_runtime::spawn_blocking(move || {
+        let ext_refs: Vec<&str> = extensions.iter().map(|s| s.as_str()).collect();
+        let mut dlg = rfd::FileDialog::new()
+            .set_title(&title)
+            .add_filter(&filter_name, &ext_refs);
+        if let Some(dir) = initial_dir {
+            let p = PathBuf::from(&dir);
+            if p.exists() {
+                dlg = dlg.set_directory(p);
+            }
         }
-    }
-    dlg.pick_file().map(|p| p.to_string_lossy().to_string())
+        dlg.pick_file().map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[tauri::command]
@@ -1685,13 +1695,13 @@ fn cancel_prepare_shaders(state: State<AppState>) -> ActionResult {
 // ---------------- System Fixes ----------------
 
 #[tauri::command]
-fn set_high_perf_gpu(runtime_root: String) -> ActionResult {
+async fn set_high_perf_gpu(runtime_root: String) -> ActionResult {
     let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
     let p = larp_exe.to_string_lossy().replace('\'', "''");
     let ps = format!(
         "New-Item -Path 'HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences' -Name '{p}' -Value 'GpuPreference=2;'"
     );
-    let _ = run_ps(&ps);
+    let _ = tauri::async_runtime::spawn_blocking(move || run_ps(&ps)).await;
     ActionResult {
         ok: true,
         message: "High Performance GPU preference saved for runtime".into(),
@@ -1699,7 +1709,7 @@ fn set_high_perf_gpu(runtime_root: String) -> ActionResult {
 }
 
 #[tauri::command]
-fn set_shader_heap(runtime_root: String, mb: u32) -> ActionResult {
+async fn set_shader_heap(runtime_root: String, mb: u32) -> ActionResult {
     let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
     if !larp_exe.exists() {
         return ActionResult {
@@ -1711,7 +1721,7 @@ fn set_shader_heap(runtime_root: String, mb: u32) -> ActionResult {
     let ps = format!(
         "Start-Process -FilePath '{p}' -ArgumentList 'nv-profile','--mb','{mb}' -Verb RunAs -Wait"
     );
-    let _ = run_ps(&ps);
+    let _ = tauri::async_runtime::spawn_blocking(move || run_ps(&ps)).await;
     ActionResult {
         ok: true,
         message: format!("NVIDIA Shader Heap set to {mb} MiB"),
@@ -1728,8 +1738,9 @@ struct FixedDriveInfo {
 }
 
 #[tauri::command]
-fn list_fixed_drives() -> Vec<FixedDriveInfo> {
-    let ps = r#"
+async fn list_fixed_drives() -> Vec<FixedDriveInfo> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let ps = r#"
 $pfNames = @(Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | ForEach-Object { $_.Name.Substring(0,2).ToUpper() })
 $usbLetters = @()
 try {
@@ -1752,27 +1763,30 @@ foreach ($v in $vols) {
 }
 $res | ConvertTo-Json -Compress
 "#;
-    let raw = run_ps(ps);
-    if raw.is_empty() {
-        return Vec::new();
-    }
-    let val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-    let arr = match val {
-        serde_json::Value::Array(a) => a,
-        serde_json::Value::Object(_) => vec![val],
-        _ => Vec::new(),
-    };
-    arr.into_iter()
-        .filter_map(|v| {
-            Some(FixedDriveInfo {
-                letter: v["letter"].as_str()?.to_string(),
-                label: v["label"].as_str().unwrap_or("Local Disk").to_string(),
-                free_gb: v["free_gb"].as_f64().unwrap_or(0.0),
-                total_gb: v["total_gb"].as_f64().unwrap_or(0.0),
-                has_pagefile: v["has_pagefile"].as_bool().unwrap_or(false),
+        let raw = run_ps(ps);
+        if raw.is_empty() {
+            return Vec::new();
+        }
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let arr = match val {
+            serde_json::Value::Array(a) => a,
+            serde_json::Value::Object(_) => vec![val],
+            _ => Vec::new(),
+        };
+        arr.into_iter()
+            .filter_map(|v| {
+                Some(FixedDriveInfo {
+                    letter: v["letter"].as_str()?.to_string(),
+                    label: v["label"].as_str().unwrap_or("Local Disk").to_string(),
+                    free_gb: v["free_gb"].as_f64().unwrap_or(0.0),
+                    total_gb: v["total_gb"].as_f64().unwrap_or(0.0),
+                    has_pagefile: v["has_pagefile"].as_bool().unwrap_or(false),
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1859,7 +1873,9 @@ try {{
     let launch_ps = format!(
         "try {{ $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{p_esc}' -Verb RunAs -Wait -PassThru; if ($p.ExitCode -eq 0) {{ 'OK' }} else {{ 'EXIT_' + $p.ExitCode }} }} catch {{ $_.Exception.Message }}"
     );
-    let out = run_ps(&launch_ps);
+    let out = tauri::async_runtime::spawn_blocking(move || run_ps(&launch_ps))
+        .await
+        .unwrap_or_else(|e| format!("Task failed: {e}"));
     let detail_err = fs::read_to_string(&err_txt).unwrap_or_default().trim().to_string();
     let _ = fs::remove_file(&tmp_ps1);
     let _ = fs::remove_file(&err_txt);
@@ -1892,8 +1908,11 @@ try {{
 }
 
 #[tauri::command]
-fn open_pagefile_settings() -> ActionResult {
-    let _ = run_ps("Start-Process -FilePath 'SystemPropertiesPerformance.exe' -Verb RunAs");
+async fn open_pagefile_settings() -> ActionResult {
+    let _ = tauri::async_runtime::spawn_blocking(|| {
+        run_ps("Start-Process -FilePath 'SystemPropertiesPerformance.exe' -Verb RunAs");
+    })
+    .await;
     ActionResult {
         ok: true,
         message: "Opened Windows Virtual Memory settings".into(),
@@ -1901,8 +1920,9 @@ fn open_pagefile_settings() -> ActionResult {
 }
 
 #[tauri::command]
-fn trim_background_ram() -> ActionResult {
-    let ps = r#"
+async fn trim_background_ram() -> ActionResult {
+    let msg = tauri::async_runtime::spawn_blocking(|| {
+        let ps = r#"
 $targets = @('NVIDIA Overlay', 'WidgetBoard', 'wallpaper64')
 $freed = 0
 $killed = @()
@@ -1917,7 +1937,10 @@ foreach ($t in $targets) {
 }
 if ($killed.Count -eq 0) { 'No optional background bloat running.' } else { "Freed ~${freed} MB ($($killed -join ', '))" }
 "#;
-    let msg = run_ps(ps);
+        run_ps(ps)
+    })
+    .await
+    .unwrap_or_else(|_| "Completed RAM trim.".into());
     ActionResult { ok: true, message: msg }
 }
 
