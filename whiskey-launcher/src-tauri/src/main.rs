@@ -2664,15 +2664,29 @@ fn clean_old_cache(runtime_root: String, cache_dir: String) -> ActionResult {
 // ---------------- Console & Logs ----------------
 
 #[tauri::command]
-fn read_latest_log(runtime_root: String) -> String {
-    let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
-    if !log_path.exists() {
-        return "No logs\\play.log yet. Launch the game once to record telemetry.".into();
-    }
-    let p = log_path.to_string_lossy().replace('\'', "''");
-    run_ps(&format!(
-        "Get-Content -LiteralPath '{p}' -Tail 250 -ErrorAction SilentlyContinue"
-    ))
+async fn read_latest_log(runtime_root: String) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
+        let Ok(mut file) = fs::File::open(&log_path) else {
+            return "No logs\\play.log yet. Launch the game once to record telemetry.".into();
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        const MAX_TAIL: u64 = 65536;
+        if len > MAX_TAIL {
+            let _ = file.seek(SeekFrom::Start(len - MAX_TAIL));
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() {
+            return String::new();
+        }
+        let s = String::from_utf8_lossy(&buf);
+        let lines: Vec<&str> = s.lines().collect();
+        let start = lines.len().saturating_sub(250);
+        lines[start..].join("\n")
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]

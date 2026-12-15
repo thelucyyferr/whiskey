@@ -2009,11 +2009,15 @@ function renderConsole() {
   }
 }
 
-async function reloadLog() {
+let lastLogSnapshot = "";
+
+async function reloadLog(forceRender = false) {
   if (!invoke) return;
   sessionHasLogs = true;
   const text = await invoke("read_latest_log", { runtimeRoot: cfg.runtime_root });
-  rawLogLines = text.split(/\r?\n/);
+  if (!forceRender && text === lastLogSnapshot) return;
+  lastLogSnapshot = text;
+  rawLogLines = text ? text.split(/\r?\n/) : [];
   renderConsole();
 }
 
@@ -2022,6 +2026,7 @@ async function openPrepareShaders() {
   if (!invoke) return;
   await persistConfig();
   rawLogLines = [];
+  lastLogSnapshot = "";
   sessionHasLogs = true;
   renderConsole();
   await invoke("open_popup_window", { kind: "prepare" });
@@ -2568,6 +2573,15 @@ async function init() {
         }
       } catch {}
     }, 2000);
+
+    // Zero-lag live Console auto-refresh (1.5s, only while Console tab is visible & active)
+    setInterval(() => {
+      if (document.hidden || !sessionHasLogs) return;
+      const view = document.getElementById("view-console");
+      if (view && view.classList.contains("active")) {
+        reloadLog(false);
+      }
+    }, 1500);
 
     // Live update check when returning focus to Whiskey (5-minute cooldown) or every 15 minutes while idle
     window.addEventListener("focus", () => {
