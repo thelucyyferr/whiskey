@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey <span class="edition-pill" id="edition-pill">NVIDIA</span></div>
-          <div class="brand-ver" id="brand-ver">v0.6.4</div>
+          <div class="brand-ver" id="brand-ver">v0.6.5</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -907,13 +907,6 @@
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-dstorage-burst" /><span class="slider"></span></label>
                 </div>
-                <div class="toggle-row">
-                  <div>
-                    <span class="field-label">Ultimate Edition &amp; Vice Pack Unlock <button type="button" class="info-btn" data-info="unlock_dlc">i</button></span>
-                    <small>Unlocks durable Ultimate Edition &amp; Vice Pack entitlements automatically at launch.</small>
-                  </div>
-                  <label class="switch"><input type="checkbox" id="cfg-unlock-dlc" /><span class="slider"></span></label>
-                </div>
               </div>
 
               <div class="card">
@@ -1053,7 +1046,7 @@
 
           <div class="card-grid two-col" id="addons-grid">
             <!-- MFG Unlocker Card -->
-            <div class="card addon-card">
+            <div class="card addon-card" data-edition="nvidia">
               <div class="addon-top">
                 <div>
                   <h2>MFG Unlocker</h2>
@@ -1064,7 +1057,7 @@
                   <label class="switch"><input type="checkbox" id="addon-mfg-toggle" /><span class="slider"></span></label>
                 </div>
               </div>
-              <p class="addon-desc">Unlocks NVIDIA Multi-Frame Generation (3× / 4× on RTX 40, 2× on RTX 20/30) from <code>dashdogy/MFG-Unlocker</code>. Installed into <code>bin\mfg\</code>.</p>
+              <p class="addon-desc">Unlocks NVIDIA Multi-Frame Generation (3× / 4× on RTX 40, 2× on RTX 20/30) from <code>dashdogy/MFG-Unlocker</code>. Installed into <code>mfg\</code> beside <code>larp.exe</code>.</p>
               <div class="addon-actions">
                 <button class="btn btn-primary" id="btn-mfg-install">Install</button>
                 <button class="btn btn-ghost" id="btn-mfg-verify">Verify</button>
@@ -1084,12 +1077,33 @@
                   <label class="switch"><input type="checkbox" id="addon-vise-toggle" /><span class="slider"></span></label>
                 </div>
               </div>
-              <p class="addon-desc">Script extender &amp; mod loader (F4 / Insert opens in-game menu) from <code>letilav0/VISE</code>. Installed into <code>mods\</code>.</p>
+              <p class="addon-desc">Script extender &amp; mod loader (F4 / Insert opens in-game menu) from <code>letilav0/VISE</code>. Installed into <code>plugins\</code> &amp; <code>mods\</code> beside <code>larp.exe</code>.</p>
               <div class="addon-actions">
                 <button class="btn btn-primary" id="btn-vise-install">Install</button>
                 <button class="btn btn-ghost" id="btn-vise-verify">Verify</button>
                 <button class="btn btn-danger-ghost" id="btn-vise-remove">Remove</button>
               </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:16px">
+            <div class="card-head">
+              <h2>Owned Editions &amp; Bonus Packs</h2>
+            </div>
+            <p class="subtitle" style="margin-bottom:10px">Built-in offline store entitlements passed to <code>larp.exe</code> via <code>LARP_OWNED</code> (no download required — works on both NVIDIA &amp; AMD Editions).</p>
+            <div class="toggle-row">
+              <div>
+                <span class="field-label">Ultimate Edition Upgrade <span class="muted" style="font-size:11px;font-family:'Cascadia Code',monospace;margin-left:4px">9PN4LLBR8RCH</span> <button type="button" class="info-btn" data-info="unlock_ultimate_edition">i</button></span>
+                <small>Grants offline durable license for Ultimate Edition Upgrade bonus content.</small>
+              </div>
+              <label class="switch"><input type="checkbox" id="addon-ultimate-toggle" /><span class="slider"></span></label>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <span class="field-label">Vintage Vice City Pack <span class="muted" style="font-size:11px;font-family:'Cascadia Code',monospace;margin-left:4px">9PLVSSH8849X</span> <button type="button" class="info-btn" data-info="unlock_vice_pack">i</button></span>
+                <small>Grants offline durable license for Vintage Vice City Pack pre-order items, outfits &amp; vehicles.</small>
+              </div>
+              <label class="switch"><input type="checkbox" id="addon-vice-toggle" /><span class="slider"></span></label>
             </div>
           </div>
 
@@ -1302,7 +1316,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.6.4</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.6.5</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

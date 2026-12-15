@@ -141,32 +141,115 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-fn unlock_dlc_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
+fn unlock_all_durables() -> bool {
+    static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ALL.get_or_init(|| {
         let on = std::env::var("WHISKEY_UNLOCK_DLC")
             .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "on" | "true" | "yes"
+                )
+            });
         if on {
-            tracing::info!("store: Ultimate Edition & Vice Pack durable entitlements enabled (WHISKEY_UNLOCK_DLC=1)");
+            tracing::info!(
+                "store: all durable entitlements enabled via WHISKEY_UNLOCK_DLC=1"
+            );
         }
         on
     })
 }
 
-/// Durable entitlements: owned when `WHISKEY_UNLOCK_DLC=1`, otherwise unowned.
+/// Whether `id` is a valid 12-character alphanumeric Microsoft Store ID
+/// (e.g. `9PN4LLBR8RCH` for Ultimate Edition Upgrade, `9PLVSSH8849X` for Vintage Vice City Pack).
+fn is_valid_store_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn parse_owned_ids(raw: &str) -> (Vec<String>, Vec<String>) {
+    let (mut ids, mut bad) = (Vec::new(), Vec::new());
+    let raw = raw.trim();
+    if ["none", "off", "false", "0"]
+        .iter()
+        .any(|w| raw.eq_ignore_ascii_case(w))
+    {
+        return (ids, bad);
+    }
+    for word in raw
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+    {
+        let id = word.to_ascii_uppercase();
+        if !is_valid_store_id(&id) {
+            bad.push(word.to_owned());
+        } else if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    (ids, bad)
+}
+
+/// Owned durable Store IDs from `LARP_OWNED_DURABLES`, `LARP_OWNED`, or `VICTORY_OWNED_DURABLES`.
+fn owned_store_ids() -> &'static [String] {
+    static OWNED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    OWNED.get_or_init(|| {
+        let candidate = [
+            "LARP_OWNED_DURABLES",
+            "LARP_OWNED",
+            "VICTORY_OWNED_DURABLES",
+        ]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().map(|val| (name, val)));
+        let Some((from, raw)) = candidate else {
+            return Vec::new();
+        };
+        let (ids, bad) = parse_owned_ids(&raw);
+        for word in bad {
+            tracing::warn!(
+                "store: `{word}` in {from} is not a 12-char Store ID, skipped"
+            );
+        }
+        if !ids.is_empty() {
+            tracing::info!(owned = ?ids, source = from, "store: owned add-on entitlements configured");
+        }
+        ids
+    })
+}
+
+static ASKED_DURABLES: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+const ASKED_DURABLES_MAX: usize = 64;
+
+/// Durable entitlements: owned if explicitly listed in `LARP_OWNED` / `LARP_OWNED_DURABLES` /
+/// `VICTORY_OWNED_DURABLES` or when `WHISKEY_UNLOCK_DLC=1`, otherwise unowned.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    let owned = unlock_dlc_enabled();
-    tracing::debug!(
-        store_id = text(store_id).unwrap_or_default(),
-        owned,
-        "store: durable license query"
-    );
+    let id = text(store_id).unwrap_or_default();
+    let owned = unlock_all_durables()
+        || owned_store_ids()
+            .iter()
+            .any(|o| o.eq_ignore_ascii_case(&id));
+    if let Ok(mut asked) = ASKED_DURABLES.lock() {
+        if asked.len() < ASKED_DURABLES_MAX
+            && !asked.iter().any(|(s, _)| s.eq_ignore_ascii_case(&id))
+        {
+            asked.push((id.to_string(), owned));
+            let summary: Vec<String> = asked
+                .iter()
+                .map(|(s, ok)| format!("{s} ({})", if *ok { "granted" } else { "not owned" }))
+                .collect();
+            tracing::info!(
+                store_id = %id,
+                owned,
+                asked = %summary.join(", "),
+                "store: durable license query"
+            );
+        }
+    }
     license_for(owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {

@@ -296,10 +296,15 @@ const INFO_DOCS = {
     body: "Spawns 2 additional low-priority DirectStorage worker threads alongside Whiskey's 2× faster SIMD BCPack decoder to accelerate texture & world streaming when entering dense districts.",
     rec: "Optional: Great on 8+ thread CPUs with NVMe SSDs.",
   },
-  unlock_dlc: {
-    title: "Ultimate Edition & Vice Pack Unlock (WHISKEY_UNLOCK_DLC)",
-    body: "Grants durable store entitlements so Ultimate Edition & Vice Pack bonus content is unlocked out of the box.",
-    rec: "Recommended: On.",
+  unlock_ultimate_edition: {
+    title: "Ultimate Edition Upgrade (LARP_OWNED: 9PN4LLBR8RCH)",
+    body: "Passes Store ID 9PN4LLBR8RCH via LARP_OWNED so the offline store layer grants the Ultimate Edition Upgrade durable entitlement. Verification logs appear directly in Console.",
+    rec: "Optional: Enable in Add-ons whenever you want Ultimate Edition bonus content.",
+  },
+  unlock_vice_pack: {
+    title: "Vintage Vice City Pack (LARP_OWNED: 9PLVSSH8849X)",
+    body: "Passes Store ID 9PLVSSH8849X via LARP_OWNED so the offline store layer grants the Vintage Vice City Pack bonus content entitlement. Verification logs appear directly in Console.",
+    rec: "Optional: Enable in Add-ons whenever you want Vintage Vice City Pack items.",
   },
   optimize_6gb_vram: {
     title: "6 GB VRAM Optimization",
@@ -494,7 +499,6 @@ function populateForm() {
   setChk("cfg-amd-rt-min", !!cfg.amd_rt_min_preset);
   setChk("cfg-async-heap-reap", !!cfg.async_heap_reap);
   setChk("cfg-dstorage-burst", !!cfg.dstorage_burst);
-  setChk("cfg-unlock-dlc", !!cfg.unlock_dlc);
   setChk("cfg-12gb", !!cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb || "0");
   setVal("cfg-kept-mips", cfg.kept_mips_mb || "Auto");
@@ -509,6 +513,8 @@ function populateForm() {
   // Add-ons
   setChk("addon-mfg-toggle", cfg.mfg_unlocker);
   setChk("addon-vise-toggle", cfg.vise_enabled);
+  setChk("addon-ultimate-toggle", !!cfg.unlock_ultimate_edition);
+  setChk("addon-vice-toggle", !!cfg.unlock_vice_pack);
 
   // Appearance
   setChk("cfg-glass", cfg.glass_ui !== false);
@@ -962,10 +968,15 @@ const INFO_DOCS_ID = {
     body: "Menambah 2 worker dekompresi tekstur SIMD prioritas rendah untuk mempercepat loading aset kota saat melaju kencang.",
     rec: "Opsional: Cocok untuk CPU 8+ thread dengan SSD NVMe.",
   },
-  unlock_dlc: {
-    title: "Ultimate Edition & Vice Pack Unlock",
-    body: "Membuka akses konten bonus Ultimate Edition & Vice Pack secara otomatis saat game dijalankan.",
-    rec: "Rekomendasi: On.",
+  unlock_ultimate_edition: {
+    title: "Ultimate Edition Upgrade (9PN4LLBR8RCH)",
+    body: "Mengirim Store ID 9PN4LLBR8RCH lewat LARP_OWNED agar konten bonus Ultimate Edition aktif otomatis (status granted muncul di Console).",
+    rec: "Opsional: Aktifkan di tab Add-ons sesuai kebutuhan.",
+  },
+  unlock_vice_pack: {
+    title: "Vintage Vice City Pack (9PLVSSH8849X)",
+    body: "Mengirim Store ID 9PLVSSH8849X lewat LARP_OWNED agar item, outfit & mobil bonus Vintage Vice City Pack aktif otomatis (status granted muncul di Console).",
+    rec: "Opsional: Aktifkan di tab Add-ons sesuai kebutuhan.",
   },
   optimize_6gb_vram: {
     title: "Optimasi 6 GB VRAM",
@@ -1748,7 +1759,6 @@ function computeRecommendedProfile(info) {
         streamline_vram_guard: false,
         async_heap_reap: true,
         dstorage_burst: true,
-        unlock_dlc: true,
         inflate_cache_mb: isLowRam ? "128" : "192",
         kept_mips_mb: "192",
         stream_budget: isNvidia ? "2150" : "Auto",
@@ -1792,7 +1802,6 @@ function computeRecommendedProfile(info) {
         streamline_vram_guard: false,
         async_heap_reap: true,
         dstorage_burst: true,
-        unlock_dlc: true,
         inflate_cache_mb: isLowRam ? "128" : "192",
         kept_mips_mb: "256",
         stream_budget: "Auto",
@@ -1835,7 +1844,6 @@ function computeRecommendedProfile(info) {
       streamline_vram_guard: false,
       async_heap_reap: true,
       dstorage_burst: true,
-      unlock_dlc: true,
       inflate_cache_mb: "192",
       kept_mips_mb: "256",
       stream_budget: "Auto",
@@ -2821,6 +2829,18 @@ async function init() {
     await refreshSystemInfo();
   });
   bindChk("addon-vise-toggle", "vise_enabled");
+  document.getElementById("addon-ultimate-toggle")?.addEventListener("change", async (e) => {
+    cfg.unlock_ultimate_edition = e.target.checked;
+    cfg.unlock_dlc = false;
+    logEvent("info", `Owned Editions: Ultimate Edition Upgrade (9PN4LLBR8RCH) = ${cfg.unlock_ultimate_edition ? "ON" : "OFF"}`);
+    await persistConfig();
+  });
+  document.getElementById("addon-vice-toggle")?.addEventListener("change", async (e) => {
+    cfg.unlock_vice_pack = e.target.checked;
+    cfg.unlock_dlc = false;
+    logEvent("info", `Owned Editions: Vintage Vice City Pack (9PLVSSH8849X) = ${cfg.unlock_vice_pack ? "ON" : "OFF"}`);
+    await persistConfig();
+  });
 
   bindVal("cfg-prompts", "prompts");
   bindVal("cfg-mouse-sens", "mouse_sens");
@@ -2853,7 +2873,6 @@ async function init() {
   bindChk("cfg-amd-rt-min", "amd_rt_min_preset");
   bindChk("cfg-async-heap-reap", "async_heap_reap");
   bindChk("cfg-dstorage-burst", "dstorage_burst");
-  bindChk("cfg-unlock-dlc", "unlock_dlc");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");

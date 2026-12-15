@@ -1,5 +1,13 @@
 # Whiskey Changelog
 
+## v0.6.5 - VISE Space-Path Installer Fix & Dedicated Owned Editions / Bonus Packs in Add-ons
+
+### Add-ons & Entitlements
+- **VISE Installer & Uninstaller Space-Path Fix:** Fixed `'D:\WHISKEY' is not recognized...` errors when installing or removing VISE inside folders containing spaces (runs `Install-VISE.cmd` via `.current_dir` with `cmd /d /c` so Windows never strips outer quotes).
+- **Owned Editions & Bonus Packs in Add-ons Tab:** Moved entitlement toggles out of Whiskey Tuning into a dedicated section inside the **Add-ons** tab with separate toggles for **Ultimate Edition Upgrade (`9PN4LLBR8RCH`)** and **Vintage Vice City Pack (`9PLVSSH8849X`)** (default OFF on fresh installs; automatically migrates existing configs; works on both NVIDIA and AMD Editions).
+- **Engine `xstore.rs` `LARP_OWNED` Support & Console Verification:** Added explicit Store ID support for `LARP_OWNED`, `LARP_OWNED_DURABLES`, and `VICTORY_OWNED_DURABLES` (while preserving `WHISKEY_UNLOCK_DLC=1` compatibility) and `INFO`-level Console logging for every queried durable entitlement (`granted` / `not owned`).
+- **Add-ons Polish:** Marked MFG Unlocker card NVIDIA-only (`data-edition="nvidia"`), aligned `verify_addon` DLL lookup with `is_mfg_installed`, and updated Add-ons card path labels for the root-level layout.
+
 ## v0.6.4 - Bundled DirectX 12 Agility SDK, Smart Game Folder Auto-Detect, FG Lock UX & RAM-Aware Pagefile Check
 
 ### Compatibility & Runtime Packaging

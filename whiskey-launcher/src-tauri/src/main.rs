@@ -258,6 +258,10 @@ struct WhiskeyConfig {
     dstorage_burst: bool,
     #[serde(default)]
     unlock_dlc: bool,
+    #[serde(default)]
+    unlock_ultimate_edition: bool,
+    #[serde(default)]
+    unlock_vice_pack: bool,
 
     // Advanced
     no_tearing: bool,
@@ -367,6 +371,8 @@ impl Default for WhiskeyConfig {
             async_heap_reap: false,
             dstorage_burst: false,
             unlock_dlc: false,
+            unlock_ultimate_edition: false,
+            unlock_vice_pack: false,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -659,6 +665,12 @@ fn load_config() -> WhiskeyConfig {
                     cfg.runtime_root = fallback;
                     changed = true;
                 }
+            }
+            if cfg.unlock_dlc && !cfg.unlock_ultimate_edition && !cfg.unlock_vice_pack {
+                cfg.unlock_ultimate_edition = true;
+                cfg.unlock_vice_pack = true;
+                cfg.unlock_dlc = false;
+                changed = true;
             }
             ensure_runtime_layout(Path::new(&cfg.runtime_root));
             if changed {
@@ -1739,7 +1751,16 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.dstorage_burst {
         cmd.env("WHISKEY_DSTORAGE_BURST", "1");
     }
-    if cfg.unlock_dlc {
+    let mut owned_store_ids: Vec<&str> = Vec::new();
+    if cfg.unlock_ultimate_edition {
+        owned_store_ids.push("9PN4LLBR8RCH");
+    }
+    if cfg.unlock_vice_pack {
+        owned_store_ids.push("9PLVSSH8849X");
+    }
+    if !owned_store_ids.is_empty() {
+        cmd.env("LARP_OWNED", owned_store_ids.join(","));
+    } else if cfg.unlock_dlc {
         cmd.env("WHISKEY_UNLOCK_DLC", "1");
     }
     if cfg.pipeline_workers != "Auto" {
@@ -2864,10 +2885,13 @@ try {{
             let installer = dest.join("Install-VISE.cmd");
             let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
             if installer.exists() {
+                // Run via current_dir(&dest) + unquoted filename so Windows cmd.exe /c
+                // never strips outer quotes when both paths contain spaces (e.g. "D:\WHISKEY LAUNCHER").
                 let mut cmd = Command::new("cmd");
-                cmd.args([
+                cmd.current_dir(&dest).args([
+                    "/d",
                     "/c",
-                    &installer.to_string_lossy(),
+                    "Install-VISE.cmd",
                     "/install",
                     &larp_dir.to_string_lossy(),
                 ]);
@@ -2937,8 +2961,7 @@ fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
         };
     }
     if addon_id == "mfg" {
-        let has_dll = dir.join("winmm.dll").exists() || dir.join("MFGUnlocker.dll").exists();
-        if !has_dll {
+        if !dir_has_dll(&dir, 2) {
             return ActionResult {
                 ok: false,
                 message: format!("Missing winmm.dll or MFGUnlocker.dll in {}. Click Install.", dir.display()),
@@ -2966,9 +2989,10 @@ fn remove_addon(runtime_root: String, addon_id: String) -> ActionResult {
         let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
         if installer.exists() {
             let mut cmd = Command::new("cmd");
-            cmd.args([
+            cmd.current_dir(&dir).args([
+                "/d",
                 "/c",
-                &installer.to_string_lossy(),
+                "Install-VISE.cmd",
                 "/uninstall",
                 &larp_dir.to_string_lossy(),
             ]);
