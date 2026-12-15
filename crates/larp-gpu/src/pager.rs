@@ -1953,11 +1953,11 @@ mod tests {
         const MIB: u64 = 1 << 20;
         let (asked, own) = (2880 * MIB, 4096 * MIB);
         // <= 16 MiB categories stay untouched (#3895 world-map anti-hang).
-        assert_eq!(scaled_category_budget(0, asked, own), 0);
-        assert_eq!(scaled_category_budget(4 * MIB, asked, own), 4 * MIB);
-        assert_eq!(scaled_category_budget(16 * MIB, asked, own), 16 * MIB);
+        assert_eq!(scaled_category_budget(1, 0, asked, own), 0);
+        assert_eq!(scaled_category_budget(1, 4 * MIB, asked, own), 4 * MIB);
+        assert_eq!(scaled_category_budget(1, 16 * MIB, asked, own), 16 * MIB);
         // > 16 MiB categories scale proportionally, 64 KiB aligned.
-        let scaled = scaled_category_budget(128 * MIB, asked, own);
+        let scaled = scaled_category_budget(0, 128 * MIB, asked, own);
         assert_eq!(scaled, 90 * MIB);
         assert_eq!(scaled & 0xFFFF, 0);
     }
