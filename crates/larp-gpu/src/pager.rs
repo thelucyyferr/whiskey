@@ -178,27 +178,16 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
     ASKED.store(budget.unwrap_or(0), Relaxed);
 }
 
-/// The pool budget to lower the title's to: the launch's own where it asked
-/// for one, else — on a card whose dedicated memory is under 10 GiB — a
-/// third of the smaller of that and the process's current card budget,
-/// else none (the title's stands). The classification is by the adapter's
-/// physical memory, not the process budget (which moves with other
-/// processes and `--card-budget`): a large card under pressure is not a
-/// small card. The title's budgets are sized for a console's memory and
-/// it asks the system nothing, so on an 8 GB card the unasked-for budget
-/// streams past what the card can hold beside the title's other memory
-/// and the layer's own heaps; a third leaves that memory its room while
-/// staying near the 2500 MB the setup guide recommends there.
+/// The category-scaling target in bytes: explicit launch override when given,
+/// else — on adapters under 10 GiB — one third of the lesser of physical VRAM
+/// and the process's current card budget (rounded to 64 KiB). Adapters >= 10 GiB
+/// stay untouched (0).
 ///
-/// The third is held at [`AUTO_FLOOR`] at least: on a 6 GB card (a process
-/// budget of about 5.1 GB) it is about 1.7 GB, and the title cannot fit
-/// what it must show in that. It retries the refused loads without end
-/// (50 to 125 million refusals a minute on an RTX 3060 Laptop 6 GB, #3080),
-/// which burns the CPU and leaves roads, faces and lights unloaded, and
-/// the run then ends at `larp-image+0x2279daa`. The same card at 2200 and
-/// 2500 MB ran 14 and 31 minutes without that crash, with the card's use
-/// past its budget by some hundreds of MB, which the system places in the
-/// PC's memory. [`lower_budget`] still only ever lowers.
+/// Crucially, the title's native total pool (`g_mem_stream_pool_budget`) is
+/// NEVER lowered: only the per-category soft targets are scaled so mandatory
+/// non-evictable loads (animations, required models, map, phone, scripts) are
+/// never refused, while Category 0 (distant streamed textures) thins smoothly
+/// before card VRAM spills over the WDDM budget.
 fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
@@ -206,18 +195,8 @@ fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if physical == 0 || physical >= (10 << 30) {
         return 0;
     }
-    let third = (process_budget.min(physical) / 3) & !0xFFFF;
-    if third == 0 {
-        return 0;
-    }
-    third.max(AUTO_FLOOR)
+    (process_budget.min(physical) / 3) & !0xFFFF
 }
-
-/// The least pool budget [`auto_stream_budget`] lowers the title's to
-/// (a multiple of 64 KiB): 2,880 MiB absorbs Chapter 2's dense working set on
-/// 6 GB GPUs (made safe by DirectSlab + RT/Tile reclamation saving 500+ MiB)
-/// without triggering minute-4→5 pager refusal storms.
-const AUTO_FLOOR: u64 = 2880 << 20;
 
 /// Where the title's pool budget came from: [`BUDGET_TITLES`] until
 /// [`lower_budget`] lowers it.
@@ -263,17 +242,50 @@ fn budget_from(from: u8) -> &'static str {
 /// budget so mandatory small categories (e.g. world map) never starve or hang.
 const KEEP_CATEGORY_AT_OR_UNDER: u64 = 16 << 20;
 
-fn scaled_category_budget(category: u64, asked: u64, own: u64) -> u64 {
-    if category <= KEEP_CATEGORY_AT_OR_UNDER || own == 0 || asked >= own {
-        category
-    } else {
-        ((u128::from(category) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF
+fn scaled_category_budget(index: usize, category: u64, asked: u64, own: u64) -> u64 {
+    if own == 0 || asked >= own {
+        return category;
     }
+    // Small mandatory categories (<= 16 MiB: world map, core UI/animations) stay 100% native.
+    if index != 0 && category <= KEEP_CATEGORY_AT_OR_UNDER {
+        return category;
+    }
+    let uniform = ((u128::from(category) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
+    if index == 0 {
+        // Category 0 (streamed textures): scale proportionally so the title's priority fitter
+        // thins distant mipmaps cleanly before card VRAM overflows into shared RAM.
+        uniform.min(category)
+    } else {
+        // Non-texture categories (animations, vehicles, buildings, geometry): protect at >=62%
+        // of native budget so animations and nearby world geometry never disappear or pop in.
+        let floor_62 = ((u128::from(category) * 62 / 100) as u64) & !0xFFFF;
+        uniform.max(floor_62).min(category)
+    }
+}
+
+/// Lowers per-category soft targets while preserving the title's native total pool (`t.budget`)
+/// so mandatory loads (animations, required models, map, phone, scripts) are never refused.
+unsafe fn scale_categories(t: &Title, asked: u64) -> Option<[[u64; 2]; CATEGORIES]> {
+    // SAFETY: the title's init thread is paused inside pager open before any streaming worker runs.
+    let own = unsafe { (t.budget as *const u64).read_volatile() };
+    if asked == 0 || own == 0 || asked >= own {
+        return None;
+    }
+    let mut categories = [[0u64; 2]; CATEGORIES];
+    for (i, c) in categories.iter_mut().enumerate() {
+        let at = (t.categories + i * 8) as *mut u64;
+        // SAFETY: ten 8-byte category budgets in live title image, init is paused.
+        unsafe {
+            c[0] = at.read_volatile();
+            c[1] = scaled_category_budget(i, c[0], asked, own);
+            at.write_volatile(c[1]);
+        }
+    }
+    Some(categories)
 }
 
 fn lower_budget() {
     let asked = ASKED.load(Relaxed) & !0xFFFF;
-    let from = if asked != 0 { BUDGET_ASKED } else { BUDGET_AUTO };
     let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
@@ -288,34 +300,20 @@ fn lower_budget() {
         tracing::warn!(
             asked_mb = asked >> 20,
             title_mb = own >> 20,
-            "streamed memory: the budget asked for ({}) is not below the title's, which stays",
+            "streamed memory: the category target ({}) is not below the native pool; category budgets stay unchanged",
             source
         );
         return;
     }
-    let mut categories = [[0u64; 2]; CATEGORIES];
-    for (i, c) in categories.iter_mut().enumerate() {
-        let at = (t.categories + i * 8) as *mut u64;
-        // SAFETY: the title's ten budgets, eight bytes each, in its mapped
-        // image; its init thread is in the pager's init and nothing reads
-        // them before a hand-out.
-        unsafe {
-            c[0] = at.read_volatile();
-            c[1] = scaled_category_budget(c[0], asked, own);
-            at.write_volatile(c[1]);
-        }
-    }
-    // SAFETY: the title's pool budget, as above.
-    unsafe { (t.budget as *mut u64).write_volatile(asked) };
-    BUDGET_FROM.store(from, Relaxed);
-    if from == BUDGET_AUTO {
-        let arena = (ARENA[1].load(Relaxed) as u64) & !0xFFFF;
-        ELASTIC_MOST.store(own.min(arena).max(asked), Relaxed);
-        ELASTIC_BASE.store(asked, Relaxed);
-    }
+    // Keep the native total pool intact (do NOT lower `t.budget`) so required loads
+    // such as animations, map and phone assets are never refused or crash TileHeap.
+    // SAFETY: title init is paused in `open` before any hand-out.
+    let Some(categories) = (unsafe { scale_categories(t, asked) }) else {
+        return;
+    };
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
-        "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
+        "streamed memory: native total pool stays {} MB; category target {} MB ({}), category budgets from {} MB to {} MB",
         own >> 20,
         asked >> 20,
         source,
@@ -1761,20 +1759,15 @@ mod tests {
     #[test]
     fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {
         const MIB: u64 = 1 << 20;
-        // An asked-for budget always stands, whatever the card.
+        // An asked-for category target always stands, whatever the card.
         assert_eq!(auto_stream_budget(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
         assert_eq!(auto_stream_budget(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
         // No ask: a third of the smaller of process budget and the adapter's
         // physical memory, gated on the physical size being under 10 GiB.
         assert_eq!(auto_stream_budget(0, 9 << 30, 9 << 30), ((9 << 30) / 3) & !0xFFFF);
-        // A third under the floor is raised to it: a 6–8 GB card's process
-        // budget would give <= 2730 MB, raised to AUTO_FLOOR; an asked-for
-        // budget under it still stands.
-        assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), AUTO_FLOOR);
-        assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30), AUTO_FLOOR);
-        assert_eq!(auto_stream_budget(0, 5226 * MIB, 6 << 30), AUTO_FLOOR);
+        assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
+        assert_eq!(auto_stream_budget(0, 5152 * MIB, 6 << 30), ((5152 * MIB) / 3) & !0xFFFF);
         assert_eq!(auto_stream_budget(1500 * MIB, 5226 * MIB, 6 << 30), 1500 * MIB);
-        assert_eq!(AUTO_FLOOR & 0xFFFF, 0);
         // A larger adapter whose process budget currently sits below the
         // gate (pressure, or a low --card-budget) is not a small card.
         assert_eq!(auto_stream_budget(0, 8 << 30, 16 << 30), 0);
@@ -1785,6 +1778,22 @@ mod tests {
         assert_eq!(auto_stream_budget(0, 16 << 30, 16 << 30), 0);
         assert_eq!(auto_stream_budget(0, 0, 0), 0);
         assert_eq!(auto_stream_budget(0, 8 << 30, 0), 0);
+    }
+
+    #[test]
+    fn category_scaling_preserves_native_pool_and_protects_non_texture_categories() {
+        const MIB: u64 = 1 << 20;
+        let own = 4000 * MIB;
+        let asked = 1717 * MIB;
+        // Category 0 (textures) scales proportionally.
+        let tex = scaled_category_budget(0, 1000 * MIB, asked, own);
+        assert!(tex < 450 * MIB && tex > 400 * MIB, "tex={tex}");
+        // Non-texture category (animations/geometry) is protected at >= 62% of native.
+        let anim = scaled_category_budget(1, 500 * MIB, asked, own);
+        assert_eq!(anim, (500 * MIB * 62 / 100) & !0xFFFF);
+        // Small mandatory category (<= 16 MiB) stays 100% native.
+        let map = scaled_category_budget(2, 12 * MIB, asked, own);
+        assert_eq!(map, 12 * MIB);
     }
 
     fn refused(budget: u64, budget_bytes: u64, room: u64, room_bytes: u64) -> Refused {

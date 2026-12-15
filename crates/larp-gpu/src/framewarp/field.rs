@@ -4,6 +4,8 @@
 //! any depth. There is no depth SRV, inverse search or per-frame descriptor edit.
 
 use std::mem::ManuallyDrop;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -123,6 +125,7 @@ pub(crate) struct Field {
     heap: ID3D12DescriptorHeap,
     root: ID3D12RootSignature,
     pipeline: ID3D12PipelineState,
+    last_identity: Arc<AtomicBool>,
 }
 
 impl Field {
@@ -260,6 +263,7 @@ impl Field {
                 heap,
                 root,
                 pipeline,
+                last_identity: Arc::new(AtomicBool::new(false)),
             })
         }
     }
@@ -275,6 +279,15 @@ impl Field {
         let Some(cb) = constants(rendered, target, self.size, mvec_scale) else {
             return false;
         };
+        // Skip redundant zero-fill barriers & compute dispatch on consecutive still-camera frames.
+        if cb.identity != 0 {
+            if self.last_identity.load(Ordering::Relaxed) {
+                return true;
+            }
+            self.last_identity.store(true, Ordering::Relaxed);
+        } else {
+            self.last_identity.store(false, Ordering::Relaxed);
+        }
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         // SAFETY: the presenter's open list and live, immutable views. Root
         // constants are copied by value. The resource returns to its tagged state.

@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey <span class="edition-pill" id="edition-pill">NVIDIA</span></div>
-          <div class="brand-ver" id="brand-ver">v0.6.5</div>
+          <div class="brand-ver" id="brand-ver">v0.6.6</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -597,6 +597,16 @@
                     <option value="2.5">2.5°</option>
                     <option value="3.0">3.0°</option>
                     <option value="4.0">4.0° (Max)</option>
+                  </select>
+                </div>
+                <div class="form-row" data-edition="nvidia" id="row-frame-warp-edge-pad">
+                  <label class="field-label">Frame Warp Margin <span class="badge-beta">BETA</span> <button type="button" class="info-btn" data-info="frame_warp_edge_pad">i</button></label>
+                  <select id="cfg-frame-warp-edge-pad" class="select-input">
+                    <option value="auto">Auto (VRAM-Aware · Recommended)</option>
+                    <option value="0">0 px (Fastest · 6 GB VRAM)</option>
+                    <option value="32">32 px (Light Mirror)</option>
+                    <option value="48">48 px (Balanced · 8 GB)</option>
+                    <option value="96">96 px (Full Mirror · 12 GB+)</option>
                   </select>
                 </div>
               </div>
@@ -1316,7 +1326,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.6.5</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.6.6</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

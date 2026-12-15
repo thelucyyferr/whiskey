@@ -211,6 +211,8 @@ struct WhiskeyConfig {
     frame_warp: bool,
     #[serde(default = "default_frame_warp_reach")]
     frame_warp_reach: String,
+    #[serde(default = "default_frame_warp_edge_pad")]
+    frame_warp_edge_pad: String,
     #[serde(default)]
     amd_rt_min_preset: bool,
 
@@ -287,6 +289,7 @@ struct WhiskeyConfig {
 fn default_dstorage_cache() -> String { "Auto".into() }
 fn default_pipeline_workers() -> String { "Auto".into() }
 fn default_frame_warp_reach() -> String { "1.9".into() }
+fn default_frame_warp_edge_pad() -> String { "auto".into() }
 
 impl Default for WhiskeyConfig {
     fn default() -> Self {
@@ -335,6 +338,7 @@ impl Default for WhiskeyConfig {
             mfg_unlocker: false,
             frame_warp: false,
             frame_warp_reach: "1.9".into(),
+            frame_warp_edge_pad: "auto".into(),
             amd_rt_min_preset: false,
 
             controls_mode: "auto".into(),
@@ -1702,6 +1706,10 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         cmd.env("LARP_FRAME_WARP", "1");
         if !cfg.frame_warp_reach.trim().is_empty() {
             cmd.env("LARP_FRAME_WARP_MAX_DEG", cfg.frame_warp_reach.trim());
+        }
+        let ep = cfg.frame_warp_edge_pad.trim();
+        if !ep.is_empty() && !ep.eq_ignore_ascii_case("auto") {
+            cmd.env("LARP_FRAME_WARP_EDGE_PAD", ep);
         }
     }
 

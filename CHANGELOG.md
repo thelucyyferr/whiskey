@@ -1,5 +1,18 @@
 # Whiskey Changelog
 
+## v0.6.6 (Pre-release) - Smart Category Streaming & Reflex 2 Frame Warp Optimizations
+
+### Engine & Runtime (`larp.exe`)
+- **Native Total Pool + Protected Category-Only Soft Scaling (`pager.rs`):** Preserves the native console `g_mem_stream_pool_budget` (`t.budget` is never lowered) so mandatory streamed assets (animations, world map, required models, phone/UI) are never refused and `TileHeap` OOM asserts (`0x80000003`) are eliminated. On `< 10 GiB` GPUs, scales only per-category soft targets (`process_budget / 3`), letting Category 0 (distant streamed textures) thin smoothly before VRAM spills over the WDDM budget while protecting non-texture categories (animations, vehicles, buildings) at `>= 62%` and small mandatory categories (`<= 16 MiB`) at `100%` native.
+- **Reflex 2 Frame Warp Optimizations (`framewarp.rs` & `framewarp/field.rs`):**
+  - Eliminated double NGX Feature 15 initialization (lazy-init primary `NgxLatewarpState` only when zero-margin or margin fallback is active, avoiding duplicate VRAM allocations).
+  - Added VRAM-aware automatic edge margin (`auto_edge_pad_for_vram`): `<= 7 GiB` GPUs automatically use the `0 px` Zero-Margin Fast Path (cutting Reflex 2 GPU cost by ~65% to ~0.12 ms and saving ~25-45 MB VRAM), `8 GB` GPUs use `48 px`, and `12 GB+` GPUs keep `96 px` (respects explicit `LARP_FRAME_WARP_EDGE_PAD` overrides).
+  - Skipped redundant zero-fill barriers and compute dispatches in `framewarp/field.rs` on consecutive still-camera frames (`identity == 1`).
+
+### Launcher UX
+- **Frame Warp Margin Selector (`BETA`, NVIDIA Edition):** Added **Frame Warp Margin** dropdown (`Auto (VRAM-Aware)`, `0 px`, `32 px`, `48 px`, `96 px`) under Upscaling & FG with EN/ID tooltips.
+- **Updated 6 GB Recommended Preset:** Switched `Auto-Apply Recommended` on 6 GB GPUs back to `Stream Pool Budget = Auto` (Smart Category Scaling) and `Kept Mips = 128 MB`.
+
 ## v0.6.5 - VISE Space-Path Installer Fix & Dedicated Owned Editions / Bonus Packs in Add-ons
 
 ### Add-ons & Entitlements

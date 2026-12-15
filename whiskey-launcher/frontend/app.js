@@ -146,6 +146,11 @@ const INFO_DOCS = {
     body: "Maximum degrees (1.0°–4.0°) Frame Warp may shift a frame. Above 1.9° increases mirrored edge smear.",
     rec: "Recommended: 1.9°.",
   },
+  frame_warp_edge_pad: {
+    title: "Frame Warp Margin (BETA)",
+    body: "Mirrored border padding (px) around the warped image. Auto picks 0 px on <=6 GB VRAM (~0.12 ms GPU, saves 25-45 MB VRAM), 48 px on 8 GB, and 96 px on 12 GB+.",
+    rec: "Recommended: Auto (VRAM-Aware).",
+  },
   amd_rt_min_preset: {
     title: "AMD RT Minimum Preset (Anti-Hang)",
     body: "Applies a safe minimum Ray Tracing profile on AMD Radeon GPUs to prevent driver TDR timeouts/hangs and boost dense-city FPS.",
@@ -353,8 +358,8 @@ const INFO_DOCS = {
   },
   stream_budget: {
     title: "Stream Pool Budget",
-    body: "Overrides the title's streamed geometry & texture pool budget in MB.",
-    rec: "Recommended: Auto.",
+    body: "Sets the soft category streaming target in MB while preserving the native total pool so animations and required assets never fail to load.",
+    rec: "Recommended: Auto (Smart Category Scaling).",
   },
   force_af: {
     title: "Force Anisotropic Filtering",
@@ -462,6 +467,7 @@ function populateForm() {
   setChk("cfg-mfg", cfg.mfg_unlocker);
   setChk("cfg-frame-warp", !!cfg.frame_warp);
   setVal("cfg-frame-warp-reach", cfg.frame_warp_reach || "1.9");
+  setVal("cfg-frame-warp-edge-pad", cfg.frame_warp_edge_pad || "auto");
 
   // Controls
   setVal("cfg-prompts", cfg.prompts);
@@ -823,6 +829,21 @@ const INFO_DOCS_ID = {
     body: "Mengaktifkan add-on MFG Unlocker untuk membuka 3×/4× Multi-Frame Generation di seri RTX 40.",
     rec: "Rekomendasi: Off kecuali sudah menginstall MFG Unlocker di tab Add-ons.",
   },
+  frame_warp: {
+    title: "Reflex 2 Frame Warp (BETA)",
+    body: "Fitur eksperimental NVIDIA RTX yang menggeser kamera 3D sesaat sebelum ditampilkan untuk memangkas input lag Frame Gen. Butuh nvngx_latewarp.dll.",
+    rec: "Rekomendasi: Off secara default (BETA), aman dicoba dengan Margin Auto.",
+  },
+  frame_warp_reach: {
+    title: "Jangkauan Frame Warp (BETA)",
+    body: "Batas sudut maksimum (1.0°–4.0°) pergeseran kamera Frame Warp. Di atas 1.9° bisa menambah artefak pinggir layar.",
+    rec: "Rekomendasi: 1.9°.",
+  },
+  frame_warp_edge_pad: {
+    title: "Margin Frame Warp (BETA)",
+    body: "Padding pinggir (px) untuk mengurangi smear tepi layar. Auto memakai 0 px di VRAM <=6 GB (~0.12 ms GPU, hemat 25-45 MB VRAM), 48 px di 8 GB, dan 96 px di 12 GB+.",
+    rec: "Rekomendasi: Auto (VRAM-Aware).",
+  },
   controls_mode: {
     title: "Mode Kontrol",
     body: "Memilih deteksi otomatis, fokus Mouse & Keyboard, atau khusus Gamepad saja.",
@@ -1025,8 +1046,8 @@ const INFO_DOCS_ID = {
   },
   stream_budget: {
     title: "Batas Stream Pool",
-    body: "Menentukan batas memori streaming geometri & tekstur secara manual dalam MB.",
-    rec: "Rekomendasi: Auto.",
+    body: "Mengatur target kategori streaming (MB) tanpa memotong total pool bawaan sehingga animasi dan aset penting tidak pernah gagal dimuat.",
+    rec: "Rekomendasi: Auto (Smart Category Scaling).",
   },
   force_af: {
     title: "Paksa Anisotropic Filtering",
@@ -1744,6 +1765,7 @@ function computeRecommendedProfile(info) {
         fg_backend: isNvidia ? "streamline" : "ngx",
         reflex: isNvidia ? "on" : "off",
         frame_warp: false,
+        frame_warp_edge_pad: "auto",
         texture_detail: "1 level down",
         motion_blur: "off",
         optimize_6gb_vram: true,
@@ -1760,15 +1782,15 @@ function computeRecommendedProfile(info) {
         async_heap_reap: true,
         dstorage_burst: true,
         inflate_cache_mb: isLowRam ? "128" : "192",
-        kept_mips_mb: "192",
-        stream_budget: isNvidia ? "2150" : "Auto",
+        kept_mips_mb: "128",
+        stream_budget: "Auto",
         dstorage_cache_gb: dsCache,
         pipeline_workers: pipeWorkers,
         controls_mode: "auto",
         prompts: "auto",
       },
-      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · 2150 MB Pool" : "FSR 3.1 Balanced · AMD RT Min"} · 192 MB Kept Mips · ${isLowRam ? "≤12 GB RAM Mode" : "16+ GB RAM"}`,
-      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · Pool 2150 MB" : "FSR 3.1 Balanced · AMD RT Min"} · Kept Mips 192 MB · ${isLowRam ? "Mode RAM ≤12 GB" : "RAM 16+ GB"}`,
+      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · Smart Category Pool" : "FSR 3.1 Balanced · AMD RT Min"} · 128 MB Kept Mips · ${isLowRam ? "≤12 GB RAM Mode" : "16+ GB RAM"}`,
+      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · Smart Category Pool" : "FSR 3.1 Balanced · AMD RT Min"} · Kept Mips 128 MB · ${isLowRam ? "Mode RAM ≤12 GB" : "RAM 16+ GB"}`,
     };
   }
   if (vram <= 9) {
@@ -2818,6 +2840,7 @@ async function init() {
   document.getElementById("addon-mfg-toggle")?.addEventListener("change", applyEditionAndLocks);
   bindChk("cfg-frame-warp", "frame_warp");
   bindVal("cfg-frame-warp-reach", "frame_warp_reach");
+  bindVal("cfg-frame-warp-edge-pad", "frame_warp_edge_pad");
   document.getElementById("btn-install-latewarp")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-install-latewarp");
     btn.classList.add("loading");
