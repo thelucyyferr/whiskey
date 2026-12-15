@@ -21,19 +21,18 @@ jobs:
           workspaces: whiskey-launcher/src-tauri
           key: launcher
 
-      - name: Build Whiskey Tauri Launcher
+      - name: Build Whiskey NVIDIA & AMD Launchers
         shell: pwsh
         working-directory: whiskey-launcher/src-tauri
-        run: cargo build --release
-
-      - name: Stage Whiskey.exe
-        shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item whiskey-launcher/src-tauri/target/release/whiskey-launcher.exe dist/Whiskey.exe
+          New-Item -ItemType Directory -Force -Path dist-editions | Out-Null
+          cargo build --release --no-default-features --features edition-nvidia
+          Copy-Item target/release/whiskey-launcher.exe dist-editions/Whiskey-NVIDIA.exe -Force
+          cargo build --release --no-default-features --features edition-amd
+          Copy-Item target/release/whiskey-launcher.exe dist-editions/Whiskey-AMD.exe -Force
 
-      - name: Upload Whiskey.exe
+      - name: Upload Whiskey Launchers (NVIDIA + AMD)
         uses: actions/upload-artifact@v4
         with:
-          name: whiskey-launcher-bin
-          path: dist/Whiskey.exe
+          name: whiskey-launcher-bins
+          path: whiskey-launcher/src-tauri/dist-editions/*.exe
