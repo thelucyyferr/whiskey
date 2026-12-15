@@ -58,6 +58,7 @@ jobs:
           cargo test -p larp-gpu --lib kept_cap_tests
           cargo test -p larp-gpu --lib framewarp::tests
           cargo test -p larp-gpu --lib pager::tests
+          cargo test -p larp-gpu --lib cardmem::tests
 
       - name: Build Whiskey larp.exe (x86-64-v3)
         shell: pwsh

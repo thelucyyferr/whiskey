@@ -307,6 +307,10 @@ pub(crate) struct Pressure {
     /// Frames in a row under pressure, and calm.
     hot: u32,
     calm: u32,
+    /// Frames in a row at `CARD_OVER_MOST` while raw VRAM exceeds `budget + HARD_GUARD`.
+    hard_over: u32,
+    /// Whether level 3 was entered via sustained hard VRAM overflow (holds until under target).
+    card_escalated: bool,
     /// Lowerings undone soon after, which lengthen the calm asked for.
     bounces: u32,
     /// Frames since the last lowering (saturating).
@@ -322,12 +326,18 @@ pub(crate) struct Sample {
     pub(crate) pool_milli: u64,
     /// The card's use is past the layer's target.
     pub(crate) card_over: bool,
+    /// Raw VRAM exceeds `budget + HARD_GUARD` on a `< 10 GiB` card with FG active.
+    pub(crate) card_hard_over: bool,
 }
 
 pub(crate) const MOST_PRESSURE: u32 = 4;
 /// The most the card past its target raises the pressure to (far and middle
 /// bands thinned, the nearest whole).
 const CARD_OVER_MOST: u32 = 2;
+/// Sustained hard over-budget escalation cap: `[2, 2, 1, 0]` (nearest band stays full;
+/// level 4 stays strictly refusal-only).
+const CARD_HARD_OVER_MOST: u32 = 3;
+const HARD_OVER_ESCALATE_FRAMES: u32 = 300;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
 /// Fast recovery from emergency levels (`> CARD_OVER_MOST`) once refusals
@@ -363,7 +373,15 @@ impl Default for Pressure {
 
 impl Pressure {
     /// At level 0, with no lowering behind it.
-    const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
+    const NEW: Pressure = Pressure {
+        level: 0,
+        hot: 0,
+        calm: 0,
+        hard_over: 0,
+        card_escalated: false,
+        bounces: 0,
+        since_lower: u32::MAX,
+    };
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
@@ -376,6 +394,7 @@ impl Pressure {
         let pressed = s.refused > 0 || card_pressed;
         if pressed {
             self.calm = 0;
+            self.hard_over = 0;
             self.hot += 1;
             if self.hot >= RAISE_FRAMES && self.level < MOST_PRESSURE {
                 self.hot = 0;
@@ -388,14 +407,38 @@ impl Pressure {
             return None;
         }
         self.hot = 0;
-        // Above CARD_OVER_MOST (3-4), recover back toward CARD_OVER_MOST once
-        // refusals cease even if the streaming pool stays near 95-99% full.
+        // Sustained hard over-budget (> budget + HARD_GUARD for ~10s) at level 2
+        // escalates once to level 3 ([2, 2, 1, 0]: keeps nearest textures full,
+        // trims far/mid bands) to pull VRAM back under WDDM paging. Level 4 stays
+        // strictly refusal-only.
+        if self.level == CARD_OVER_MOST && s.card_hard_over {
+            self.calm = 0;
+            self.hard_over += 1;
+            if self.hard_over >= HARD_OVER_ESCALATE_FRAMES {
+                self.hard_over = 0;
+                self.level = CARD_HARD_OVER_MOST;
+                self.card_escalated = true;
+                return Some(self.level);
+            }
+            return None;
+        }
+        self.hard_over = 0;
+        // Above CARD_OVER_MOST (3-4): hold level 3 while VRAM is still over
+        // target after a hard-over escalation (prevents 2<->3 oscillation),
+        // otherwise recover quickly back toward CARD_OVER_MOST once refusals cease.
         if self.level > CARD_OVER_MOST {
+            if self.level == CARD_HARD_OVER_MOST && (s.card_hard_over || (self.card_escalated && s.card_over)) {
+                self.calm = 0;
+                return None;
+            }
             self.calm += 1;
             if self.calm >= LOWER_EMERGENCY_FRAMES {
                 self.calm = 0;
                 self.level -= 1;
                 self.since_lower = 0;
+                if self.level <= CARD_OVER_MOST {
+                    self.card_escalated = false;
+                }
                 return Some(self.level);
             }
             return None;
@@ -439,12 +482,16 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let card_over = figures().is_some_and(|f| effective_used(f) > f.target());
+    let (card_over, card_hard_over) = figures().map_or((false, false), |f| {
+        let over = effective_used(f) > f.target();
+        let hard = f.budget < SHARE_UNDER && fg_active() && f.used > f.budget.saturating_add(HARD_GUARD);
+        (over, hard)
+    });
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over }) {
+    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_hard_over }) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -452,6 +499,7 @@ pub(crate) fn pressure_tick(frame: u64) {
             budget_mb = budget >> 20,
             refused,
             card_over,
+            card_hard_over,
             "streaming pressure: far streamed textures thinned to level {level} of {MOST_PRESSURE} (0: as the title \
              chooses); the nearest keep their detail longest"
         );
@@ -593,15 +641,32 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
     f.used + grown + bytes <= f.target()
 }
 
+/// Hidden VRAM headroom reserved for Streamline/NGX Frame Generation buffers
+/// and inputs on `< 10 GiB` cards when FG is active.
+const FG_PLACEMENT_ROOM: u64 = 512 << 20;
+const TIGHT_CARD_BUDGET: u64 = 6500 << 20;
+
+fn fg_active() -> bool {
+    crate::dlssfg::generated_each() > 0 || crate::dlssfg::asked_count() > 0 || crate::slfg::live()
+}
+
+fn placement_cap(budget: u64, fg_on: bool) -> u64 {
+    if !fg_on || budget >= SHARE_UNDER {
+        return budget / 10 * 8;
+    }
+    let share_num = if budget < TIGHT_CARD_BUDGET { 7 } else { 8 };
+    (budget / 10 * share_num).saturating_sub(FG_PLACEMENT_ROOM)
+}
+
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
-/// With no figures, it may. What was allowed since the frame's look is
-/// counted with the use: a load makes many copies between two looks.
+/// under four fifths of the budget (or 70%/80% minus [`FG_PLACEMENT_ROOM`]
+/// on `< 10 GiB` cards with Frame Generation active so hidden Streamline/NGX
+/// buffers do not push local VRAM over the WDDM budget).
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    let cap = placement_cap(f.budget, fg_active());
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= cap;
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
@@ -723,8 +788,8 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 mod tests {
     use super::*;
 
-    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false };
-    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false };
+    const PRESSED: Sample = Sample { refused: 1000, pool_milli: 1000, card_over: false, card_hard_over: false };
+    const CALM: Sample = Sample { refused: 0, pool_milli: 700, card_over: false, card_hard_over: false };
 
     fn run(p: &mut Pressure, s: Sample, frames: u32) -> Vec<u32> {
         (0..frames).filter_map(|_| p.step(s)).collect()
@@ -770,7 +835,10 @@ mod tests {
     fn a_card_with_room_is_never_thinned() {
         let mut p = Pressure::default();
         assert!(run(&mut p, CALM, 10_000).is_empty());
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false }, 10_000).is_empty());
+        assert!(
+            run(&mut p, Sample { refused: 0, pool_milli: 950, card_over: false, card_hard_over: false }, 10_000)
+                .is_empty()
+        );
         assert_eq!(p.level, 0);
     }
 
@@ -782,31 +850,73 @@ mod tests {
         assert!(run(&mut p, PRESSED, 1000).is_empty());
         // Above CARD_OVER_MOST, recovers quickly back to CARD_OVER_MOST once refusals stop.
         assert_eq!(
-            run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false }, LOWER_EMERGENCY_FRAMES * 2),
+            run(
+                &mut p,
+                Sample { refused: 0, pool_milli: 990, card_over: false, card_hard_over: false },
+                LOWER_EMERGENCY_FRAMES * 2,
+            ),
             [3, 2]
         );
         // At CARD_OVER_MOST, a full pool that takes what it asks for holds the level.
-        assert!(run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false }, 10_000).is_empty());
+        assert!(
+            run(&mut p, Sample { refused: 0, pool_milli: 990, card_over: false, card_hard_over: false }, 10_000)
+                .is_empty()
+        );
         assert_eq!(run(&mut p, CALM, LOWER_FRAMES - 1), Vec::<u32>::new());
         assert_eq!(run(&mut p, CALM, 1), [1]);
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
-        assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true }, RAISE_FRAMES), [1]);
+        assert_eq!(
+            run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: false }, RAISE_FRAMES),
+            [1]
+        );
     }
 
     #[test]
     fn the_card_past_its_target_thins_far_bands_only_and_holds() {
-        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true };
+        const OVER: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_hard_over: false };
         let mut p = Pressure::default();
         // Raised to the card's most and held there, however long.
         assert_eq!(run(&mut p, OVER, 100_000), (1..=CARD_OVER_MOST).collect::<Vec<_>>());
         // Refusals raise past it; the card past its target alone then
         // lowers back to its most, not below.
-        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true };
+        let hot = Sample { refused: 5, pool_milli: 1000, card_over: true, card_hard_over: false };
         assert_eq!(run(&mut p, hot, RAISE_FRAMES * 2), [3, 4]);
         let levels = run(&mut p, OVER, 1_000_000);
         assert_eq!(levels.last(), Some(&CARD_OVER_MOST));
         assert!(levels.iter().all(|&l| l >= CARD_OVER_MOST));
+    }
+
+    #[test]
+    fn sustained_hard_over_escalates_to_level_3_and_recovers_below_target() {
+        const HARD: Sample = Sample { refused: 0, pool_milli: 750, card_over: true, card_hard_over: true };
+        const MILD: Sample = Sample { refused: 0, pool_milli: 750, card_over: true, card_hard_over: false };
+        let mut p = Pressure::default();
+        // First reaches level 2 normally.
+        assert_eq!(run(&mut p, HARD, RAISE_FRAMES * CARD_OVER_MOST), [1, 2]);
+        // Holds level 2 until HARD_OVER_ESCALATE_FRAMES consecutive hard-over frames pass.
+        assert!(run(&mut p, HARD, HARD_OVER_ESCALATE_FRAMES - 1).is_empty());
+        assert_eq!(run(&mut p, HARD, 1), [3]);
+        // Never raises to level 4 without refusals, and holds level 3 while still over target.
+        assert!(run(&mut p, HARD, 10_000).is_empty());
+        assert!(run(&mut p, MILD, 10_000).is_empty());
+        assert_eq!(p.level, 3);
+        // Once under target (`card_over: false`), recovers cleanly from 3 -> 2 in LOWER_EMERGENCY_FRAMES.
+        assert!(run(&mut p, CALM, LOWER_EMERGENCY_FRAMES - 1).is_empty());
+        assert_eq!(run(&mut p, CALM, 1), [2]);
+    }
+
+    #[test]
+    fn placement_cap_reserves_fg_headroom_only_on_small_cards_with_fg() {
+        const MB: u64 = 1 << 20;
+        // 6 GB card (5152 MB budget) with FG on: 70% - 512 MB.
+        assert_eq!(placement_cap(5152 * MB, true), (5152 * MB / 10 * 7) - FG_PLACEMENT_ROOM);
+        // 6 GB card with FG off: stock 80%.
+        assert_eq!(placement_cap(5152 * MB, false), 5152 * MB / 10 * 8);
+        // 8 GB card (7300 MB budget) with FG on: 80% - 512 MB.
+        assert_eq!(placement_cap(7300 * MB, true), (7300 * MB / 10 * 8) - FG_PLACEMENT_ROOM);
+        // 12 GB+ card (>= 10 GiB budget) with FG on: stock 80%.
+        assert_eq!(placement_cap(11_000 * MB, true), 11_000 * MB / 10 * 8);
     }
 
     #[test]
