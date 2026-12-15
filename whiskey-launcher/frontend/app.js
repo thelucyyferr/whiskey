@@ -281,6 +281,11 @@ const INFO_DOCS = {
     body: "Spawns 2 additional low-priority DirectStorage worker threads alongside Whiskey's 2× faster SIMD BCPack decoder to accelerate texture & world streaming when entering dense districts.",
     rec: "Optional: Great on 8+ thread CPUs with NVMe SSDs.",
   },
+  unlock_dlc: {
+    title: "Ultimate Edition & Vice Pack Unlock (WHISKEY_UNLOCK_DLC)",
+    body: "Grants durable store entitlements so Ultimate Edition & Vice Pack bonus content is unlocked out of the box.",
+    rec: "Recommended: On.",
+  },
   optimize_6gb_vram: {
     title: "6 GB VRAM Optimization",
     body: "Activates Tier-A ray tracing & roughness trims to prevent VRAM overflow on 6 GB GPUs.",
@@ -471,6 +476,7 @@ function populateForm() {
   setChk("cfg-sl-vram-guard", cfg.streamline_vram_guard !== false);
   setChk("cfg-async-heap-reap", !!cfg.async_heap_reap);
   setChk("cfg-dstorage-burst", !!cfg.dstorage_burst);
+  setChk("cfg-unlock-dlc", cfg.unlock_dlc !== false);
   setChk("cfg-12gb", cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb);
   setVal("cfg-kept-mips", cfg.kept_mips_mb);
@@ -853,6 +859,11 @@ const INFO_DOCS_ID = {
     title: "DirectStorage Burst Unpack (+2 Workers)",
     body: "Menambah 2 worker dekompresi tekstur SIMD prioritas rendah untuk mempercepat loading aset kota saat melaju kencang.",
     rec: "Opsional: Cocok untuk CPU 8+ thread dengan SSD NVMe.",
+  },
+  unlock_dlc: {
+    title: "Ultimate Edition & Vice Pack Unlock",
+    body: "Membuka akses konten bonus Ultimate Edition & Vice Pack secara otomatis saat game dijalankan.",
+    rec: "Rekomendasi: On.",
   },
   optimize_6gb_vram: {
     title: "Optimasi 6 GB VRAM",
@@ -1499,6 +1510,25 @@ async function refreshSystemInfo() {
   document.getElementById("stat-disk").textContent = `C: ${info.c_free_gb} GB · D: ${info.d_free_gb} GB`;
 
   document.getElementById("alert-pf").hidden = info.pagefile_gb >= 12.0;
+  if (info.running_from_zip && !sessionStorage.getItem("whiskey_zip_warned")) {
+    sessionStorage.setItem("whiskey_zip_warned", "1");
+    showToast(
+      cfg.ui_lang === "id"
+        ? "Whiskey dibuka langsung dari dalam ZIP! Extract All dulu ke folder SSD agar bin\\larp.exe & shader-replace terbaca."
+        : "Whiskey is running from inside a ZIP archive! Extract All to an SSD folder first.",
+      8000
+    );
+  }
+  const heapCheck = (info.checks || []).find((c) => c.id === "shader_heap");
+  if (heapCheck && heapCheck.status !== "ok" && !sessionStorage.getItem("whiskey_heap_prompted")) {
+    sessionStorage.setItem("whiskey_heap_prompted", "1");
+    showToast(
+      cfg.ui_lang === "id"
+        ? "Tip: Buka tab System → klik 'Set 1024 MiB' untuk NVIDIA 1 GB Shader Heap biar loading & FPS jauh lebih kenceng!"
+        : "Tip: Open System tab → click 'Set 1024 MiB' for NVIDIA 1 GB Shader Heap to boost FPS & shader loading!",
+      7000
+    );
+  }
   document.getElementById("hero-subtitle").textContent = info.game_found && info.larp_found
     ? `Tuned for ${info.gpu_vram_gb} GB VRAM & ${info.ram_total_gb} GB RAM · ${info.cpu_threads} Threads`
     : "Check Game & Folders to verify game_scarlett_master.exe and bin\\larp.exe";
@@ -2472,6 +2502,7 @@ async function init() {
   bindChk("cfg-sl-vram-guard", "streamline_vram_guard");
   bindChk("cfg-async-heap-reap", "async_heap_reap");
   bindChk("cfg-dstorage-burst", "dstorage_burst");
+  bindChk("cfg-unlock-dlc", "unlock_dlc");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");

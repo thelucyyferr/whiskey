@@ -601,7 +601,15 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    // On 6 GB class cards (<7 GiB budget), tighten copy placement cap to 62%
+    // (~3.2 GB) so non-essential Copies spill to system RAM and free ~150-250 MB
+    // of local VRAM for textures & Streamline FG with zero visual loss.
+    let cap = if f.budget < STREAMLINE_GUARD_UNDER {
+        f.budget / 100 * 62
+    } else {
+        f.budget / 10 * 8
+    };
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= cap;
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }

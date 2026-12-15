@@ -384,15 +384,18 @@
                   </div>
                 </div>
                 <div class="form-row">
-                  <label class="field-label">Exposure (EV) <button type="button" class="info-btn" data-info="exposure">i</button></label>
+                  <label class="field-label">Brightness / Exposure (EV) <button type="button" class="info-btn" data-info="exposure">i</button></label>
                   <select id="cfg-exposure" class="select-input">
                     <option value="default">Default (0.0 EV)</option>
-                    <option value="-1.0">-1.0 EV</option>
+                    <option value="-1.0">-1.0 EV (Darker)</option>
                     <option value="-0.5">-0.5 EV</option>
                     <option value="-0.25">-0.25 EV</option>
                     <option value="+0.25">+0.25 EV</option>
-                    <option value="+0.5">+0.5 EV</option>
-                    <option value="+1.0">+1.0 EV</option>
+                    <option value="+0.35">+0.35 EV (Slightly Brighter)</option>
+                    <option value="+0.5">+0.50 EV (Brighter Night)</option>
+                    <option value="+0.75">+0.75 EV (High Brightness)</option>
+                    <option value="+1.0">+1.00 EV (Very Bright)</option>
+                    <option value="+1.5">+1.50 EV (Max Brightness)</option>
                   </select>
                 </div>
               </div>
@@ -868,6 +871,13 @@
                     <small>Adds 2 extra low-priority SIMD texture unpack workers for faster city asset streaming at high speed.</small>
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-dstorage-burst" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row">
+                  <div>
+                    <span class="field-label">Ultimate Edition &amp; Vice Pack Unlock <button type="button" class="info-btn" data-info="unlock_dlc">i</button></span>
+                    <small>Unlocks durable Ultimate Edition &amp; Vice Pack entitlements automatically at launch.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-unlock-dlc" /><span class="slider"></span></label>
                 </div>
               </div>
 

@@ -146,10 +146,10 @@ fn config(sharpness: f32, width: u32, height: u32, hdr: bool) -> Config {
         if hdr { (32.0 / 1024.0, 1.5, 5.0, 0.3, 0.5) } else { (64.0 / 1024.0, 2.0, 10.0, 0.45, 0.9) };
     let (strength_min, strength_max, limit_min, limit_max) = if hdr {
         (
-            (0.4 + slider * min_scale * 1.1f32).max(0.0),
-            2.2 + slider * max_scale * 1.8,
-            (0.10 + slider * limit_scale * 0.28f32).max(0.06),
-            0.6 + slider * limit_scale * 0.6,
+            (0.35 + slider * min_scale * 0.9f32).max(0.0),
+            1.8 + slider * max_scale * 1.4,
+            (0.07 + slider * limit_scale * 0.18f32).clamp(0.04, 0.22),
+            (0.28 + slider * limit_scale * 0.35f32).clamp(0.16, 0.50),
         )
     } else {
         (

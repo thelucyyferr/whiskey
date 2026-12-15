@@ -141,18 +141,33 @@ extern "system" fn license_for_package_async(
     let ours = text(package).is_some_and(|p| p == xpackage::identifier());
     license_for(ours, block)
 }
-/// The user owns no durables: their licences are not valid.
+fn unlock_dlc_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WHISKEY_UNLOCK_DLC")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("store: Ultimate Edition & Vice Pack durable entitlements enabled (WHISKEY_UNLOCK_DLC=1)");
+        }
+        on
+    })
+}
+
+/// Durable entitlements: owned when `WHISKEY_UNLOCK_DLC=1`, otherwise unowned.
 extern "system" fn license_for_durables_async(
     _: This,
     _: Handle,
     store_id: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    let owned = unlock_dlc_enabled();
     tracing::debug!(
         store_id = text(store_id).unwrap_or_default(),
-        "store: durable not owned"
+        owned,
+        "store: durable license query"
     );
-    license_for(false, block)
+    license_for(owned, block)
 }
 extern "system" fn license_result(_: This, block: *mut AsyncBlock, out: *mut Handle) -> HRESULT {
     xasync::result(block, (&raw const LICENSE_CALL).cast(), out)

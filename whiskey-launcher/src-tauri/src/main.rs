@@ -130,6 +130,8 @@ struct WhiskeyConfig {
     async_heap_reap: bool,
     #[serde(default)]
     dstorage_burst: bool,
+    #[serde(default = "default_true")]
+    unlock_dlc: bool,
 
     // Advanced
     no_tearing: bool,
@@ -232,6 +234,7 @@ impl Default for WhiskeyConfig {
             streamline_vram_guard: true,
             async_heap_reap: false,
             dstorage_burst: false,
+            unlock_dlc: true,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -278,6 +281,7 @@ struct SystemInfo {
     game_found: bool,
     larp_found: bool,
     game_running: bool,
+    running_from_zip: bool,
     issues_count: usize,
     checks: Vec<SystemCheckItem>,
 }
@@ -554,11 +558,31 @@ fn save_config(cfg: WhiskeyConfig) -> ActionResult {
 }
 
 #[tauri::command]
-fn get_system_info(
+async fn get_system_info(
     game_dir: String,
     runtime_root: String,
     cache_dir: String,
-    state: State<AppState>,
+    state: State<'_, AppState>,
+) -> Result<SystemInfo, String> {
+    let saved_pid = state.game_pid.lock().ok().and_then(|g| *g);
+    let info = tauri::async_runtime::spawn_blocking(move || {
+        get_system_info_blocking(game_dir, runtime_root, cache_dir, saved_pid)
+    })
+    .await
+    .map_err(|e| format!("System check task failed: {e}"))?;
+    if !info.game_running {
+        if let Ok(mut guard) = state.game_pid.lock() {
+            *guard = None;
+        }
+    }
+    Ok(info)
+}
+
+fn get_system_info_blocking(
+    game_dir: String,
+    runtime_root: String,
+    cache_dir: String,
+    saved_pid: Option<u32>,
 ) -> SystemInfo {
     let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
     let larp_esc = larp_exe.to_string_lossy().replace('\'', "''");
@@ -666,21 +690,41 @@ if (Test-Path '{larp_esc}') {{
     let cache_size_mb = dir_size_bytes(&resolved_cache) / (1024 * 1024);
 
     let mut running = false;
-    if let Ok(mut guard) = state.game_pid.lock() {
-        if let Some(pid) = *guard {
-            let alive = run_ps(&format!(
-                "if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ '1' }} else {{ '0' }}"
-            ));
-            if alive == "1" {
-                running = true;
-            } else {
-                *guard = None;
-            }
+    if let Some(pid) = saved_pid {
+        let alive = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+            .unwrap_or(false);
+        if alive {
+            running = true;
         }
     }
 
+    let running_from_zip = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            let s = p.to_string_lossy().to_ascii_lowercase();
+            s.contains("\\appdata\\local\\temp\\")
+                || s.contains("\\temp\\rar$")
+                || s.contains("\\temp\\7zo")
+                || s.contains(".zip\\")
+        })
+        .unwrap_or(false);
+
     // Build rich System diagnostic checks
     let mut checks: Vec<SystemCheckItem> = Vec::new();
+    if running_from_zip {
+        checks.push(SystemCheckItem {
+            id: "zip_guard".into(),
+            title: "Running From Inside ZIP Archive".into(),
+            status: "problem".into(),
+            detail: "Whiskey was launched from a temporary ZIP preview folder. Extract the full archive (including bin\\) to an SSD folder like D:\\Whiskey first!".into(),
+            fix_action: None,
+            fix_label: None,
+        });
+    }
 
     checks.push(SystemCheckItem {
         id: "gpu_driver".into(),
@@ -909,24 +953,28 @@ if (Test-Path '{larp_esc}') {{
         game_found,
         larp_found,
         game_running: running,
+        running_from_zip,
         issues_count,
         checks,
     }
 }
 
 #[tauri::command]
-fn is_game_running(state: State<AppState>) -> bool {
-    let out = Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq larp.exe", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    let running = out
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .to_ascii_lowercase()
-                .contains("larp.exe")
-        })
-        .unwrap_or(false);
+async fn is_game_running(state: State<'_, AppState>) -> bool {
+    let running = tauri::async_runtime::spawn_blocking(|| {
+        Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq larp.exe", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .to_ascii_lowercase()
+                    .contains("larp.exe")
+            })
+            .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
     if !running {
         if let Ok(mut pid) = state.game_pid.lock() {
             *pid = None;
@@ -986,9 +1034,12 @@ fn open_in_explorer(path: String) -> ActionResult {
 }
 
 #[tauri::command]
-fn open_url(url: String) -> ActionResult {
+async fn open_url(url: String) -> ActionResult {
     let u = url.replace('\'', "''");
-    let _ = run_ps(&format!("Start-Process '{u}'"));
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        run_ps(&format!("Start-Process '{u}'"));
+    })
+    .await;
     ActionResult {
         ok: true,
         message: "Opened link in browser".into(),
@@ -1175,6 +1226,9 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.dstorage_burst {
         cmd.env("WHISKEY_DSTORAGE_BURST", "1");
     }
+    if cfg.unlock_dlc {
+        cmd.env("WHISKEY_UNLOCK_DLC", "1");
+    }
     if cfg.pipeline_workers != "Auto" {
         if let Ok(w) = cfg.pipeline_workers.trim().parse::<u32>() {
             cmd.env("LARP_PIPELINE_WORKERS", w.to_string());
@@ -1323,18 +1377,28 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
 }
 
 #[tauri::command]
-fn stop_game(state: State<AppState>) -> ActionResult {
-    let mut guard = state.game_pid.lock().unwrap();
-    if let Some(pid) = guard.take() {
-        let _ = run_ps(&format!(
-            "Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue"
-        ));
+async fn stop_game(state: State<'_, AppState>) -> ActionResult {
+    let saved = state.game_pid.lock().ok().and_then(|mut g| g.take());
+    if let Some(pid) = saved {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/F", "/T"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        })
+        .await;
         return ActionResult {
             ok: true,
             message: format!("Stopped process {pid}"),
         };
     }
-    let _ = run_ps("Stop-Process -Name larp -Force -ErrorAction SilentlyContinue");
+    let _ = tauri::async_runtime::spawn_blocking(|| {
+        let _ = Command::new("taskkill")
+            .args(["/IM", "larp.exe", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    })
+    .await;
     ActionResult {
         ok: true,
         message: "Stopped game runtime".into(),
@@ -1445,6 +1509,20 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
             message: "game_scarlett_master.exe not found".into(),
         };
     }
+    let sr_dir_check = root.join("bin").join("shader-replace");
+    let sr_has_files = sr_dir_check.exists()
+        && fs::read_dir(&sr_dir_check)
+            .map(|mut d| d.next().is_some())
+            .unwrap_or(false);
+    if !sr_has_files {
+        return ActionResult {
+            ok: false,
+            message: format!(
+                "Missing bin\\shader-replace folder in {}. Extract the full Whiskey ZIP (including bin\\shader-replace) into your Whiskey folder.",
+                root.display()
+            ),
+        };
+    }
 
     let cache_dir = resolve_cache_dir(&cfg);
     let data_dir = resolve_data_dir(&cfg);
@@ -1552,7 +1630,14 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
             st.percent = 100.0;
             st.summary = format!("Shaders prepared cleanly in {}s.", elapsed);
         } else {
-            st.summary = "Shader preparation stopped or cancelled.".into();
+            let reason = st.last_line.trim();
+            if !reason.is_empty()
+                && !reason.starts_with("Loading pipeline catalog")
+            {
+                st.summary = format!("Stopped: {reason}");
+            } else {
+                st.summary = "Shader preparation stopped or cancelled.".into();
+            }
         }
     });
 
@@ -2181,7 +2266,9 @@ try {{
 }}
 "#
     );
-    let raw = run_ps(&ps);
+    let raw = tauri::async_runtime::spawn_blocking(move || run_ps(&ps))
+        .await
+        .unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
     if !v["ok"].as_bool().unwrap_or(false) {
         return ActionResult {
@@ -2575,7 +2662,9 @@ try {{
 }}
 "#
     );
-    let raw = run_ps(&ps);
+    let raw = tauri::async_runtime::spawn_blocking(move || run_ps(&ps))
+        .await
+        .unwrap_or_default();
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
     if !v["ok"].as_bool().unwrap_or(false) {
         return UpdateCheckResult {
