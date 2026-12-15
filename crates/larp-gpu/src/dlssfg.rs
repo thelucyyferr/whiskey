@@ -1414,7 +1414,7 @@ impl View {
     }
 
     /// This camera's clip space to `other`'s.
-    fn clip_to_clip_of(&self, other: &View) -> M4 {
+    pub(crate) fn clip_to_clip_of(&self, other: &View) -> M4 {
         mul(&mul(&mul(&self.from_clip, &self.to_world), &other.from_world), &other.to_clip)
     }
 
@@ -3959,7 +3959,8 @@ fn streamline_projection_rejects_invalid_inputs() {
 /// still receives the same frame's inputs.
 pub(crate) fn peek_for_framewarp(consume: bool) -> Option<crate::framewarp::WarpFrameInputs> {
     let mut slot = held(&SUBMITTED);
-    let inputs = if consume { slot.take()? } else { slot.as_ref()? };
+    let owned = if consume { slot.take() } else { None };
+    let inputs = owned.as_ref().or(slot.as_ref())?;
     let view = inputs.camera.as_ref().and_then(|camera| View::of(camera, inputs))?;
     if crate::framewarp::active() {
         crate::framewarp::publish_view(Some(view).filter(|_| !inputs.reset), inputs.consumed);

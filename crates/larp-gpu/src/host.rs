@@ -14645,12 +14645,13 @@ impl HostList {
         // never overlaps any previously-copied constant view, allowing Enhanced
         // Buffer Barriers without `READ -> COPY_DEST` ping-pong stalls.
         unsafe {
-            let shader_sync = if self.compute {
+            let is_compute = self.list.GetType() == D3D12_COMMAND_LIST_TYPE_COMPUTE;
+            let shader_sync = if is_compute {
                 crate::barriers::SYNC_COMPUTE_SHADING
             } else {
                 crate::barriers::SYNC_ALL_SHADING
             };
-            let dst_read_sync = if self.compute {
+            let dst_read_sync = if is_compute {
                 crate::barriers::SYNC_COMPUTE_SHADING
             } else {
                 crate::barriers::SYNC_DRAW | crate::barriers::SYNC_ALL_SHADING
