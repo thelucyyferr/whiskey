@@ -32,6 +32,16 @@ fn resolve_larp_exe(root: &Path) -> PathBuf {
     root.join("bin").join("larp.exe")
 }
 
+fn resolve_larp_dir(root: &Path) -> PathBuf {
+    let exe = resolve_larp_exe(root);
+    if exe.exists() {
+        if let Some(p) = exe.parent() {
+            return p.to_path_buf();
+        }
+    }
+    root.to_path_buf()
+}
+
 fn resolve_shader_replace(root: &Path) -> PathBuf {
     let direct = root.join("shader-replace");
     if direct.is_dir() {
@@ -1346,8 +1356,8 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         cmd.env("LARP_RT_TLAS_FAST_TRACE", "1");
     }
 
-    // VISE toggle: VISE installs via xinput1_4.dll proxy into bin\ beside larp.exe
-    let bin_dir = root.join("bin");
+    // VISE toggle: VISE installs via xinput1_4.dll proxy beside larp.exe
+    let bin_dir = resolve_larp_dir(&root);
     let xi_on = bin_dir.join("xinput1_4.dll");
     let xi_off = bin_dir.join("xinput1_4.dll.disabled");
     let xi_prep_bak = bin_dir.join("xinput1_4.dll.prep_bak");
@@ -1693,8 +1703,9 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
 
     // Temporarily disable VISE proxy (xinput1_4.dll) during Prepare Shaders so
     // vise-menu.asi cannot crash on DLL_PROCESS_DETACH at 99% completion.
-    let xi_on = root.join("bin").join("xinput1_4.dll");
-    let xi_prep_bak = root.join("bin").join("xinput1_4.dll.prep_bak");
+    let larp_dir = resolve_larp_dir(&root);
+    let xi_on = larp_dir.join("xinput1_4.dll");
+    let xi_prep_bak = larp_dir.join("xinput1_4.dll.prep_bak");
     let vise_stashed = if xi_on.exists() {
         fs::rename(&xi_on, &xi_prep_bak).is_ok()
     } else {
@@ -2193,22 +2204,22 @@ async fn open_popup_window(app: AppHandle, kind: String) -> ActionResult {
 // ---------------- Add-ons (VISE, MFG Unlocker & Custom Add-ons) ----------------
 
 fn addon_dir(runtime_root: &str, addon_id: &str) -> PathBuf {
-    let root = PathBuf::from(runtime_root);
+    let larp_dir = resolve_larp_dir(Path::new(runtime_root));
     match addon_id {
-        "vise" => root.join("bin").join("vise-bundle"),
-        "mfg" => root.join("bin").join("mfg"),
+        "vise" => larp_dir.join("vise-bundle"),
+        "mfg" => larp_dir.join("mfg"),
         custom => {
             let clean = custom.strip_prefix("custom:").unwrap_or(custom);
-            root.join("bin").join("addons").join(clean)
+            larp_dir.join("addons").join(clean)
         }
     }
 }
 
 fn is_vise_installed(runtime_root: &str) -> bool {
-    let bin = PathBuf::from(runtime_root).join("bin");
-    bin.join(".vise-install-manifest.json").exists()
-        && bin.join("vise_core.dll").exists()
-        && bin.join("plugins").join("vise-menu.asi").exists()
+    let target = resolve_larp_dir(Path::new(runtime_root));
+    target.join(".vise-install-manifest.json").exists()
+        && target.join("vise_core.dll").exists()
+        && target.join("plugins").join("vise-menu.asi").exists()
 }
 
 #[tauri::command]
@@ -2505,25 +2516,42 @@ try {{
     let res = install_addon_local(runtime_root.clone(), addon_id.clone(), file.to_string_lossy().to_string());
     let _ = fs::remove_file(&file);
     if res.ok {
-        // If VISE bundle contains Install-VISE.cmd, execute silent /install into bin\
+        // If VISE bundle contains Install-VISE.cmd, execute silent /install beside larp.exe
         if addon_id == "vise" {
             let installer = dest.join("Install-VISE.cmd");
-            let bin_dir = PathBuf::from(&runtime_root).join("bin");
+            let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
             if installer.exists() {
                 let mut cmd = Command::new("cmd");
                 cmd.args([
                     "/c",
                     &installer.to_string_lossy(),
                     "/install",
-                    &bin_dir.to_string_lossy(),
+                    &larp_dir.to_string_lossy(),
                 ]);
                 #[cfg(target_os = "windows")]
                 cmd.creation_flags(CREATE_NO_WINDOW);
-                let status = cmd.status();
-                if !status.map(|s| s.success()).unwrap_or(false) {
+                let out = cmd.output();
+                let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+                if !ok {
+                    let detail = out
+                        .ok()
+                        .map(|o| {
+                            let s = String::from_utf8_lossy(&o.stderr);
+                            let t = s.trim();
+                            if !t.is_empty() {
+                                t.to_string()
+                            } else {
+                                String::from_utf8_lossy(&o.stdout).trim().to_string()
+                            }
+                        })
+                        .unwrap_or_default();
                     return ActionResult {
                         ok: false,
-                        message: "Downloaded VISE bundle, but Install-VISE.cmd /install failed.".into(),
+                        message: if detail.is_empty() {
+                            format!("Downloaded VISE bundle, but Install-VISE.cmd /install failed (target: {}).", larp_dir.display())
+                        } else {
+                            format!("VISE installer failed: {detail}")
+                        },
                     };
                 }
             }
@@ -2541,20 +2569,20 @@ try {{
 #[tauri::command]
 fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
     if addon_id == "vise" {
-        let bin = PathBuf::from(&runtime_root).join("bin");
-        let has_manifest = bin.join(".vise-install-manifest.json").exists();
-        let has_core = bin.join("vise_core.dll").exists();
-        let has_menu = bin.join("plugins").join("vise-menu.asi").exists();
-        let has_proxy = bin.join("xinput1_4.dll").exists() || bin.join("xinput1_4.dll.disabled").exists();
+        let target = resolve_larp_dir(Path::new(&runtime_root));
+        let has_manifest = target.join(".vise-install-manifest.json").exists();
+        let has_core = target.join("vise_core.dll").exists();
+        let has_menu = target.join("plugins").join("vise-menu.asi").exists();
+        let has_proxy = target.join("xinput1_4.dll").exists() || target.join("xinput1_4.dll.disabled").exists();
         if !has_manifest || !has_core || !has_menu || !has_proxy {
             return ActionResult {
                 ok: false,
-                message: "VISE is NOT installed in bin\\ yet (missing manifest, vise_core.dll, xinput1_4.dll, or plugins\\vise-menu.asi). Click Install.".into(),
+                message: format!("VISE is NOT installed beside larp.exe ({}) yet. Click Install.", target.display()),
             };
         }
         return ActionResult {
             ok: true,
-            message: "VISE Verified OK: installed in bin\\ with plugins\\vise-menu.asi (F4 / Insert).".into(),
+            message: format!("VISE Verified OK: installed in {} with plugins\\vise-menu.asi (F4 / Insert).", target.display()),
         };
     }
 
@@ -2570,7 +2598,7 @@ fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
         if !has_dll {
             return ActionResult {
                 ok: false,
-                message: "Missing winmm.dll or MFGUnlocker.dll in bin\\mfg\\. Click Install.".into(),
+                message: format!("Missing winmm.dll or MFGUnlocker.dll in {}. Click Install.", dir.display()),
             };
         }
     }
@@ -2592,14 +2620,14 @@ fn remove_addon(runtime_root: String, addon_id: String) -> ActionResult {
     let dir = addon_dir(&runtime_root, &addon_id);
     if addon_id == "vise" {
         let installer = dir.join("Install-VISE.cmd");
-        let bin_dir = PathBuf::from(&runtime_root).join("bin");
+        let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
         if installer.exists() {
             let mut cmd = Command::new("cmd");
             cmd.args([
                 "/c",
                 &installer.to_string_lossy(),
                 "/uninstall",
-                &bin_dir.to_string_lossy(),
+                &larp_dir.to_string_lossy(),
             ]);
             #[cfg(target_os = "windows")]
             cmd.creation_flags(CREATE_NO_WINDOW);
