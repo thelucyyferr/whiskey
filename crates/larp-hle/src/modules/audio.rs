@@ -19,8 +19,9 @@
 use std::alloc::Layout;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_void;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL};
@@ -55,6 +56,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 // The APU heap.
 
 struct Block {
+    host: usize,
     size: usize,
     apu: u32,
     layout: Layout,
@@ -64,13 +66,63 @@ struct Block {
     locked: bool,
 }
 
+impl Drop for Block {
+    fn drop(&mut self) {
+        if self.locked {
+            unlock_audio_pages(self.host as *mut u8, self.layout.size());
+        }
+        // SAFETY: heap_alloc owns this allocation. Unmapping drops the heap's
+        // Arc, while the storage survives until every active decoder Input pin drops.
+        unsafe { std::alloc::dealloc(self.host as *mut u8, self.layout) };
+    }
+}
+
+struct Input {
+    _block: Arc<Block>,
+    range: Range<usize>,
+}
+
+impl Input {
+    /// Pins a live XMA input packet range so ApuFree or overlapping notifications
+    /// cannot invalidate or overwrite it while an SMT decoder thread reads it.
+    unsafe fn pin(apu: u32, len: usize) -> Option<Self> {
+        if len == 0 {
+            return None;
+        }
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
+        let (block, offset) = heap.lookup(apu, len)?;
+        let start = block.host + offset;
+        let block = Arc::clone(block);
+        let range = start..start + len;
+        heap.inputs.push(range.clone());
+        Some(Self { _block: block, range })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the Arc keeps the block alive, writable() excludes overlapping
+        // layer writes, and the caller observed the valid-input bit.
+        unsafe { std::slice::from_raw_parts(self.range.start as *const u8, self.range.len()) }
+    }
+}
+
+impl Drop for Input {
+    fn drop(&mut self) {
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(index) = heap.inputs.iter().position(|r| *r == self.range) {
+            heap.inputs.swap_remove(index);
+        }
+    }
+}
+
 struct Heap {
     /// By host address.
-    blocks: BTreeMap<usize, Block>,
+    blocks: BTreeMap<usize, Arc<Block>>,
     /// Host address by device address.
     by_apu: BTreeMap<u32, usize>,
     /// Free device address ranges, start to end, merged with neighbours.
     free: BTreeMap<u32, u32>,
+    /// Host ranges currently pinned by active XMA decoders.
+    inputs: Vec<Range<usize>>,
     /// Set by `ApuCreateHeap` or the first allocation: the heap exists.
     created: bool,
     /// The cached and non-cached sizes `ApuCreateHeap` was given (0 for a
@@ -78,10 +130,11 @@ struct Heap {
     sizes: [u32; 2],
 }
 
-static HEAP: Mutex<Heap> = Mutex::new(Heap {
+static HEAP: RwLock<Heap> = RwLock::new(Heap {
     blocks: BTreeMap::new(),
     by_apu: BTreeMap::new(),
     free: BTreeMap::new(),
+    inputs: Vec::new(),
     created: false,
     sizes: [0; 2],
 });
@@ -90,6 +143,34 @@ static HEAP: Mutex<Heap> = Mutex::new(Heap {
 const APU_BASE: u32 = 0x0001_0000;
 
 impl Heap {
+    fn lookup(&self, apu: u32, len: usize) -> Option<(&Arc<Block>, usize)> {
+        let (&start, &host) = self.by_apu.range(..=apu).next_back()?;
+        let offset = (apu - start) as usize;
+        let block = &self.blocks[&host];
+        heap_range_fits(block.size, offset, len).then_some((block, offset))
+    }
+
+    /// Rejects writes that overlap any actively pinned XMA decoder input range.
+    fn writable(&mut self, apu: u32, len: usize) -> Option<*mut u8> {
+        let (block, offset) = self.lookup(apu, len)?;
+        let start = block.host + offset;
+        if self.inputs.iter().any(|r| r.start < start + len && start < r.end) {
+            return None;
+        }
+        Some(start as *mut u8)
+    }
+
+    fn notify(&mut self, apu: u32) -> bool {
+        if let Some(word) = self.writable(apu, size_of::<u32>())
+            && word.cast::<u32>().is_aligned()
+        {
+            // SAFETY: aligned u32 inside a live heap block, non-overlapping with
+            // any pinned decoder input, published with Release ordering for AMD SMT.
+            unsafe { AtomicU32::from_ptr(word.cast::<u32>()) }.store(1, Ordering::Release);
+            return true;
+        }
+        false
+    }
     /// First fit in the free ranges.
     fn take(&mut self, size: u32, align: u32) -> Option<u32> {
         if self.free.is_empty() && !self.created {
@@ -154,30 +235,44 @@ impl HeapRefusal {
 
 /// Zeroed host memory and its device address.
 fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u32), HeapRefusal> {
-    let mut heap = lock(&HEAP);
-    let fit = Layout::from_size_align(size.max(1), align.max(16))
-        .ok()
-        .and_then(|layout| {
-            let apu = heap.take(u32::try_from(layout.size()).ok()?, align as u32)?;
-            Some((layout, apu))
-        });
-    let Some((layout, apu)) = fit else {
-        return Err(HeapRefusal::NoDeviceRange { size, align });
+    let layout = Layout::from_size_align(size.max(1), align.max(16))
+        .map_err(|_| HeapRefusal::NoDeviceRange { size, align })?;
+    let bytes = u32::try_from(layout.size())
+        .map_err(|_| HeapRefusal::NoDeviceRange { size, align })?;
+    let apu = {
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
+        let Some(apu) = heap.take(bytes, align as u32) else {
+            return Err(HeapRefusal::NoDeviceRange { size, align });
+        };
+        apu
     };
+    // Perform potentially large OS allocation & VirtualLock outside the heap lock
+    // so concurrent mixer lookups and XMA decoders never stall.
     // SAFETY: non-zero size.
     let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
     if ptr.is_null() {
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
         heap.give_back(apu, apu + layout.size() as u32);
         return Err(HeapRefusal::HostAllocator {
             len_bytes: layout.size(),
         });
     }
     let locked = lock_audio_pages(ptr, layout.size());
-    heap.blocks
-        .insert(ptr as usize, Block { size, apu, layout, non_cached, locked });
-    heap.by_apu.insert(apu, ptr as usize);
-    // The big ones are named in the log: they are the title's audio memory
-    // given out of our allocator, which the memory line counts as ours.
+    {
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
+        heap.blocks.insert(
+            ptr as usize,
+            Arc::new(Block {
+                host: ptr as usize,
+                size,
+                apu,
+                layout,
+                non_cached,
+                locked,
+            }),
+        );
+        heap.by_apu.insert(apu, ptr as usize);
+    }
     if size >= 32 << 20 {
         tracing::info!(mb = size >> 20, at = ?ptr, "audio memory for the title from our allocator");
     }
@@ -185,18 +280,18 @@ fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u
 }
 
 fn heap_free(ptr: *mut u8) {
-    let mut heap = lock(&HEAP);
-    let Some(block) = heap.blocks.remove(&(ptr as usize)) else {
-        return;
+    let block = {
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
+        let Some(block) = heap.blocks.remove(&(ptr as usize)) else {
+            return;
+        };
+        heap.by_apu.remove(&block.apu);
+        heap.give_back(block.apu, block.apu + block.layout.size() as u32);
+        block
     };
-    heap.by_apu.remove(&block.apu);
-    heap.give_back(block.apu, block.apu + block.layout.size() as u32);
-    drop(heap);
-    if block.locked {
-        unlock_audio_pages(ptr, block.layout.size());
-    }
-    // SAFETY: allocated by `heap_alloc` with this layout.
-    unsafe { std::alloc::dealloc(ptr, block.layout) };
+    // Drop outside the heap lock; if an XMA decoder holds an Input pin on this
+    // block, deallocation is safely deferred until that pin drops.
+    drop(block);
 }
 
 
@@ -320,7 +415,7 @@ pub extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
     if cached == 0 {
         return E_INVALIDARG;
     }
-    let mut heap = lock(&HEAP);
+    let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
     if heap.created {
         return ALREADY_ALLOCATED;
     }
@@ -337,7 +432,7 @@ pub extern "system" fn ApuMapApuAddress(apu: u32) -> *mut c_void {
 
 /// The device address of any byte of a heap block, 0 elsewhere.
 fn heap_map(ptr: usize) -> u32 {
-    let heap = lock(&HEAP);
+    let heap = HEAP.read().unwrap_or_else(|e| e.into_inner());
     match heap.blocks.range(..=ptr).next_back() {
         Some((&start, block)) if ptr < start + block.size.max(1) => {
             block.apu + (ptr - start) as u32
@@ -348,7 +443,7 @@ fn heap_map(ptr: usize) -> u32 {
 
 /// The host address of a device address, if a heap block holds it.
 fn heap_unmap(apu: u32) -> Option<*mut u8> {
-    let heap = lock(&HEAP);
+    let heap = HEAP.read().unwrap_or_else(|e| e.into_inner());
     let (&start, &host) = heap.by_apu.range(..=apu).next_back()?;
     let block = &heap.blocks[&host];
     (apu < start.saturating_add(block.size.max(1) as u32))
@@ -362,7 +457,7 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
 /// `len` bytes of title memory at a device address, if one heap block holds
 /// them all.
 fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
-    let heap = lock(&HEAP);
+    let heap = HEAP.read().unwrap_or_else(|e| e.into_inner());
     let (&start, &host) = heap.by_apu.range(..=apu).next_back()?;
     let offset = (apu - start) as usize;
     heap_range_fits(heap.blocks[&host].size, offset, len)
@@ -426,7 +521,7 @@ pub extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> 
     if state.is_null() {
         return E_INVALIDARG;
     }
-    let heap = lock(&HEAP);
+    let heap = HEAP.read().unwrap_or_else(|e| e.into_inner());
     if !heap.created {
         return NOT_ALLOCATED;
     }
@@ -1094,18 +1189,27 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
         0 => (context.get(5), context.field(0, 0, 12)),
         _ => (context.get(6), context.field(1, 0, 12)),
     };
-    let Some(data) = heap_bytes(address & !0x7ff, packets as usize * xma::PACKET_BYTES) else {
-        context.set_field(0, 20 + current, 1, 0);
-        return true;
-    };
-    let mut at = context.field(2, 0, 26) as usize;
-    if at < 32 {
-        at = 32 + xma::packet(data, 0).map_or(0, |p| p.first_frame_bit as usize);
-    }
-    let Some(frame) = xma::read_frame_into(data, at, &mut voice.frame_buf) else {
-        // This input is used up.
-        context.set_field(0, 20 + current, 1, 0);
-        return true;
+    // Pin the XMA input range via Arc<Block> + heap.inputs so concurrent ApuFree
+    // or notification writes on AMD SMT threads cannot corrupt the packet copy.
+    // SAFETY: valid-input bit was observed above; pin is dropped immediately after
+    // copying the frame into private `voice.frame_buf`.
+    let (frame, at) = {
+        let Some(input) = (unsafe { Input::pin(address & !0x7ff, packets as usize * xma::PACKET_BYTES) }) else {
+            context.set_field(0, 20 + current, 1, 0);
+            return true;
+        };
+        let data = input.bytes();
+        let mut at = context.field(2, 0, 26) as usize;
+        if at < 32 {
+            at = 32 + xma::packet(data, 0).map_or(0, |p| p.first_frame_bit as usize);
+        }
+        let Some(frame) = xma::read_frame_into(data, at, &mut voice.frame_buf) else {
+            drop(input);
+            // This input is used up.
+            context.set_field(0, 20 + current, 1, 0);
+            return true;
+        };
+        (frame, at)
     };
     let decoder = voice.decoder.get_or_insert_with(|| xma::Decoder::new(channels, context.rate()));
     voice.scratch.clear();
@@ -1524,12 +1628,15 @@ extern "system" fn submit(
         done[12..].copy_from_slice(&state.frame().to_le_bytes());
         state.post(COMMAND_COMPLETED, &done);
     }
-    if notification != 0
-        && let Some(word) = heap_unmap(notification)
-    {
-        // SAFETY: aligned u32 in a live heap block; Release-order store publishes
-        // command completion to the title mixer thread under AMD SMT.
-        unsafe { AtomicU32::from_ptr(word.cast::<u32>()) }.store(1, Ordering::Release);
+    if notification != 0 {
+        let mut heap = HEAP.write().unwrap_or_else(|e| e.into_inner());
+        if !heap.notify(notification) {
+            tracing::warn!(
+                apu = format_args!("{notification:#x}"),
+                "audio: rejected invalid or overlapping notification write"
+            );
+            return E_INVALIDARG;
+        }
     }
     S_OK
 }
@@ -1674,7 +1781,8 @@ mod tests {
         assert_eq!(ApuAlloc(&mut c, &mut apu_c, 0x800, 0x800, 1), S_OK);
         // The freed range is free again, whichever part `c` took.
         assert!(
-            lock(&HEAP)
+            HEAP.read()
+                .unwrap_or_else(|e| e.into_inner())
                 .free
                 .iter()
                 .any(|(&s, &e)| s <= apu_a + 0x800 && apu_a + 0x1000 <= e)

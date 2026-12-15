@@ -1509,6 +1509,16 @@ async function refreshSystemInfo() {
   document.getElementById("stat-cache").textContent = `${info.cache_size_mb} MB`;
   document.getElementById("stat-disk").textContent = `C: ${info.c_free_gb} GB · D: ${info.d_free_gb} GB`;
 
+  // Log hardware & check summary into developer Console
+  logEvent(
+    "info",
+    `System: ${info.gpu_name} (${info.gpu_vram_gb} GB VRAM, Driver ${info.gpu_driver}) | ${info.ram_total_gb} GB RAM + ${info.pagefile_gb} GB PF | ${info.cpu_threads}T`
+  );
+  for (const c of info.checks || []) {
+    if (c.status === "problem") logEvent("error", `[Check] ${c.title}: ${c.detail}`);
+    else if (c.status === "warn") logEvent("warn", `[Check] ${c.title}: ${c.detail}`);
+  }
+
   document.getElementById("alert-pf").hidden = info.pagefile_gb >= 12.0;
   if (info.running_from_zip && !sessionStorage.getItem("whiskey_zip_warned")) {
     sessionStorage.setItem("whiskey_zip_warned", "1");
@@ -1821,17 +1831,22 @@ async function refreshFixedDrives() {
 
 async function runSystemFix(action) {
   if (!invoke) return;
+  logEvent("info", `Running system action: ${action}`);
   if (action === "set_heap_1024") {
     const res = await invoke("set_shader_heap", { runtimeRoot: cfg.runtime_root, mb: 1024 });
+    logEvent(res.ok ? "info" : "error", `set_shader_heap(1024): ${res.message}`);
     showToast(res.message);
   } else if (action === "set_high_perf_gpu") {
     const res = await invoke("set_high_perf_gpu", { runtimeRoot: cfg.runtime_root });
+    logEvent(res.ok ? "info" : "error", `set_high_perf_gpu: ${res.message}`);
     showToast(res.message);
   } else if (action === "open_pagefile") {
     const res = await invoke("open_pagefile_settings");
+    logEvent(res.ok ? "info" : "warn", `open_pagefile_settings: ${res.message}`);
     showToast(res.message);
   } else if (action === "trim_ram") {
     const res = await invoke("trim_background_ram");
+    logEvent(res.ok ? "info" : "warn", `trim_background_ram: ${res.message}`);
     showToast(res.message);
   } else if (action === "pick_game") {
     const dir = await invoke("pick_folder", { title: "Select folder containing game_scarlett_master.exe", initialDir: cfg.game_dir });
@@ -1977,11 +1992,33 @@ function classifyLogLine(line) {
 }
 
 let sessionHasLogs = false;
+let launcherLogLines = [];
+
+function logEvent(level, msg) {
+  const d = new Date();
+  const ts = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+  const tag = level === "error" ? "ERROR" : level === "warn" ? "WARN" : "INFO";
+  launcherLogLines.push(`[${ts}] ${tag} [Whiskey] ${msg}`);
+  if (launcherLogLines.length > 300) launcherLogLines.shift();
+  const view = document.getElementById("tab-console");
+  if (view && view.classList.contains("active")) {
+    renderConsole();
+  }
+}
+
+window.addEventListener("error", (ev) => {
+  if (ev?.message) logEvent("error", `UI Error: ${ev.message}`);
+});
+window.addEventListener("unhandledrejection", (ev) => {
+  const reason = ev?.reason?.message || String(ev?.reason || "Unknown rejection");
+  logEvent("error", `Unhandled Promise: ${reason}`);
+});
 
 function renderConsole() {
   const box = document.getElementById("console-output");
   if (!box) return;
-  const nonEmpty = rawLogLines.filter((l) => l.length > 0);
+  const combined = [...launcherLogLines, ...rawLogLines];
+  const nonEmpty = combined.filter((l) => l.length > 0);
   const classified = nonEmpty.map((l) => ({ text: l, kind: classifyLogLine(l) }));
 
   const filtered = classified.filter((item) => logFilter === "all" || item.kind === logFilter);
@@ -2028,6 +2065,7 @@ async function openPrepareShaders() {
   rawLogLines = [];
   lastLogSnapshot = "";
   sessionHasLogs = true;
+  logEvent("info", `Starting Prepare Shaders (runtime=${cfg.runtime_root}, console=${cfg.console})`);
   renderConsole();
   await invoke("open_popup_window", { kind: "prepare" });
 }
@@ -2046,10 +2084,13 @@ async function openUpdateCheck(silentIfNone = false, forceLive = false) {
     try {
       const res = await invoke("check_app_update");
       if (res.ok && res.has_update && res.latest_version && res.latest_version !== lastPromptedUpdateVer) {
+        logEvent("info", `Update available: v${res.latest_version} (current v${res.current_version})`);
         lastPromptedUpdateVer = res.latest_version;
         await invoke("open_popup_window", { kind: "update" });
       }
-    } catch {}
+    } catch (e) {
+      logEvent("warn", `Update check skipped: ${e}`);
+    }
     return;
   }
   await invoke("open_popup_window", { kind: "update" });
@@ -2549,9 +2590,10 @@ async function init() {
     }
   });
 
-  // Clear Console on launcher startup so old session logs never linger
+  // Clear previous runtime log lines on startup, keep live launcher diagnostics visible
   rawLogLines = [];
   sessionHasLogs = false;
+  logEvent("info", `Whiskey Launcher initialized (runtime=${cfg.runtime_root || "auto"}, game=${cfg.game_dir || "unset"})`);
   renderConsole();
 
   // Poll game process every 2s so force-closing via End task / Close window flips Stop -> Play automatically,
@@ -2600,15 +2642,20 @@ async function init() {
   document.getElementById("btn-play").addEventListener("click", async () => {
     await persistConfig();
     rawLogLines = [];
+    lastLogSnapshot = "";
     sessionHasLogs = true;
+    logEvent("info", `Launching game (${cfg.console}, ${cfg.resolution}, ${cfg.upscaler}, FG=${cfg.frame_gen}/${cfg.fg_backend})`);
     renderConsole();
     const res = await invoke("launch_game", { cfg });
+    logEvent(res.ok ? "info" : "error", `Launch result: ${res.message}`);
     showToast(res.message);
     await refreshSystemInfo();
   });
 
   document.getElementById("btn-stop").addEventListener("click", async () => {
+    logEvent("info", "Stopping runtime process...");
     const res = await invoke("stop_game");
+    logEvent(res.ok ? "info" : "error", `Stop result: ${res.message}`);
     showToast(res.message);
     await refreshSystemInfo();
   });
@@ -2625,7 +2672,9 @@ async function init() {
     const sizeGb = parseInt(document.getElementById("pf-size-select").value, 10) || 0;
     const btn = document.getElementById("btn-apply-pf");
     btn.classList.add("loading");
+    logEvent("info", `Applying pagefile: ${driveLetter}: ${sizeGb === 0 ? "System Managed" : sizeGb + " GB"}`);
     const res = await invoke("apply_pagefile_setting", { driveLetter, sizeGb });
+    logEvent(res.ok ? "info" : "error", `apply_pagefile_setting: ${res.message}`);
     btn.classList.remove("loading");
     showToast(res.message);
     await refreshSystemInfo();
@@ -2775,7 +2824,9 @@ async function init() {
     await invoke("open_in_explorer", { path: `${cfg.runtime_root}\\logs` });
   });
   document.getElementById("btn-save-logs").addEventListener("click", async () => {
-    const res = await invoke("save_logs_as", { runtimeRoot: cfg.runtime_root });
+    const launcherLog = launcherLogLines.join("\r\n");
+    const res = await invoke("save_logs_as", { runtimeRoot: cfg.runtime_root, launcherLog });
+    logEvent(res.ok ? "info" : "warn", `Save Logs: ${res.message}`);
     if (res.message !== "Save cancelled") showToast(res.message);
   });
 

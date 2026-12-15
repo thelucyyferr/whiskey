@@ -2674,7 +2674,7 @@ async fn read_latest_log(runtime_root: String) -> String {
             return "No logs\\play.log yet. Launch the game once to record telemetry.".into();
         };
         let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        const MAX_TAIL: u64 = 65536;
+        const MAX_TAIL: u64 = 262144;
         if len > MAX_TAIL {
             let _ = file.seek(SeekFrom::Start(len - MAX_TAIL));
         }
@@ -2684,7 +2684,7 @@ async fn read_latest_log(runtime_root: String) -> String {
         }
         let s = String::from_utf8_lossy(&buf);
         let lines: Vec<&str> = s.lines().collect();
-        let start = lines.len().saturating_sub(250);
+        let start = lines.len().saturating_sub(1500);
         lines[start..].join("\n")
     })
     .await
@@ -2692,12 +2692,14 @@ async fn read_latest_log(runtime_root: String) -> String {
 }
 
 #[tauri::command]
-fn save_logs_as(runtime_root: String) -> ActionResult {
+fn save_logs_as(runtime_root: String, launcher_log: Option<String>) -> ActionResult {
     let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
-    if !log_path.exists() {
+    let has_play_log = log_path.exists();
+    let launcher_text = launcher_log.unwrap_or_default();
+    if !has_play_log && launcher_text.trim().is_empty() {
         return ActionResult {
             ok: false,
-            message: "No play.log found yet. Launch the game at least once first.".into(),
+            message: "No logs available yet.".into(),
         };
     }
     let stamp = run_ps("Get-Date -Format 'yyyyMMdd-HHmmss'");
@@ -2714,10 +2716,32 @@ fn save_logs_as(runtime_root: String) -> ActionResult {
         };
     };
 
-    match fs::copy(&log_path, &target) {
+    let mut out = String::new();
+    if !launcher_text.trim().is_empty() {
+        out.push_str("=== WHISKEY LAUNCHER DIAGNOSTIC LOG ===\r\n");
+        out.push_str(&launcher_text);
+        if !out.ends_with('\n') {
+            out.push_str("\r\n");
+        }
+        out.push_str("\r\n");
+    }
+    if has_play_log {
+        out.push_str("=== RUNTIME LOG (logs\\play.log) ===\r\n");
+        match fs::read_to_string(&log_path) {
+            Ok(body) => out.push_str(&body),
+            Err(e) => {
+                return ActionResult {
+                    ok: false,
+                    message: format!("Failed to read play.log: {e}"),
+                };
+            }
+        }
+    }
+
+    match fs::write(&target, out) {
         Ok(_) => ActionResult {
             ok: true,
-            message: format!("Saved log to {}", target.display()),
+            message: format!("Saved full log to {}", target.display()),
         },
         Err(e) => ActionResult {
             ok: false,
