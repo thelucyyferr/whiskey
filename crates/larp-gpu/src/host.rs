@@ -14645,16 +14645,26 @@ impl HostList {
         // never overlaps any previously-copied constant view, allowing Enhanced
         // Buffer Barriers without `READ -> COPY_DEST` ping-pong stalls.
         unsafe {
+            let shader_sync = if self.compute {
+                crate::barriers::SYNC_COMPUTE_SHADING
+            } else {
+                crate::barriers::SYNC_ALL_SHADING
+            };
+            let dst_read_sync = if self.compute {
+                crate::barriers::SYNC_COMPUTE_SHADING
+            } else {
+                crate::barriers::SYNC_DRAW | crate::barriers::SYNC_ALL_SHADING
+            };
+            let uav = shadow.host_shape().1.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            let (sync_before, access_before) = if uav {
+                (
+                    shader_sync | crate::barriers::SYNC_CLEAR_UAV | crate::barriers::SYNC_COPY,
+                    crate::barriers::ACCESS_UNORDERED_ACCESS | crate::barriers::ACCESS_COPY_DEST,
+                )
+            } else {
+                (crate::barriers::SYNC_COPY, crate::barriers::ACCESS_COPY_DEST)
+            };
             if need_src_barrier {
-                let uav = shadow.host_shape().1.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-                let (sync_before, access_before) = if uav {
-                    (
-                        crate::barriers::SYNC_ALL_SHADING | crate::barriers::SYNC_CLEAR_UAV | crate::barriers::SYNC_COPY,
-                        crate::barriers::ACCESS_UNORDERED_ACCESS | crate::barriers::ACCESS_COPY_DEST,
-                    )
-                } else {
-                    (crate::barriers::SYNC_COPY, crate::barriers::ACCESS_COPY_DEST)
-                };
                 crate::barriers::record_buffer(
                     &self.list7,
                     &shadow.buffer,
@@ -14666,12 +14676,20 @@ impl HostList {
             crate::barriers::record_buffer(
                 &self.list7,
                 &cc.buffer,
-                [crate::barriers::SYNC_COPY, crate::barriers::SYNC_ALL_SHADING],
+                [crate::barriers::SYNC_COPY, dst_read_sync],
                 [
                     crate::barriers::ACCESS_COPY_DEST,
                     crate::barriers::ACCESS_CONSTANT_BUFFER | crate::barriers::ACCESS_SHADER_RESOURCE,
                 ],
             );
+            if need_src_barrier {
+                crate::barriers::record_buffer(
+                    &self.list7,
+                    &shadow.buffer,
+                    [crate::barriers::SYNC_COPY, sync_before],
+                    [crate::barriers::ACCESS_COPY_SOURCE, access_before],
+                );
+            }
             self.mark_dirty(DIRTY_CARD_READS);
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
                 std::ptr::from_ref(shadow) as usize,
@@ -19112,6 +19130,12 @@ impl Host {
     /// the draws read them there, bracketed like any of the layer's own at
     /// a submission if they are not. `None` if nothing was shown; else, in
     /// diagnostics builds, whether the frame was black.
+    /// Graphics queue timestamp frequency in Hz for GPU timing passes (`framewarp`).
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: live graphics command queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency() }.ok()
+    }
+
     pub(crate) fn present(
         &self,
         shown: &crate::resource::HostTexture,
@@ -19189,6 +19213,7 @@ impl Host {
             if let Some(own) = crate::present_queue::get() {
                 own.idle();
             }
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             // Not the window shown in any more: until a swap chain is made
             // for another, the helpers that read it find none.
@@ -19215,6 +19240,7 @@ impl Host {
             if let Some(own) = crate::present_queue::get() {
                 own.idle();
             }
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -19307,16 +19333,46 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+            let mut warp_work = crate::framewarp::WarpWork::default();
+            let warped_tex: Option<ID3D12Resource> = if crate::framewarp::active() {
+                crate::dlssfg::peek_for_framewarp(!streamline).and_then(|fw_in| {
+                    let path = if streamline {
+                        crate::framewarp::WarpPath::FrameGeneration
+                    } else {
+                        crate::framewarp::WarpPath::Direct
+                    };
+                    let target = crate::framewarp::record_warp(
+                        self,
+                        list,
+                        shown,
+                        [width, height],
+                        format,
+                        &fw_in,
+                        path,
+                        &mut warp_work,
+                    );
+                    target.and_then(|_| warp_work.output.clone())
+                })
+            } else {
+                None
+            };
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
-            let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
+            let (mut read, mut unread) = if warped_tex.is_some() {
+                (Vec::new(), Vec::new())
+            } else {
+                crate::barriers::bracket(shown, reads)
+            };
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
-            crate::barriers::record_textures(list, &read);
+            if !read.is_empty() {
+                crate::barriers::record_textures(list, &read);
+            }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
+            let src_texture: &ID3D12Resource = warped_tex.as_ref().unwrap_or(texture);
             let drawn = !whole || !over.is_empty();
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -19325,12 +19381,26 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                list.CopyResource(&back, src_texture);
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
-                    crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    if let Some(ref wt) = warped_tex {
+                        list.ResourceBarrier(&[transition(
+                            wt,
+                            D3D12_RESOURCE_STATE_COPY_SOURCE,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        )]);
+                    }
+                    crate::planes::record(self, list, &back, [width, height], format, src_texture, format, false);
+                    if let Some(ref wt) = warped_tex {
+                        list.ResourceBarrier(&[transition(
+                            wt,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        )]);
+                    }
                 }
                 for plane in &over {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
@@ -19384,6 +19454,9 @@ impl Host {
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);
+            }
+            if warp_work.output.is_some() {
+                retire(warp_work);
             }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);

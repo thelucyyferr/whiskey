@@ -92,12 +92,12 @@ use crate::host::HostList;
 // D3D12_BARRIER_SYNC bits.
 pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
-const SYNC_DRAW: u32 = 0x2;
+pub(crate) const SYNC_DRAW: u32 = 0x2;
 const SYNC_INDEX_INPUT: u32 = 0x4;
 const SYNC_VERTEX_SHADING: u32 = 0x8;
 const SYNC_PIXEL_SHADING: u32 = 0x10;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
-const SYNC_COMPUTE_SHADING: u32 = 0x80;
+pub(crate) const SYNC_COMPUTE_SHADING: u32 = 0x80;
 const SYNC_RAYTRACING: u32 = 0x100;
 pub(crate) const SYNC_COPY: u32 = 0x200;
 const SYNC_RESOLVE: u32 = 0x400;
@@ -327,7 +327,17 @@ pub(crate) fn is_read_layout(layout: u32) -> bool {
 /// Copy-Engine drains per frame. Locked once via `OnceLock` after the host
 /// device exists so `made_in()` and `side()` never disagree mid-run.
 /// Opt out with `LARP_BARRIER_NO_COPY_SYNC=0`.
-pub(crate) fn no_copy_sync() -> bool {
+pub(crate) fn sync_after_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let off = std::env::var("LARP_SYNC_AFTER_GUARD")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        !off
+    })
+}
+
+fn no_copy_sync() -> bool {
     static SKIP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if let Some(&v) = SKIP.get() {
         return v;
@@ -1185,8 +1195,25 @@ impl Read {
         if self.direct && zeroes(r, &copy.texture) {
             self.zeroed.push(self.textures.len());
         }
+        // Texture flicker & stale-patch guard (`LARP_SYNC_AFTER_GUARD`, default ON):
+        // when a texture leaves a write layout (draw/clear/copy/UAV) into a
+        // shader-readable layout on a direct list and `SyncAfter` only names
+        // compute shading (an intervening compute pass), keep `SYNC_ALL_SHADING`
+        // so subsequent graphics passes also wait for the write.
+        let mut after_sync = after.2;
+        if self.direct
+            && sync_after_guard()
+            && written_layout(from)
+            && !written_layout(to)
+            && after_sync != SYNC_ALL
+            && after_sync != SYNC_NONE
+            && after_sync & SYNC_COMPUTE_SHADING != 0
+            && after_sync & SYNC_ALL_SHADING == 0
+        {
+            after_sync |= SYNC_ALL_SHADING;
+        }
         self.textures.push(Texture {
-            sync: [before.2, after.2],
+            sync: [before.2, after_sync],
             access: [before.1, after.1],
             layout: [before.0, after.0],
             resource: copy.texture.as_raw(),

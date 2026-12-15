@@ -8,6 +8,11 @@ authors = ["thelucyyferr"]
 license = "GPL-3.0-or-later"
 edition = "2021"
 
+[features]
+default = ["edition-nvidia"]
+edition-nvidia = []
+edition-amd = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

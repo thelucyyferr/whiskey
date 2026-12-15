@@ -35,8 +35,8 @@
           <img src="whiskey-logo.png" alt="Whiskey" class="brand-img" />
         </div>
         <div class="brand-text">
-          <div class="brand-name">Whiskey</div>
-          <div class="brand-ver" id="brand-ver">v0.4.1</div>
+          <div class="brand-name">Whiskey <span class="edition-pill" id="edition-pill">NVIDIA</span></div>
+          <div class="brand-ver" id="brand-ver">v0.6.3</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -496,7 +496,7 @@
                 <div class="form-row">
                   <label class="field-label">Upscaler <button type="button" class="info-btn" data-info="upscaler">i</button></label>
                   <div class="seg-group" data-bind="upscaler">
-                    <button type="button" class="seg-btn" data-val="dlss">DLSS</button>
+                    <button type="button" class="seg-btn" data-val="dlss" data-edition="nvidia">DLSS</button>
                     <button type="button" class="seg-btn" data-val="fsr">FSR 3.1</button>
                     <button type="button" class="seg-btn" data-val="off">Off</button>
                   </div>
@@ -513,7 +513,7 @@
                     <option value="1.0">Native AA (100%)</option>
                   </select>
                 </div>
-                <div class="form-row">
+                <div class="form-row" data-edition="nvidia">
                   <label class="field-label">DLSS Model Preset <button type="button" class="info-btn" data-info="dlss_preset">i</button></label>
                   <select id="cfg-dlss-preset" class="select-input">
                     <option value="Default">Default</option>
@@ -539,29 +539,31 @@
                 <h2>Frame Generation &amp; Latency</h2>
                 <div class="form-row">
                   <label class="field-label">Frame Generation <button type="button" class="info-btn" data-info="frame_gen">i</button></label>
-                  <div class="seg-group" data-bind="frame_gen">
+                  <div class="seg-group" data-bind="frame_gen" id="fg-mult-group">
                     <button type="button" class="seg-btn" data-val="off">Off</button>
                     <button type="button" class="seg-btn" data-val="2x">2x</button>
-                    <button type="button" class="seg-btn" data-val="3x">3x</button>
-                    <button type="button" class="seg-btn" data-val="4x">4x</button>
+                    <button type="button" class="seg-btn" data-val="3x" data-requires-mfg="1" data-edition="nvidia">3x</button>
+                    <button type="button" class="seg-btn" data-val="4x" data-requires-mfg="1" data-edition="nvidia">4x</button>
+                    <button type="button" class="seg-btn" data-val="5x" data-requires-mfg="1" data-edition="nvidia">5x</button>
                   </div>
+                  <small class="fg-lock-hint" id="fg-lock-hint" data-edition="nvidia" hidden>3x / 4x / 5x locked — install &amp; enable MFG Unlocker first.</small>
                 </div>
                 <div class="form-row">
                   <label class="field-label">Frame Generator <button type="button" class="info-btn" data-info="frame_generator">i</button></label>
                   <select id="cfg-fg-gen" class="select-input">
-                    <option value="dlss">NVIDIA DLSS FG</option>
+                    <option value="dlss" data-edition="nvidia">NVIDIA DLSS FG</option>
                     <option value="fsr">AMD FSR FG</option>
                     <option value="mvfg">MVFG (Any GPU)</option>
                   </select>
                 </div>
-                <div class="form-row">
+                <div class="form-row" data-edition="nvidia">
                   <label class="field-label">Frame Gen Backend <button type="button" class="info-btn" data-info="fg_backend">i</button></label>
                   <div class="seg-group" data-bind="fg_backend">
                     <button type="button" class="seg-btn" data-val="ngx">Native NGX</button>
                     <button type="button" class="seg-btn" data-val="streamline">Streamline</button>
                   </div>
                 </div>
-                <div class="form-row">
+                <div class="form-row" data-edition="nvidia">
                   <label class="field-label">NVIDIA Reflex <button type="button" class="info-btn" data-info="reflex">i</button></label>
                   <div class="seg-group" data-bind="reflex">
                     <button type="button" class="seg-btn" data-val="off">Off</button>
@@ -569,12 +571,33 @@
                     <button type="button" class="seg-btn" data-val="boost">Boost</button>
                   </div>
                 </div>
-                <div class="toggle-row">
+                <div class="toggle-row" data-edition="nvidia">
                   <div>
-                    <span class="field-label">MFG Unlocker (3x/4x on RTX 40) <button type="button" class="info-btn" data-info="mfg_unlocker">i</button></span>
-                    <small>Install MFG Unlocker in the Add-ons tab first.</small>
+                    <span class="field-label">MFG Unlocker (3x/4x/5x on RTX 40) <button type="button" class="info-btn" data-info="mfg_unlocker">i</button></span>
+                    <small id="mfg-status-hint">Install MFG Unlocker in the Add-ons tab to unlock 3x/4x/5x.</small>
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-mfg" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row" data-edition="nvidia">
+                  <div>
+                    <span class="field-label">Reflex 2 Frame Warp <span class="badge-beta">BETA</span> <button type="button" class="info-btn" data-info="frame_warp">i</button></span>
+                    <small id="latewarp-status-hint">Warps latest 3D view before scanout for ultra-low FG latency. Off by default.</small>
+                    <div class="inline-actions" id="latewarp-install-row" style="margin-top:6px;">
+                      <button type="button" class="btn btn-soft btn-xs" id="btn-install-latewarp">Install Reflex 2 Runtime (nvngx_latewarp.dll)</button>
+                    </div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-frame-warp" /><span class="slider"></span></label>
+                </div>
+                <div class="form-row" data-edition="nvidia" id="row-frame-warp-reach">
+                  <label class="field-label">Frame Warp Reach <span class="badge-beta">BETA</span> <button type="button" class="info-btn" data-info="frame_warp_reach">i</button></label>
+                  <select id="cfg-frame-warp-reach" class="select-input">
+                    <option value="1.0">1.0° (Tightest)</option>
+                    <option value="1.5">1.5°</option>
+                    <option value="1.9">1.9° (Recommended)</option>
+                    <option value="2.5">2.5°</option>
+                    <option value="3.0">3.0°</option>
+                    <option value="4.0">4.0° (Max)</option>
+                  </select>
                 </div>
               </div>
             </div>
@@ -787,6 +810,7 @@
               <div class="action-row">
                 <button class="btn btn-soft" id="btn-open-cache-exp">Open Cache Folder</button>
                 <button class="btn btn-soft" id="btn-clean-cache">Clean Temporary Cache</button>
+                <button class="btn btn-soft" id="btn-clear-shader-cache">Clear Shader &amp; Pipeline Cache</button>
                 <button class="btn btn-soft" id="btn-check-update-folders">Check for Updates</button>
               </div>
             </div>
@@ -797,7 +821,10 @@
             <div class="page-header">
               <div>
                 <h1>Whiskey Tuning</h1>
-                <p class="subtitle">Signature 6 GB VRAM, ≤12 GB RAM, shader/RT, and UI asset cache optimizations.</p>
+                <p class="subtitle" id="tuning-hw-subtitle">All tuning toggles start OFF for a clean baseline. Click Auto-Apply to tune for your exact CPU, GPU, and RAM.</p>
+              </div>
+              <div class="header-actions">
+                <button class="btn btn-primary" id="btn-tuning-auto-rec">Auto-Apply Recommended for My PC</button>
               </div>
             </div>
             <div class="card-grid two-col">
@@ -851,12 +878,19 @@
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-anti-freeze" /><span class="slider"></span></label>
                 </div>
-                <div class="toggle-row">
+                <div class="toggle-row" data-edition="nvidia">
                   <div>
                     <span class="field-label">Streamline VRAM Guard (Anti-Spill) <button type="button" class="info-btn" data-info="streamline_vram_guard">i</button></span>
-                    <small>Reserves 256 MB WDDM headroom on 6 GB GPUs during Streamline 2x/3x FG without triggering compaction storms.</small>
+                    <small>Optional 256 MB WDDM headroom on 6 GB GPUs during Streamline FG. Keep OFF unless hitting VRAM crashes.</small>
                   </div>
                   <label class="switch"><input type="checkbox" id="cfg-sl-vram-guard" /><span class="slider"></span></label>
+                </div>
+                <div class="toggle-row" data-edition="amd">
+                  <div>
+                    <span class="field-label">AMD RT Minimum Preset (Anti-Hang) <button type="button" class="info-btn" data-info="amd_rt_min_preset">i</button></span>
+                    <small>Applies safe minimum Ray Tracing preset on AMD Radeon GPUs to prevent driver TDR hangs &amp; boost dense-city FPS.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-amd-rt-min" /><span class="slider"></span></label>
                 </div>
                 <div class="toggle-row">
                   <div>
@@ -904,7 +938,8 @@
                   <select id="cfg-kept-mips" class="select-input">
                     <option value="Auto">Auto</option>
                     <option value="96">96 MB (Ultra Safe)</option>
-                    <option value="128">128 MB (6 GB Recommended)</option>
+                    <option value="128">128 MB (6 GB Light)</option>
+                    <option value="192">192 MB (6 GB Anti-Poly Recommended)</option>
                     <option value="256">256 MB</option>
                     <option value="512">512 MB</option>
                   </select>
@@ -914,8 +949,9 @@
                   <select id="cfg-stream-budget" class="select-input">
                     <option value="Auto">Auto (Recommended)</option>
                     <option value="2000">2000 MB</option>
+                    <option value="2150">2150 MB (6 GB + Streamline 3x Recommended)</option>
                     <option value="2560">2560 MB</option>
-                    <option value="2800">2800 MB (6 GB + Streamline 3x)</option>
+                    <option value="2800">2800 MB</option>
                     <option value="3000">3000 MB</option>
                     <option value="3200">3200 MB (6 GB Native / 2x)</option>
                     <option value="3500">3500 MB</option>
@@ -941,7 +977,7 @@
                   </select>
                 </div>
                 <div class="action-row">
-                  <button class="btn btn-soft" id="btn-heap-1024">NVIDIA Shader Heap 1024 MiB</button>
+                  <button class="btn btn-soft" id="btn-heap-1024" data-edition="nvidia">NVIDIA Shader Heap 1024 MiB</button>
                   <button class="btn btn-soft" id="btn-gpu-pref">Pin High-Perf GPU</button>
                 </div>
               </div>

@@ -54,6 +54,10 @@ pub enum Target {
     /// Opt-in NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR /
     /// expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable: 0 off, 1 on.
     NvapiCvv,
+    /// NVIDIA Reflex 2 Frame Warp (BETA): 0 off, 1 on.
+    FrameWarp,
+    /// Reflex 2 Frame Warp reach in degrees (1.0 - 4.0, default 1.9).
+    FrameWarpReach,
     /// The title's first-person view (`larp_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
@@ -80,6 +84,8 @@ impl Target {
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
+            Target::FrameWarp => Some("off"),
+            Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -96,6 +102,8 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::Upscaler
             | Target::Sharpening
             | Target::HudPlacement
@@ -429,6 +437,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("LARP_REFLEX"),
+    },
+    Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp (BETA)",
+        about: "Experimental. Warps the 3D view to your latest aim. Requires RTX, nvngx_latewarp.dll, and an upscaler. Off by default.",
+        target: Target::FrameWarp,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_FRAME_WARP"),
+    },
+    Setting {
+        key: "frame_warp_reach",
+        page: Page::Picture,
+        label: "Frame Warp reach",
+        about: "Maximum degrees Frame Warp may turn a frame (default 1.9 deg). Higher values increase edge padding smear.",
+        target: Target::FrameWarpReach,
+        choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
+        when: When::Now,
+        env: Some("LARP_FRAME_WARP_MAX_DEG"),
     },
     Setting {
         key: "texture_detail",

@@ -952,6 +952,7 @@ struct Inputs {
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+    consumed: crate::framewarp::ConsumedInput,
 }
 
 static COPIES: Mutex<CopyPool> = Mutex::new(CopyPool { pairs: Vec::new() });
@@ -1174,8 +1175,8 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
+    // Streamline's frame generation (`crate::slfg`) and Reflex 2 Frame Warp tag the same copies.
+    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::framewarp::wants_inputs() {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1257,6 +1258,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        consumed: crate::framewarp::snapshot_consumed(),
     };
     let key = crate::list::submitted_as(title_list) as usize;
     let mut pending = held(&PENDING);
@@ -1333,18 +1335,18 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     /// Camera space to the world, and back.
-    to_world: M4,
-    from_world: M4,
+    pub(crate) to_world: M4,
+    pub(crate) from_world: M4,
     /// Camera space to clip space without jitter, and back.
-    to_clip: M4,
-    from_clip: M4,
-    near: f32,
-    far: f32,
+    pub(crate) to_clip: M4,
+    pub(crate) from_clip: M4,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
     /// Radians.
-    fov: f32,
-    aspect: f32,
+    pub(crate) fov: f32,
+    pub(crate) aspect: f32,
 }
 
 impl View {
@@ -3952,6 +3954,26 @@ fn streamline_projection_rejects_invalid_inputs() {
 
 /// The inputs of the frame last submitted, taken (each frame's once), for
 /// Streamline's frame generation. Consume the frame even with generation off.
+/// Returns depth + camera inputs for Reflex 2 Frame Warp. When `consume` is
+/// false (Streamline FG active), peeks without taking `SUBMITTED` so Streamline
+/// still receives the same frame's inputs.
+pub(crate) fn peek_for_framewarp(consume: bool) -> Option<crate::framewarp::WarpFrameInputs> {
+    let mut slot = held(&SUBMITTED);
+    let inputs = if consume { slot.take()? } else { slot.as_ref()? };
+    let view = inputs.camera.as_ref().and_then(|camera| View::of(camera, inputs))?;
+    if crate::framewarp::active() {
+        crate::framewarp::publish_view(Some(view).filter(|_| !inputs.reset), inputs.consumed);
+    }
+    Some(crate::framewarp::WarpFrameInputs {
+        depth: inputs.copies.depth.clone(),
+        depth_size: inputs.render,
+        depth_inverted: inputs.depth_inverted,
+        reset: inputs.reset,
+        view,
+        consumed: inputs.consumed,
+    })
+}
+
 pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
     let frame = streamline_frame(enabled);
     if frame.is_none() {

@@ -19,6 +19,87 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const GITHUB_REPO: &str = "thelucyyferr/whiskey";
 
+#[cfg(feature = "edition-amd")]
+const EDITION: &str = "amd";
+#[cfg(not(feature = "edition-amd"))]
+const EDITION: &str = "nvidia";
+
+fn resolve_larp_exe(root: &Path) -> PathBuf {
+    let direct = root.join("larp.exe");
+    if direct.exists() {
+        return direct;
+    }
+    root.join("bin").join("larp.exe")
+}
+
+fn resolve_shader_replace(root: &Path) -> PathBuf {
+    let direct = root.join("shader-replace");
+    if direct.is_dir() {
+        return direct;
+    }
+    root.join("bin").join("shader-replace")
+}
+
+fn resolve_runtime_subdir(root: &Path, name: &str) -> PathBuf {
+    let direct = root.join(name);
+    if direct.is_dir() && fs::read_dir(&direct).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        return direct;
+    }
+    let legacy = root.join("bin").join(name);
+    if legacy.is_dir() && fs::read_dir(&legacy).map(|mut d| d.next().is_some()).unwrap_or(false) {
+        return legacy;
+    }
+    direct
+}
+
+fn ensure_runtime_layout(root: &Path) {
+    let _ = fs::create_dir_all(root.join("cache"));
+    let _ = fs::create_dir_all(root.join("data"));
+    let _ = fs::create_dir_all(root.join("logs"));
+    if EDITION == "amd" {
+        let _ = fs::create_dir_all(root.join("fsr"));
+    } else {
+        let _ = fs::create_dir_all(root.join("dlss"));
+        let _ = fs::create_dir_all(root.join("streamline"));
+        let _ = fs::create_dir_all(root.join("mfg"));
+    }
+}
+
+fn is_mfg_installed(root: &Path) -> bool {
+    for dir in [root.join("mfg"), root.join("bin").join("mfg")] {
+        if dir.join("MFGUnlocker.dll").exists() || dir.join("winmm.dll").exists() {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_latewarp_installed(root: &Path) -> bool {
+    for dir in [
+        root.join("dlss"),
+        root.join("dlss-latewarp"),
+        root.join("streamline"),
+        root.join("bin").join("dlss"),
+        root.join("bin").join("dlss-latewarp"),
+        root.join("bin").join("streamline"),
+    ] {
+        if dir.join("nvngx_latewarp.dll").exists() {
+            return true;
+        }
+    }
+    let ota = Path::new(r"C:\ProgramData\NVIDIA\NGX\models\latewarp");
+    if ota.is_dir() {
+        if let Ok(entries) = fs::read_dir(ota) {
+            for e in entries.flatten() {
+                if e.path().join("nvngx_latewarp.dll").exists() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 struct PrepareStatus {
     running: bool,
@@ -87,6 +168,12 @@ struct WhiskeyConfig {
     fg_backend: String,
     reflex: String,
     mfg_unlocker: bool,
+    #[serde(default)]
+    frame_warp: bool,
+    #[serde(default = "default_frame_warp_reach")]
+    frame_warp_reach: String,
+    #[serde(default)]
+    amd_rt_min_preset: bool,
 
     // Controls
     controls_mode: String,
@@ -118,19 +205,19 @@ struct WhiskeyConfig {
     dstorage_cache_gb: String,
     #[serde(default = "default_pipeline_workers")]
     pipeline_workers: String,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     keep_drawn_pipelines: bool,
     #[serde(default)]
     rt_efficiency: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     anti_freeze_wait: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     streamline_vram_guard: bool,
     #[serde(default)]
     async_heap_reap: bool,
     #[serde(default)]
     dstorage_burst: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     unlock_dlc: bool,
 
     // Advanced
@@ -154,12 +241,13 @@ struct WhiskeyConfig {
     has_configured: bool,
 }
 
-fn default_true() -> bool { true }
-fn default_dstorage_cache() -> String { "4".into() }
-fn default_pipeline_workers() -> String { "4".into() }
+fn default_dstorage_cache() -> String { "Auto".into() }
+fn default_pipeline_workers() -> String { "Auto".into() }
+fn default_frame_warp_reach() -> String { "1.9".into() }
 
 impl Default for WhiskeyConfig {
     fn default() -> Self {
+        let is_amd = EDITION == "amd";
         Self {
             game_dir: default_game_dir(),
             runtime_root: default_runtime_root(),
@@ -188,20 +276,23 @@ impl Default for WhiskeyConfig {
             panel_opacity: "50".into(),
             panel_color: "black".into(),
             advisor: true,
-            texture_detail: "1 level down".into(),
+            texture_detail: "full".into(),
             motion_blur: "default".into(),
             exposure: "default".into(),
 
             fps_cap: "Uncap".into(),
-            upscaler: "dlss".into(),
-            upscaler_scale: "0.5333".into(),
-            dlss_preset: "M".into(),
-            sharpening: "0.5".into(),
-            frame_gen: "2x".into(),
-            frame_generator: "dlss".into(),
+            upscaler: if is_amd { "fsr".into() } else { "dlss".into() },
+            upscaler_scale: "0.58".into(),
+            dlss_preset: "K".into(),
+            sharpening: "0.3".into(),
+            frame_gen: if is_amd { "off".into() } else { "2x".into() },
+            frame_generator: if is_amd { "fsr".into() } else { "dlss".into() },
             fg_backend: "ngx".into(),
-            reflex: "on".into(),
+            reflex: if is_amd { "off".into() } else { "on".into() },
             mfg_unlocker: false,
+            frame_warp: false,
+            frame_warp_reach: "1.9".into(),
+            amd_rt_min_preset: false,
 
             controls_mode: "auto".into(),
             prompts: "auto".into(),
@@ -215,26 +306,28 @@ impl Default for WhiskeyConfig {
             ds_lightbar: "dynamic".into(),
             haptics_gain: "8".into(),
 
-            optimize_6gb_vram: true,
-            ui_half_res: true,
-            whiskey_low_ram_12gb: true,
-            shader_rt_profile: "balanced".into(),
-            vol_raymarch_low: true,
-            alpha_trans_low: true,
-            rt_fast_trace: true,
-            inflate_cache_mb: "128".into(),
-            kept_mips_mb: "128".into(),
+            // Fresh-install Whiskey Tuning defaults: ALL OFF (clean stock baseline).
+            // Users can click "Auto-Apply Recommended for My PC" to tune for their exact CPU/GPU/RAM.
+            optimize_6gb_vram: false,
+            ui_half_res: false,
+            whiskey_low_ram_12gb: false,
+            shader_rt_profile: "stock".into(),
+            vol_raymarch_low: false,
+            alpha_trans_low: false,
+            rt_fast_trace: false,
+            inflate_cache_mb: "0".into(),
+            kept_mips_mb: "Auto".into(),
             stream_budget: "Auto".into(),
             submit_ahead: false,
-            dstorage_cache_gb: "4".into(),
-            pipeline_workers: "4".into(),
-            keep_drawn_pipelines: true,
+            dstorage_cache_gb: "Auto".into(),
+            pipeline_workers: "Auto".into(),
+            keep_drawn_pipelines: false,
             rt_efficiency: false,
-            anti_freeze_wait: true,
-            streamline_vram_guard: true,
+            anti_freeze_wait: false,
+            streamline_vram_guard: false,
             async_heap_reap: false,
             dstorage_burst: false,
-            unlock_dlc: true,
+            unlock_dlc: false,
 
             no_tearing: false,
             force_af: "16".into(),
@@ -268,6 +361,9 @@ struct SystemCheckItem {
 #[derive(Debug, Clone, Serialize)]
 struct SystemInfo {
     version: String,
+    edition: String,
+    mfg_installed: bool,
+    latewarp_installed: bool,
     gpu_name: String,
     gpu_vram_gb: f64,
     gpu_driver: String,
@@ -334,7 +430,7 @@ struct UpdateCheckResult {
 fn default_runtime_root() -> String {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            if dir.join("bin").join("larp.exe").exists() {
+            if resolve_larp_exe(dir).exists() {
                 return dir.to_string_lossy().to_string();
             }
         }
@@ -506,7 +602,7 @@ fn load_config() -> WhiskeyConfig {
             let mut changed = false;
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
-                    if dir.join("bin").join("larp.exe").exists() {
+                    if resolve_larp_exe(dir).exists() {
                         let exe_dir = dir.to_string_lossy().to_string();
                         if !cfg.runtime_root.eq_ignore_ascii_case(&exe_dir) {
                             cfg.runtime_root = exe_dir;
@@ -515,13 +611,14 @@ fn load_config() -> WhiskeyConfig {
                     }
                 }
             }
-            if !PathBuf::from(&cfg.runtime_root).join("bin").join("larp.exe").exists() {
+            if !resolve_larp_exe(Path::new(&cfg.runtime_root)).exists() {
                 let fallback = default_runtime_root();
-                if PathBuf::from(&fallback).join("bin").join("larp.exe").exists() {
+                if resolve_larp_exe(Path::new(&fallback)).exists() {
                     cfg.runtime_root = fallback;
                     changed = true;
                 }
             }
+            ensure_runtime_layout(Path::new(&cfg.runtime_root));
             if changed {
                 if let Ok(json) = serde_json::to_string_pretty(&cfg) {
                     let _ = fs::write(&path, json);
@@ -530,7 +627,9 @@ fn load_config() -> WhiskeyConfig {
             return cfg;
         }
     }
-    WhiskeyConfig::default()
+    let cfg = WhiskeyConfig::default();
+    ensure_runtime_layout(Path::new(&cfg.runtime_root));
+    cfg
 }
 
 #[tauri::command]
@@ -584,7 +683,8 @@ fn get_system_info_blocking(
     cache_dir: String,
     saved_pid: Option<u32>,
 ) -> SystemInfo {
-    let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
+    let root_path = PathBuf::from(&runtime_root);
+    let larp_exe = resolve_larp_exe(&root_path);
     let larp_esc = larp_exe.to_string_lossy().replace('\'', "''");
 
     let ps = format!(
@@ -679,8 +779,10 @@ if (Test-Path '{larp_esc}') {{
         .join("game_scarlett_master.exe")
         .exists();
     let larp_found = larp_exe.exists();
-    let sr_dir = PathBuf::from(&runtime_root).join("bin").join("shader-replace");
+    let sr_dir = resolve_shader_replace(&root_path);
     let (sr_count, _) = count_files_and_bytes(&sr_dir);
+    let mfg_installed = is_mfg_installed(&root_path);
+    let latewarp_installed = is_latewarp_installed(&root_path);
 
     let resolved_cache = if !cache_dir.trim().is_empty() {
         PathBuf::from(cache_dir.trim())
@@ -938,6 +1040,9 @@ if (Test-Path '{larp_esc}') {{
 
     SystemInfo {
         version: CURRENT_VERSION.to_string(),
+        edition: EDITION.to_string(),
+        mfg_installed,
+        latewarp_installed,
         gpu_name,
         gpu_vram_gb,
         gpu_driver,
@@ -1061,21 +1166,21 @@ async fn open_url(url: String) -> ActionResult {
 #[tauri::command]
 fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> ActionResult {
     let mut root = PathBuf::from(&cfg.runtime_root);
-    if !root.join("bin").join("larp.exe").exists() {
+    if !resolve_larp_exe(&root).exists() {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                if dir.join("bin").join("larp.exe").exists() {
+                if resolve_larp_exe(dir).exists() {
                     root = dir.to_path_buf();
                 }
             }
         }
     }
-    let larp_exe = root.join("bin").join("larp.exe");
+    let larp_exe = resolve_larp_exe(&root);
     if !larp_exe.exists() {
         return ActionResult {
             ok: false,
             message: format!(
-                "bin\\larp.exe not found in {}. Extract the full ZIP (including the 'bin' folder) or restore larp.exe from Windows Defender.",
+                "larp.exe not found in {}. Extract the full Whiskey ZIP or restore larp.exe from Windows Defender.",
                 root.display()
             ),
         };
@@ -1120,15 +1225,24 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     cmd.env("LARP_GAME_DIR", &cfg.game_dir);
     cmd.env("LARP_CACHE_DIR", &cache_dir);
     cmd.env("LARP_DATA_DIR", &data_dir);
-    cmd.env("LARP_DLSS_PATH", root.join("bin").join("dlss"));
-    cmd.env("LARP_FSR_PATH", root.join("bin").join("fsr"));
+    cmd.env("LARP_DLSS_PATH", resolve_runtime_subdir(&root, "dlss"));
+    cmd.env("LARP_FSR_PATH", resolve_runtime_subdir(&root, "fsr"));
+    let lw_dir = resolve_runtime_subdir(&root, "dlss-latewarp");
+    if lw_dir.exists() {
+        cmd.env("LARP_LATEWARP_PATH", &lw_dir);
+    }
     if !cfg.streamline_dir.trim().is_empty() {
         cmd.env("LARP_STREAMLINE_DIR", cfg.streamline_dir.trim());
+    } else {
+        let sl_dir = resolve_runtime_subdir(&root, "streamline");
+        if sl_dir.exists() {
+            cmd.env("LARP_STREAMLINE_DIR", &sl_dir);
+        }
     }
     if !cfg.controls_ini.trim().is_empty() {
         cmd.env("LARP_CONTROLS_INI", cfg.controls_ini.trim());
     }
-    let sr_dir = root.join("bin").join("shader-replace");
+    let sr_dir = resolve_shader_replace(&root);
     if sr_dir.exists() {
         cmd.env("LARP_SHADER_REPLACE", &sr_dir);
     }
@@ -1194,13 +1308,40 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     cmd.env("LARP_REFLEX", &cfg.reflex);
     cmd.env("LARP_TEXTURE_DETAIL", &cfg.texture_detail);
 
-    cmd.env("LARP_FRAME_GENERATION", &cfg.frame_gen);
-    if cfg.frame_gen != "off" {
-        cmd.env("LARP_FRAME_GENERATOR", &cfg.frame_generator);
-        cmd.env("LARP_FG_BACKEND", &cfg.fg_backend);
+    // Enforce FG lock when MFG Unlocker is unavailable or on AMD Edition
+    let mfg_ready = EDITION != "amd" && cfg.mfg_unlocker && is_mfg_installed(&root);
+    let effective_fg = match cfg.frame_gen.as_str() {
+        "3x" | "4x" | "5x" if !mfg_ready => {
+            if EDITION == "amd" { "2x" } else { "2x" }
+        }
+        other => other,
+    };
+    cmd.env("LARP_FRAME_GENERATION", effective_fg);
+    if effective_fg != "off" {
+        let fg_gen = if EDITION == "amd" && cfg.frame_generator == "dlss" {
+            "fsr"
+        } else {
+            &cfg.frame_generator
+        };
+        cmd.env("LARP_FRAME_GENERATOR", fg_gen);
+        cmd.env("LARP_FG_BACKEND", if EDITION == "amd" { "ngx" } else { &cfg.fg_backend });
         cmd.env("LARP_PRESENT_QUEUE", "1");
     }
-    cmd.env("LARP_MFG_UNLOCKER", if cfg.mfg_unlocker { "1" } else { "0" });
+    cmd.env("LARP_MFG_UNLOCKER", if mfg_ready { "1" } else { "0" });
+
+    // Reflex 2 Frame Warp (BETA, opt-in, NVIDIA Edition only)
+    if EDITION != "amd" && cfg.frame_warp && is_latewarp_installed(&root) {
+        cmd.env("LARP_FRAME_WARP", "1");
+        if !cfg.frame_warp_reach.trim().is_empty() {
+            cmd.env("LARP_FRAME_WARP_MAX_DEG", cfg.frame_warp_reach.trim());
+        }
+    }
+
+    // AMD Edition: Ray Tracing Minimum Preset (prevents Radeon GPU TDR hangs)
+    if EDITION == "amd" && cfg.amd_rt_min_preset {
+        cmd.env("LARP_TIER_A_TUNE", "1");
+        cmd.env("LARP_RT_TLAS_FAST_TRACE", "1");
+    }
 
     // VISE toggle: VISE installs via xinput1_4.dll proxy into bin\ beside larp.exe
     let bin_dir = root.join("bin");
@@ -1499,22 +1640,22 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
     }
 
     let mut root = PathBuf::from(&cfg.runtime_root);
-    if !root.join("bin").join("larp.exe").exists() {
+    if !resolve_larp_exe(&root).exists() {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                if dir.join("bin").join("larp.exe").exists() {
+                if resolve_larp_exe(dir).exists() {
                     root = dir.to_path_buf();
                 }
             }
         }
     }
-    let larp_exe = root.join("bin").join("larp.exe");
+    let larp_exe = resolve_larp_exe(&root);
     let game_exe = PathBuf::from(&cfg.game_dir).join("game_scarlett_master.exe");
     if !larp_exe.exists() {
         return ActionResult {
             ok: false,
             message: format!(
-                "bin\\larp.exe not found in {}. Extract the full ZIP (including the 'bin' folder) or restore larp.exe from Windows Defender.",
+                "larp.exe not found in {}. Extract the full Whiskey ZIP or restore larp.exe from Windows Defender.",
                 root.display()
             ),
         };
@@ -1525,7 +1666,7 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
             message: "game_scarlett_master.exe not found".into(),
         };
     }
-    let sr_dir_check = root.join("bin").join("shader-replace");
+    let sr_dir_check = resolve_shader_replace(&root);
     let sr_has_files = sr_dir_check.exists()
         && fs::read_dir(&sr_dir_check)
             .map(|mut d| d.next().is_some())
@@ -1534,7 +1675,7 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         return ActionResult {
             ok: false,
             message: format!(
-                "Missing bin\\shader-replace folder in {}. Extract the full Whiskey ZIP (including bin\\shader-replace) into your Whiskey folder.",
+                "Missing shader-replace folder in {}. Extract the full Whiskey ZIP (including shader-replace) into your Whiskey folder.",
                 root.display()
             ),
         };
@@ -1573,8 +1714,8 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         .env("LARP_GAME_DIR", &cfg.game_dir)
         .env("LARP_CACHE_DIR", &cache_dir)
         .env("LARP_DATA_DIR", &data_dir)
-        .env("LARP_DLSS_PATH", root.join("bin").join("dlss"))
-        .env("LARP_FSR_PATH", root.join("bin").join("fsr"))
+        .env("LARP_DLSS_PATH", resolve_runtime_subdir(&root, "dlss"))
+        .env("LARP_FSR_PATH", resolve_runtime_subdir(&root, "fsr"))
         .env("LARP_RESOLUTION", &cfg.resolution)
         .env("LARP_UPSCALER", &cfg.upscaler)
         .env("LARP_TEXTURE_DETAIL", &cfg.texture_detail)
@@ -1584,7 +1725,7 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let sr_dir = root.join("bin").join("shader-replace");
+    let sr_dir = resolve_shader_replace(&root);
     if sr_dir.exists() {
         cmd.env("LARP_SHADER_REPLACE", &sr_dir);
     }
@@ -1738,7 +1879,7 @@ fn cancel_prepare_shaders(state: State<AppState>) -> ActionResult {
 
 #[tauri::command]
 async fn set_high_perf_gpu(runtime_root: String) -> ActionResult {
-    let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
+    let larp_exe = resolve_larp_exe(Path::new(&runtime_root));
     let p = larp_exe.to_string_lossy().replace('\'', "''");
     let ps = format!(
         "New-Item -Path 'HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences' -Force | Out-Null; Set-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\DirectX\\UserGpuPreferences' -Name '{p}' -Value 'GpuPreference=2;'"
@@ -1752,11 +1893,11 @@ async fn set_high_perf_gpu(runtime_root: String) -> ActionResult {
 
 #[tauri::command]
 async fn set_shader_heap(runtime_root: String, mb: u32) -> ActionResult {
-    let larp_exe = PathBuf::from(&runtime_root).join("bin").join("larp.exe");
+    let larp_exe = resolve_larp_exe(Path::new(&runtime_root));
     if !larp_exe.exists() {
         return ActionResult {
             ok: false,
-            message: "bin\\larp.exe not found".into(),
+            message: "larp.exe not found".into(),
         };
     }
     let p = larp_exe.to_string_lossy().replace('\'', "''");
@@ -2753,12 +2894,104 @@ fn save_logs_as(runtime_root: String, launcher_log: Option<String>) -> ActionRes
 // ---------------- Self-Updater ----------------
 
 #[tauri::command]
+async fn clear_shader_cache(runtime_root: String, cache_dir: String) -> ActionResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = if !cache_dir.trim().is_empty() {
+            PathBuf::from(cache_dir.trim())
+        } else {
+            PathBuf::from(&runtime_root).join("cache")
+        };
+        let mut removed = 0usize;
+        for sub in ["pipelines", "shaders", "dxil"] {
+            let p = base.join(sub);
+            if p.exists() && fs::remove_dir_all(&p).is_ok() {
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            ActionResult {
+                ok: true,
+                message: "Shader & pipeline cache was already empty.".into(),
+            }
+        } else {
+            ActionResult {
+                ok: true,
+                message: format!("Cleared shader & pipeline cache ({removed} folders removed). Run Prepare Shaders before launching."),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|e| ActionResult {
+        ok: false,
+        message: format!("Clear cache failed: {e}"),
+    })
+}
+
+#[tauri::command]
+async fn install_latewarp_runtime(runtime_root: String) -> ActionResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(&runtime_root);
+        let dlss_dir = resolve_runtime_subdir(&root, "dlss");
+        let _ = fs::create_dir_all(&dlss_dir);
+        let dst = dlss_dir.join("nvngx_latewarp.dll");
+        let dst_esc = dst.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$url = 'https://github.com/skuza-oss/vodka-runtimes/releases/download/latewarp-310.7/nvngx_latewarp.dll'
+$expected = '4cd075c1602458f731480db39c8c84965fb15c36e77c5ecc3304a6c199a893d2'
+$tmp = '{dst_esc}.download'
+try {{
+  Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $stream = [IO.File]::OpenRead($tmp)
+  try {{ $actual = ([BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')).ToLower() }} finally {{ $stream.Dispose() }}
+  if ($actual -ne $expected) {{ throw "SHA-256 mismatch: $actual" }}
+  Move-Item -Force $tmp '{dst_esc}'
+  Write-Output 'OK'
+}} catch {{
+  Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+  Write-Output "ERR:$($_.Exception.Message)"
+}}
+"#
+        );
+        let out = run_ps(&ps);
+        if out.trim() == "OK" {
+            ActionResult {
+                ok: true,
+                message: format!("Installed Reflex 2 runtime (nvngx_latewarp.dll, SHA-256 verified) to {}", dst.display()),
+            }
+        } else {
+            ActionResult {
+                ok: false,
+                message: format!("Reflex 2 runtime install failed: {}", out.trim()),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|e| ActionResult {
+        ok: false,
+        message: format!("Reflex 2 runtime install failed: {e}"),
+    })
+}
+
+#[tauri::command]
 async fn check_app_update() -> UpdateCheckResult {
+    let edition_rx = if EDITION == "amd" {
+        "Whiskey.*AMD.*\\.zip$"
+    } else {
+        "Whiskey.*NVIDIA.*\\.zip$"
+    };
     let ps = format!(
         r#"
 try {{
   $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_REPO}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
-  $asset = $rel.assets | Where-Object {{ $_.name -match 'Whiskey.*\.zip$|Whiskey\.exe$' }} | Select-Object -First 1
+  $asset = $rel.assets | Where-Object {{ $_.name -match '{edition_rx}' }} | Select-Object -First 1
+  if (-not $asset) {{
+    $asset = $rel.assets | Where-Object {{ $_.name -match 'Whiskey.*\.zip$|Whiskey\.exe$' }} | Select-Object -First 1
+  }}
   [PSCustomObject]@{{
     ok = $true
     tag = $rel.tag_name
@@ -2867,11 +3100,25 @@ try {{
     }}
     $newLarp = Get-ChildItem -Path $tmpDir -Recurse -Filter 'larp.exe' | Select-Object -First 1
     if ($newLarp -and '{exe_dir}') {{
-      $binDir = Join-Path '{exe_dir}' 'bin'
-      if (-not (Test-Path $binDir)) {{ New-Item -ItemType Directory -Force -Path $binDir | Out-Null }}
-      $dstLarp = Join-Path $binDir 'larp.exe'
+      $rootLarp = Join-Path '{exe_dir}' 'larp.exe'
       for ($i = 0; $i -lt 6; $i++) {{
-        try {{ Copy-Item -Force $newLarp.FullName $dstLarp; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+        try {{ Copy-Item -Force $newLarp.FullName $rootLarp; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+      }}
+      $legacyLarp = Join-Path (Join-Path '{exe_dir}' 'bin') 'larp.exe'
+      if (Test-Path $legacyLarp) {{
+        for ($i = 0; $i -lt 6; $i++) {{
+          try {{ Copy-Item -Force $newLarp.FullName $legacyLarp; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+        }}
+      }}
+    }}
+    $newSr = Get-ChildItem -Path $tmpDir -Recurse -Directory -Filter 'shader-replace' | Select-Object -First 1
+    if ($newSr -and '{exe_dir}') {{
+      $dstSr = Join-Path '{exe_dir}' 'shader-replace'
+      New-Item -ItemType Directory -Force -Path $dstSr | Out-Null
+      Copy-Item -Path (Join-Path $newSr.FullName '*') -Destination $dstSr -Recurse -Force -ErrorAction SilentlyContinue
+      $legacySr = Join-Path (Join-Path '{exe_dir}' 'bin') 'shader-replace'
+      if (Test-Path $legacySr) {{
+        Copy-Item -Path (Join-Path $newSr.FullName '*') -Destination $legacySr -Recurse -Force -ErrorAction SilentlyContinue
       }}
     }}
   }} else {{
@@ -3098,6 +3345,8 @@ fn main() {
             backup_saves,
             import_saves,
             clean_old_cache,
+            clear_shader_cache,
+            install_latewarp_runtime,
             read_latest_log,
             save_logs_as,
             check_app_update,

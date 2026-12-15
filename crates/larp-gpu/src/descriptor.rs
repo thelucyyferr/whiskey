@@ -1376,6 +1376,7 @@ pub(crate) fn writing(handle: u64) -> Writing {
 /// periodic 50–100 ms frame-time spikes on Windows (first measured in #923).
 /// 2048 spins (~tens of µs) lets normal writers finish without sleeping while
 /// still backing off to 1 ms when a writer is genuinely preempted.
+const READ_RECORD_YIELD: u32 = 64;
 const READ_SPINS: u32 = 2048;
 
 /// The first `N` words of the record at `handle` (3: tag, index,
@@ -1410,10 +1411,15 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
             again = true;
         }
         // A preempted lower-priority writer needs a runnable CPU to finish.
-        // Yielding only to other runnable peers can keep all cores busy.
+        // Yield once early to release the SMT sibling on <=16T CPUs before
+        // falling back to a 1 ms sleep if the writer stays parked.
         if spins_left > 0 {
             spins_left -= 1;
-            spin_loop();
+            if spins_left == READ_SPINS - READ_RECORD_YIELD {
+                std::thread::yield_now();
+            } else {
+                spin_loop();
+            }
         } else {
             sleep(std::time::Duration::from_millis(1));
         }

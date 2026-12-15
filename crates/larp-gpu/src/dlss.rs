@@ -1001,11 +1001,29 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder, searched after the program's own (or `dlss\` beside `larp.exe`).
+    // The model's folder (plus any Reflex 2 latewarp folder), searched after the program's own.
     let model = model_folder();
-    // Kept for the run: NGX may look in the folder after init returns.
+    let mut path_list: Vec<String> = Vec::new();
+    if let Some(ref m) = model {
+        path_list.push(m.clone());
+    }
+    for extra in [
+        folder_of(std::env::var("LARP_LATEWARP_PATH").ok()),
+        crate::framewarp::latewarp_search_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !path_list.iter().any(|p| p.eq_ignore_ascii_case(&extra)) {
+            path_list.push(extra);
+        }
+    }
+    // Kept for the run: NGX may look in these folders after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        path_list
+            .iter()
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+            .collect(),
     );
     let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {

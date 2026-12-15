@@ -1132,6 +1132,67 @@ select.select-input.w-native-hidden {
   100% { transform: translateX(260%); }
 }
 
+/* ---------------- Edition Pills, BETA Badge & Locked Controls ---------------- */
+.edition-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  vertical-align: middle;
+  background: rgba(118, 185, 0, 0.18);
+  color: #9be12c;
+  border: 1px solid rgba(118, 185, 0, 0.38);
+}
+
+body[data-edition="amd"] .edition-pill {
+  background: rgba(237, 28, 36, 0.18);
+  color: #ff6b72;
+  border-color: rgba(237, 28, 36, 0.42);
+}
+
+body[data-edition="nvidia"] [data-edition="amd"],
+body[data-edition="amd"] [data-edition="nvidia"] {
+  display: none !important;
+}
+
+.badge-beta {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-left: 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  background: rgba(250, 204, 21, 0.2);
+  color: #facc15;
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  vertical-align: middle;
+}
+
+.seg-btn.locked,
+.seg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: auto;
+}
+
+.fg-lock-hint {
+  display: block;
+  margin-top: 5px;
+  color: #facc15;
+  font-size: 11.5px;
+}
+
+.btn-xs {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
 /* ---------------- Standalone Popup Window Mode ---------------- */
 body.popup-mode .app-shell {
   display: none !important;

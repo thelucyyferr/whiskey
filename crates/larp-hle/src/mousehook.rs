@@ -177,12 +177,14 @@ pub fn add_motion(dx: i32, dy: i32) {
         CAM_DX.fetch_add(dx, Ordering::Relaxed);
         CAM_DY.fetch_add(dy, Ordering::Relaxed);
     }
+    larp_gpu::framewarp::record_mouse_counts(dx, dy);
 }
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
     CAM_DX.store(0, Ordering::Relaxed);
     CAM_DY.store(0, Ordering::Relaxed);
+    larp_gpu::framewarp::discard_mouse();
 }
 
 /// Whether the mouse turns the camera directly now: the hook is in, the
@@ -209,7 +211,13 @@ fn take_motion(block: usize) -> (i32, i32) {
     }
     let dx = CAM_DX.swap(0, Ordering::AcqRel);
     let dy = CAM_DY.swap(0, Ordering::AcqRel);
-    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) };
+    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US {
+        larp_gpu::framewarp::discard_mouse();
+        (0, 0)
+    } else {
+        larp_gpu::framewarp::mark_input_consumed(1.0);
+        (dx, dy)
+    };
     *latch = (block, now, dx, dy);
     (dx, dy)
 }

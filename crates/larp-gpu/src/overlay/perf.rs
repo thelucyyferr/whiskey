@@ -662,6 +662,26 @@ mod sampler {
                     Tone::Fixed,
                 ));
             }
+            if let Some(fw) = crate::framewarp::overlay_stats() {
+                use crate::framewarp::WarpState;
+                let (val, tone) = match fw.state {
+                    WarpState::MissingDll => ("no latewarp DLL".to_owned(), Tone::Fixed),
+                    WarpState::NgxFailed => ("NGX failed".to_owned(), Tone::Fixed),
+                    WarpState::BlockedByFg => ("paused (FG)".to_owned(), Tone::Dim),
+                    WarpState::FieldRefused => ("field refused".to_owned(), Tone::Fixed),
+                    WarpState::Stretched => ("paused (stretch)".to_owned(), Tone::Dim),
+                    WarpState::CalibratingMouse => ("calibrating".to_owned(), Tone::Dim),
+                    WarpState::Ready => ("ready (BETA)".to_owned(), Tone::Dim),
+                    WarpState::Active => {
+                        if fw.gpu_us > 0 {
+                            (format!("{:.2} deg · {} us", fw.warp_deg, fw.gpu_us), Tone::Value)
+                        } else {
+                            ("active (BETA)".to_owned(), Tone::Value)
+                        }
+                    }
+                };
+                rows.push(line("Frame Warp", val, tone));
+            }
             Panel { columns: COLUMNS, rows }
         }
     }

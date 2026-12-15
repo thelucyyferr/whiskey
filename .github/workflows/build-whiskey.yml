@@ -21,16 +21,21 @@ jobs:
           workspaces: whiskey-launcher/src-tauri
           key: launcher
 
-      - name: Build Whiskey Tauri Launcher
+      - name: Build Whiskey NVIDIA & AMD Launchers
         shell: pwsh
         working-directory: whiskey-launcher/src-tauri
-        run: cargo build --release
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-editions | Out-Null
+          cargo build --release --no-default-features --features edition-nvidia
+          Copy-Item target/release/whiskey-launcher.exe dist-editions/Whiskey-NVIDIA.exe -Force
+          cargo build --release --no-default-features --features edition-amd
+          Copy-Item target/release/whiskey-launcher.exe dist-editions/Whiskey-AMD.exe -Force
 
-      - name: Upload Whiskey.exe
+      - name: Upload Whiskey Launchers (NVIDIA + AMD)
         uses: actions/upload-artifact@v4
         with:
-          name: whiskey-launcher-bin
-          path: whiskey-launcher/src-tauri/target/release/whiskey-launcher.exe
+          name: whiskey-launcher-bins
+          path: whiskey-launcher/src-tauri/dist-editions/*.exe
 
   build-runtime:
     runs-on: windows-latest
@@ -49,7 +54,9 @@ jobs:
           key: runtime
 
       - name: Run larp-gpu unit tests
-        run: cargo test -p larp-gpu --lib kept_cap_tests
+        run: |
+          cargo test -p larp-gpu --lib kept_cap_tests
+          cargo test -p larp-gpu --lib framewarp::tests
 
       - name: Build Whiskey larp.exe (x86-64-v3)
         shell: pwsh
@@ -67,26 +74,29 @@ jobs:
     needs: [build-launcher, build-runtime]
     runs-on: windows-latest
     steps:
-      - name: Download launcher
+      - name: Download launchers
         uses: actions/download-artifact@v4
         with:
-          name: whiskey-launcher-bin
-          path: dist/Whiskey
+          name: whiskey-launcher-bins
+          path: dist/launchers
 
       - name: Download runtime
         uses: actions/download-artifact@v4
         with:
           name: whiskey-runtime-bin
-          path: dist/Whiskey/bin
+          path: dist/runtime
 
-      - name: Package Whiskey-Win64.zip
+      - name: Package Whiskey-Win64-Editions.zip
         shell: pwsh
         run: |
-          Rename-Item dist/Whiskey/whiskey-launcher.exe Whiskey.exe
-          Compress-Archive -Path dist/Whiskey/* -DestinationPath dist/Whiskey-Win64.zip -Force
+          New-Item -ItemType Directory -Force -Path dist/bundle | Out-Null
+          Copy-Item dist/launchers/Whiskey-NVIDIA.exe dist/bundle/Whiskey-NVIDIA.exe -Force
+          Copy-Item dist/launchers/Whiskey-AMD.exe dist/bundle/Whiskey-AMD.exe -Force
+          Copy-Item dist/runtime/larp.exe dist/bundle/larp.exe -Force
+          Compress-Archive -Path dist/bundle/* -DestinationPath dist/Whiskey-Win64-Editions.zip -Force
 
-      - name: Upload Whiskey-Win64 artifact
+      - name: Upload Whiskey-Win64-Editions artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Whiskey-Win64
-          path: dist/Whiskey-Win64.zip
+          name: Whiskey-Win64-Editions
+          path: dist/Whiskey-Win64-Editions.zip

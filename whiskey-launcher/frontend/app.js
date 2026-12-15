@@ -132,9 +132,24 @@ const INFO_DOCS = {
     rec: "Recommended: On.",
   },
   mfg_unlocker: {
-    title: "MFG Unlocker",
-    body: "Enables the MFG Unlocker add-on to unlock 3×/4× Multi-Frame Generation on RTX 40 cards.",
+    title: "MFG Unlocker (3×/4×/5×)",
+    body: "Enables the MFG Unlocker add-on to unlock 3×/4×/5× Multi-Frame Generation on RTX 40 cards. Multipliers above 2× stay locked until MFG Unlocker is installed and enabled.",
     rec: "Recommended: Off unless you installed MFG Unlocker in Add-ons.",
+  },
+  frame_warp: {
+    title: "Reflex 2 Frame Warp (BETA)",
+    body: "Experimental NVIDIA RTX feature. Warps the 3D view right before scanout using your latest mouse/stick aim to reduce Frame Gen latency. Requires nvngx_latewarp.dll and an upscaler.",
+    rec: "Recommended: Off by default (experimental BETA).",
+  },
+  frame_warp_reach: {
+    title: "Frame Warp Reach (BETA)",
+    body: "Maximum degrees (1.0°–4.0°) Frame Warp may shift a frame. Above 1.9° increases mirrored edge smear.",
+    rec: "Recommended: 1.9°.",
+  },
+  amd_rt_min_preset: {
+    title: "AMD RT Minimum Preset (Anti-Hang)",
+    body: "Applies a safe minimum Ray Tracing profile on AMD Radeon GPUs to prevent driver TDR timeouts/hangs and boost dense-city FPS.",
+    rec: "Recommended: On for AMD Radeon GPUs.",
   },
   controls_mode: {
     title: "Input Mode",
@@ -440,6 +455,8 @@ function populateForm() {
   setVal("cfg-sharpening", cfg.sharpening);
   setVal("cfg-fg-gen", cfg.frame_generator);
   setChk("cfg-mfg", cfg.mfg_unlocker);
+  setChk("cfg-frame-warp", !!cfg.frame_warp);
+  setVal("cfg-frame-warp-reach", cfg.frame_warp_reach || "1.9");
 
   // Controls
   setVal("cfg-prompts", cfg.prompts);
@@ -465,24 +482,25 @@ function populateForm() {
   setVal("cfg-streamlinedir", cfg.streamline_dir);
   setVal("cfg-controlsini", cfg.controls_ini);
 
-  // Whiskey Tuning
-  setChk("cfg-6gb", cfg.optimize_6gb_vram);
-  setChk("cfg-ui-half", cfg.ui_half_res);
-  setChk("cfg-vol-low", cfg.vol_raymarch_low);
-  setChk("cfg-alpha-low", cfg.alpha_trans_low);
-  setChk("cfg-rt-fast", cfg.rt_fast_trace);
-  setChk("cfg-keep-drawn", cfg.keep_drawn_pipelines === true);
-  setChk("cfg-anti-freeze", cfg.anti_freeze_wait !== false);
-  setChk("cfg-sl-vram-guard", cfg.streamline_vram_guard !== false);
+  // Whiskey Tuning (fresh defaults start OFF)
+  setChk("cfg-6gb", !!cfg.optimize_6gb_vram);
+  setChk("cfg-ui-half", !!cfg.ui_half_res);
+  setChk("cfg-vol-low", !!cfg.vol_raymarch_low);
+  setChk("cfg-alpha-low", !!cfg.alpha_trans_low);
+  setChk("cfg-rt-fast", !!cfg.rt_fast_trace);
+  setChk("cfg-keep-drawn", !!cfg.keep_drawn_pipelines);
+  setChk("cfg-anti-freeze", !!cfg.anti_freeze_wait);
+  setChk("cfg-sl-vram-guard", !!cfg.streamline_vram_guard);
+  setChk("cfg-amd-rt-min", !!cfg.amd_rt_min_preset);
   setChk("cfg-async-heap-reap", !!cfg.async_heap_reap);
   setChk("cfg-dstorage-burst", !!cfg.dstorage_burst);
-  setChk("cfg-unlock-dlc", cfg.unlock_dlc !== false);
-  setChk("cfg-12gb", cfg.whiskey_low_ram_12gb);
-  setVal("cfg-inflate-mb", cfg.inflate_cache_mb);
-  setVal("cfg-kept-mips", cfg.kept_mips_mb);
-  setVal("cfg-stream-budget", cfg.stream_budget);
-  setVal("cfg-dstorage-cache", cfg.dstorage_cache_gb || "4");
-  setVal("cfg-pipeline-workers", cfg.pipeline_workers || "4");
+  setChk("cfg-unlock-dlc", !!cfg.unlock_dlc);
+  setChk("cfg-12gb", !!cfg.whiskey_low_ram_12gb);
+  setVal("cfg-inflate-mb", cfg.inflate_cache_mb || "0");
+  setVal("cfg-kept-mips", cfg.kept_mips_mb || "Auto");
+  setVal("cfg-stream-budget", cfg.stream_budget || "Auto");
+  setVal("cfg-dstorage-cache", cfg.dstorage_cache_gb || "Auto");
+  setVal("cfg-pipeline-workers", cfg.pipeline_workers || "Auto");
 
   // Advanced
   setChk("cfg-no-tearing", cfg.no_tearing);
@@ -497,9 +515,82 @@ function populateForm() {
 
   syncSegGroups();
   syncCustomDropdowns();
+  applyEditionAndLocks();
   applyAppearance();
   applyUiLanguage();
   updateHeroPills();
+}
+
+function applyEditionAndLocks() {
+  const edition = (lastSysInfo?.edition || "nvidia").toLowerCase();
+  document.body.dataset.edition = edition;
+  const pill = document.getElementById("edition-pill");
+  if (pill) pill.textContent = edition === "amd" ? "AMD" : "NVIDIA";
+
+  // In AMD Edition, ensure upscaler/FG never stay on NVIDIA-only DLSS
+  if (edition === "amd") {
+    if (cfg.upscaler === "dlss") cfg.upscaler = "fsr";
+    if (cfg.frame_generator === "dlss") cfg.frame_generator = "fsr";
+    if (cfg.fg_backend === "streamline") cfg.fg_backend = "ngx";
+  }
+
+  // Lock 3x / 4x / 5x Frame Gen unless MFG Unlocker is installed AND enabled (NVIDIA Edition)
+  const mfgInstalled = !!lastSysInfo?.mfg_installed;
+  const mfgUnlocked = edition !== "amd" && mfgInstalled && !!cfg.mfg_unlocker;
+  const fgGroup = document.getElementById("fg-mult-group");
+  if (fgGroup) {
+    fgGroup.querySelectorAll('.seg-btn[data-requires-mfg="1"]').forEach((btn) => {
+      const base = btn.dataset.val;
+      btn.classList.toggle("locked", !mfgUnlocked);
+      btn.disabled = !mfgUnlocked;
+      btn.textContent = mfgUnlocked ? base : `🔒 ${base}`;
+      btn.title = mfgUnlocked
+        ? `Multi-Frame Generation ${base}`
+        : (cfg.ui_lang === "id"
+          ? "Terkunci — pasang MFG Unlocker di tab Add-ons & aktifkan toggle MFG Unlocker dulu."
+          : "Locked — install MFG Unlocker in Add-ons & enable MFG Unlocker first.");
+    });
+  }
+  const lockHint = document.getElementById("fg-lock-hint");
+  if (lockHint) lockHint.hidden = edition === "amd" || mfgUnlocked;
+  const mfgHint = document.getElementById("mfg-status-hint");
+  if (mfgHint) {
+    mfgHint.textContent = mfgInstalled
+      ? (cfg.mfg_unlocker ? "MFG Unlocker active — 3x / 4x / 5x unlocked." : "MFG Unlocker installed — turn ON to unlock 3x / 4x / 5x.")
+      : "Not installed — install MFG Unlocker in the Add-ons tab to unlock 3x / 4x / 5x.";
+  }
+
+  // If MFG is locked and current FG is 3x/4x/5x, clamp UI back to 2x
+  if (!mfgUnlocked && ["3x", "4x", "5x"].includes(cfg.frame_gen)) {
+    cfg.frame_gen = "2x";
+    syncSegGroups();
+    updateHeroPills();
+  }
+
+  // Reflex 2 Frame Warp (BETA) lock when nvngx_latewarp.dll is missing
+  const lwInstalled = !!lastSysInfo?.latewarp_installed;
+  const lwChk = document.getElementById("cfg-frame-warp");
+  const lwHint = document.getElementById("latewarp-status-hint");
+  const lwInstallRow = document.getElementById("latewarp-install-row");
+  if (lwChk) {
+    lwChk.disabled = !lwInstalled;
+    if (!lwInstalled && lwChk.checked) {
+      lwChk.checked = false;
+      cfg.frame_warp = false;
+    }
+  }
+  if (lwHint) {
+    lwHint.textContent = lwInstalled
+      ? "Reflex 2 runtime detected (nvngx_latewarp.dll). Experimental — keep OFF if you hit VRAM pressure on 6 GB GPUs."
+      : "Locked — nvngx_latewarp.dll not found. Click Install below to download the signed Reflex 2 runtime (~0.9 MB).";
+  }
+  if (lwInstallRow) lwInstallRow.hidden = lwInstalled;
+
+  // Dynamic subtitle in Whiskey Tuning showing user's detected CPU/GPU/RAM
+  const sub = document.getElementById("tuning-hw-subtitle");
+  if (sub && lastSysInfo) {
+    sub.textContent = `Detected: ${lastSysInfo.gpu_name} (${lastSysInfo.gpu_vram_gb} GB VRAM) · ${lastSysInfo.ram_total_gb} GB RAM · ${lastSysInfo.cpu_threads} Threads — click Auto-Apply to tune for your PC.`;
+  }
 }
 
 // ---------------- EN / ID Localization ----------------
@@ -1499,6 +1590,7 @@ async function refreshSystemInfo() {
   lastSysInfo = info;
 
   document.getElementById("brand-ver").textContent = `v${info.version}`;
+  applyEditionAndLocks();
   document.getElementById("stat-gpu").textContent = `${info.gpu_name} (${info.gpu_vram_gb} GB)`;
   document.getElementById("stat-driver").textContent = `Driver ${info.gpu_driver}`;
   document.getElementById("stat-ram").textContent = `${info.ram_free_gb} / ${info.ram_total_gb} GB free`;
@@ -1594,67 +1686,110 @@ async function refreshSystemInfo() {
 }
 
 function computeRecommendedProfile(info) {
+  const edition = (info?.edition || "nvidia").toLowerCase();
   const vram = Number(info?.gpu_vram_gb || 6);
   const ram = Number(info?.ram_total_gb || 12);
-  const isNvidia = (info?.gpu_name || "").toLowerCase().includes("nvidia") || (info?.gpu_name || "").toLowerCase().includes("rtx") || (info?.gpu_name || "").toLowerCase().includes("gtx");
+  const threads = Number(info?.cpu_threads || 8);
+  const isAmdEdition = edition === "amd";
+  const isNvidia = !isAmdEdition && (
+    (info?.gpu_name || "").toLowerCase().includes("nvidia") ||
+    (info?.gpu_name || "").toLowerCase().includes("rtx") ||
+    (info?.gpu_name || "").toLowerCase().includes("gtx")
+  );
   const isLowRam = ram <= 13;
+  const pipeWorkers = isLowRam ? "4" : (threads >= 12 ? "6" : "4");
+  const dsCache = isLowRam ? "4" : "6";
 
   if (vram <= 6.5) {
     return {
-      tier: isLowRam ? "6 GB VRAM · ≤12 GB RAM" : "6 GB VRAM",
+      tier: `${isNvidia ? "NVIDIA" : "AMD"} 6 GB VRAM · ${ram} GB RAM · ${threads}T`,
       patch: {
         console: "series-s",
         resolution: "1920x1080",
         fps_cap: "30",
         upscaler: isNvidia ? "dlss" : "fsr",
-        upscaler_scale: "0.5",
-        dlss_preset: "M",
-        frame_gen: "2x",
+        upscaler_scale: "0.58",
+        dlss_preset: "K",
+        sharpening: "0.5",
+        frame_gen: isNvidia ? "2x" : "off",
         frame_generator: isNvidia ? "dlss" : "fsr",
         fg_backend: isNvidia ? "streamline" : "ngx",
         reflex: isNvidia ? "on" : "off",
+        frame_warp: false,
         texture_detail: "1 level down",
         motion_blur: "off",
         optimize_6gb_vram: true,
+        ui_half_res: true,
         whiskey_low_ram_12gb: isLowRam,
-        shader_rt_profile: "extreme",
-        stream_budget: "4000",
+        shader_rt_profile: isNvidia ? "extreme" : "balanced",
+        vol_raymarch_low: true,
+        alpha_trans_low: true,
+        rt_fast_trace: true,
+        amd_rt_min_preset: isAmdEdition,
+        keep_drawn_pipelines: false,
+        anti_freeze_wait: true,
+        streamline_vram_guard: false,
+        async_heap_reap: true,
+        dstorage_burst: true,
+        unlock_dlc: true,
+        inflate_cache_mb: isLowRam ? "128" : "192",
+        kept_mips_mb: "192",
+        stream_budget: isNvidia ? "2150" : "Auto",
+        dstorage_cache_gb: dsCache,
+        pipeline_workers: pipeWorkers,
         controls_mode: "auto",
         prompts: "auto",
       },
-      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Performance · 2x FG · 30 FPS Cap · 6 GB VRAM${isLowRam ? " & ≤12 GB RAM" : ""} Guards`,
-      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Performance · 2x FG · Cap 30 FPS · Guard 6 GB VRAM${isLowRam ? " & ≤12 GB RAM" : ""}`,
+      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · 2150 MB Pool" : "FSR 3.1 Balanced · AMD RT Min"} · 192 MB Kept Mips · ${isLowRam ? "≤12 GB RAM Mode" : "16+ GB RAM"}`,
+      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · Pool 2150 MB" : "FSR 3.1 Balanced · AMD RT Min"} · Kept Mips 192 MB · ${isLowRam ? "Mode RAM ≤12 GB" : "RAM 16+ GB"}`,
     };
   }
   if (vram <= 9) {
     return {
-      tier: "8 GB VRAM",
+      tier: `${isNvidia ? "NVIDIA" : "AMD"} 8 GB VRAM · ${ram} GB RAM · ${threads}T`,
       patch: {
         console: "series-s",
         resolution: "1920x1080",
         fps_cap: "40",
         upscaler: isNvidia ? "dlss" : "fsr",
         upscaler_scale: "0.58",
-        dlss_preset: "M",
-        frame_gen: "2x",
+        dlss_preset: "K",
+        sharpening: "0.3",
+        frame_gen: isNvidia ? "2x" : "off",
         frame_generator: isNvidia ? "dlss" : "fsr",
         fg_backend: isNvidia ? "streamline" : "ngx",
         reflex: isNvidia ? "on" : "off",
+        frame_warp: false,
         texture_detail: "full",
         motion_blur: "off",
         optimize_6gb_vram: false,
+        ui_half_res: false,
         whiskey_low_ram_12gb: isLowRam,
         shader_rt_profile: "balanced",
+        vol_raymarch_low: false,
+        alpha_trans_low: false,
+        rt_fast_trace: true,
+        amd_rt_min_preset: isAmdEdition,
+        keep_drawn_pipelines: true,
+        anti_freeze_wait: true,
+        streamline_vram_guard: false,
+        async_heap_reap: true,
+        dstorage_burst: true,
+        unlock_dlc: true,
+        inflate_cache_mb: isLowRam ? "128" : "192",
+        kept_mips_mb: "256",
         stream_budget: "Auto",
+        dstorage_cache_gb: dsCache,
+        pipeline_workers: pipeWorkers,
         controls_mode: "auto",
         prompts: "auto",
       },
-      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Balanced · 2x FG · 40 FPS Cap · Full Textures`,
-      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS" : "FSR 3.1"} Balanced · 2x FG · Cap 40 FPS · Tekstur Full`,
+      summaryEn: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · 2x FG" : "FSR 3.1 Balanced · AMD RT Min"} · Full Textures · ${threads}T Optimized`,
+      summaryId: `Series S · 1080p · ${isNvidia ? "DLSS K Balanced · 2x FG" : "FSR 3.1 Balanced · AMD RT Min"} · Tekstur Full · Optimal ${threads}T`,
     };
   }
   return {
-    tier: `${Math.round(vram)} GB VRAM High`,
+    tier: `${isNvidia ? "NVIDIA" : "AMD"} ${Math.round(vram)} GB VRAM · ${ram} GB RAM · ${threads}T`,
     patch: {
       console: "series-x",
       resolution: vram >= 15 ? "2560x1440" : "1920x1080",
@@ -1662,21 +1797,38 @@ function computeRecommendedProfile(info) {
       upscaler: isNvidia ? "dlss" : "fsr",
       upscaler_scale: "0.667",
       dlss_preset: "K",
-      frame_gen: "2x",
+      sharpening: "0.3",
+      frame_gen: isNvidia ? "2x" : "off",
       frame_generator: isNvidia ? "dlss" : "fsr",
       fg_backend: isNvidia ? "streamline" : "ngx",
       reflex: isNvidia ? "on" : "off",
+      frame_warp: false,
       texture_detail: "full",
       motion_blur: "off",
       optimize_6gb_vram: false,
+      ui_half_res: false,
       whiskey_low_ram_12gb: isLowRam,
-      shader_rt_profile: "balanced",
+      shader_rt_profile: "stock",
+      vol_raymarch_low: false,
+      alpha_trans_low: false,
+      rt_fast_trace: false,
+      amd_rt_min_preset: isAmdEdition,
+      keep_drawn_pipelines: true,
+      anti_freeze_wait: true,
+      streamline_vram_guard: false,
+      async_heap_reap: true,
+      dstorage_burst: true,
+      unlock_dlc: true,
+      inflate_cache_mb: "192",
+      kept_mips_mb: "256",
       stream_budget: "Auto",
+      dstorage_cache_gb: "6",
+      pipeline_workers: pipeWorkers,
       controls_mode: "auto",
       prompts: "auto",
     },
-    summaryEn: `Series X · ${vram >= 15 ? "1440p" : "1080p"} · ${isNvidia ? "DLSS" : "FSR 3.1"} Quality · 2x FG · 60 FPS Cap`,
-    summaryId: `Series X · ${vram >= 15 ? "1440p" : "1080p"} · ${isNvidia ? "DLSS" : "FSR 3.1"} Quality · 2x FG · Cap 60 FPS`,
+    summaryEn: `Series X · ${vram >= 15 ? "1440p" : "1080p"} · ${isNvidia ? "DLSS K Quality · 2x FG" : "FSR 3.1 Quality · AMD RT Min"} · Full Textures`,
+    summaryId: `Series X · ${vram >= 15 ? "1440p" : "1080p"} · ${isNvidia ? "DLSS K Quality · 2x FG" : "FSR 3.1 Quality · AMD RT Min"} · Tekstur Full`,
   };
 }
 
@@ -2416,6 +2568,24 @@ async function init() {
   if (btnPlayRec) {
     btnPlayRec.addEventListener("click", applyPlayRecommended);
   }
+  const btnTuningRec = document.getElementById("btn-tuning-auto-rec");
+  if (btnTuningRec) {
+    btnTuningRec.addEventListener("click", async () => {
+      if (!lastSysInfo) await refreshSystemInfo();
+      if (!lastSysInfo) return;
+      const rec = computeRecommendedProfile(lastSysInfo);
+      Object.assign(cfg, rec.patch, { has_configured: true });
+      populateForm();
+      await persistConfig();
+      logEvent("info", `Auto-Applied Recommended Profile (${rec.tier}): ${rec.summaryEn}`);
+      showToast(
+        cfg.ui_lang === "id"
+          ? `Rekomendasi otomatis diterapkan untuk ${rec.tier}!`
+          : `Recommended settings applied for ${rec.tier}!`,
+        4500
+      );
+    });
+  }
 
   document.addEventListener("click", closeActiveDropdown);
   window.addEventListener("resize", closeActiveDropdown);
@@ -2438,6 +2608,15 @@ async function init() {
     const key = group.dataset.bind;
     group.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
+        if (btn.disabled || btn.classList.contains("locked")) {
+          showToast(
+            btn.title || (cfg.ui_lang === "id"
+              ? "Terkunci — pasang & aktifkan MFG Unlocker terlebih dahulu."
+              : "Locked — install & enable MFG Unlocker first."),
+            4000
+          );
+          return;
+        }
         cfg[key] = btn.dataset.val;
         if (key === "controls_mode" && btn.dataset.val === "auto") {
           cfg.prompts = "auto";
@@ -2519,6 +2698,20 @@ async function init() {
   bindVal("cfg-fg-gen", "frame_generator");
   bindChk("cfg-mfg", "mfg_unlocker", "addon-mfg-toggle");
   bindChk("addon-mfg-toggle", "mfg_unlocker", "cfg-mfg");
+  document.getElementById("cfg-mfg")?.addEventListener("change", applyEditionAndLocks);
+  document.getElementById("addon-mfg-toggle")?.addEventListener("change", applyEditionAndLocks);
+  bindChk("cfg-frame-warp", "frame_warp");
+  bindVal("cfg-frame-warp-reach", "frame_warp_reach");
+  document.getElementById("btn-install-latewarp")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-install-latewarp");
+    btn.classList.add("loading");
+    logEvent("info", "Installing NVIDIA Reflex 2 runtime (nvngx_latewarp.dll)...");
+    const res = await invoke("install_latewarp_runtime", { runtimeRoot: cfg.runtime_root });
+    btn.classList.remove("loading");
+    logEvent(res.ok ? "info" : "error", res.message);
+    showToast(res.message, 5000);
+    await refreshSystemInfo();
+  });
   bindChk("addon-vise-toggle", "vise_enabled");
 
   bindVal("cfg-prompts", "prompts");
@@ -2549,6 +2742,7 @@ async function init() {
   bindChk("cfg-keep-drawn", "keep_drawn_pipelines");
   bindChk("cfg-anti-freeze", "anti_freeze_wait");
   bindChk("cfg-sl-vram-guard", "streamline_vram_guard");
+  bindChk("cfg-amd-rt-min", "amd_rt_min_preset");
   bindChk("cfg-async-heap-reap", "async_heap_reap");
   bindChk("cfg-dstorage-burst", "dstorage_burst");
   bindChk("cfg-unlock-dlc", "unlock_dlc");
@@ -2741,7 +2935,21 @@ async function init() {
   });
   document.getElementById("btn-clean-cache").addEventListener("click", async () => {
     const res = await invoke("clean_old_cache", { runtimeRoot: cfg.runtime_root, cacheDir: cfg.cache_dir || "" });
+    logEvent(res.ok ? "info" : "error", `Clean Temp Cache: ${res.message}`);
     showToast(res.message);
+    await refreshSystemInfo();
+  });
+  document.getElementById("btn-clear-shader-cache")?.addEventListener("click", async () => {
+    const ok = window.confirm(
+      cfg.ui_lang === "id"
+        ? "Hapus semua cache shader & pipeline? Save game TIDAK akan terhapus, tapi kamu perlu klik Prepare Shaders lagi."
+        : "Delete all compiled shader & pipeline caches? Your save games are safe, and you can re-run Prepare Shaders anytime."
+    );
+    if (!ok) return;
+    logEvent("warn", "Clearing shader & pipeline cache...");
+    const res = await invoke("clear_shader_cache", { runtimeRoot: cfg.runtime_root, cacheDir: cfg.cache_dir || "" });
+    logEvent(res.ok ? "info" : "error", `Clear Shader Cache: ${res.message}`);
+    showToast(res.message, 5500);
     await refreshSystemInfo();
   });
 
