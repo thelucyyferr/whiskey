@@ -1204,6 +1204,10 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     let bin_dir = root.join("bin");
     let xi_on = bin_dir.join("xinput1_4.dll");
     let xi_off = bin_dir.join("xinput1_4.dll.disabled");
+    let xi_prep_bak = bin_dir.join("xinput1_4.dll.prep_bak");
+    if !xi_on.exists() && xi_prep_bak.exists() {
+        let _ = fs::rename(&xi_prep_bak, &xi_on);
+    }
     let vise_installed = bin_dir.join(".vise-install-manifest.json").exists()
         || bin_dir.join("vise_core.dll").exists();
     if vise_installed {
@@ -1536,8 +1540,24 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
 
     let cache_dir = resolve_cache_dir(&cfg);
     let data_dir = resolve_data_dir(&cfg);
+    let logs_dir = root.join("logs");
     let _ = fs::create_dir_all(&cache_dir);
     let _ = fs::create_dir_all(&data_dir);
+    let _ = fs::create_dir_all(&logs_dir);
+
+    // Temporarily disable VISE proxy (xinput1_4.dll) during Prepare Shaders so
+    // vise-menu.asi cannot crash on DLL_PROCESS_DETACH at 99% completion.
+    let xi_on = root.join("bin").join("xinput1_4.dll");
+    let xi_prep_bak = root.join("bin").join("xinput1_4.dll.prep_bak");
+    let vise_stashed = if xi_on.exists() {
+        fs::rename(&xi_on, &xi_prep_bak).is_ok()
+    } else {
+        false
+    };
+
+    let prep_log = fs::File::create(logs_dir.join("play.log"))
+        .ok()
+        .map(|f| Arc::new(Mutex::new(f)));
 
     let mut cmd = Command::new(&larp_exe);
     cmd.current_dir(&root);
@@ -1574,6 +1594,9 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            if vise_stashed && xi_prep_bak.exists() && !xi_on.exists() {
+                let _ = fs::rename(&xi_prep_bak, &xi_on);
+            }
             return ActionResult {
                 ok: false,
                 message: format!("Failed to start shader prep: {e}"),
@@ -1609,8 +1632,15 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
 
     let out_handle = stdout.map(|out| {
         let st_clone = Arc::clone(&status_arc);
+        let log_clone = prep_log.clone();
         std::thread::spawn(move || {
+            use std::io::Write;
             for line in BufReader::new(out).lines().flatten() {
+                if let Some(ref lf) = log_clone {
+                    if let Ok(mut f) = lf.lock() {
+                        let _ = writeln!(f, "{line}");
+                    }
+                }
                 let mut st = st_clone.lock().unwrap();
                 parse_prepare_line(&line, &mut st);
             }
@@ -1618,8 +1648,15 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
     });
     let err_handle = stderr.map(|err| {
         let st_clone = Arc::clone(&status_arc);
+        let log_clone = prep_log.clone();
         std::thread::spawn(move || {
+            use std::io::Write;
             for line in BufReader::new(err).lines().flatten() {
+                if let Some(ref lf) = log_clone {
+                    if let Ok(mut f) = lf.lock() {
+                        let _ = writeln!(f, "{line}");
+                    }
+                }
                 let mut st = st_clone.lock().unwrap();
                 parse_prepare_line(&line, &mut st);
             }
@@ -1633,6 +1670,9 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         }
         if let Some(h) = err_handle {
             let _ = h.join();
+        }
+        if vise_stashed && xi_prep_bak.exists() && !xi_on.exists() {
+            let _ = fs::rename(&xi_prep_bak, &xi_on);
         }
         *pid_arc.lock().unwrap() = None;
         *started_arc.lock().unwrap() = None;

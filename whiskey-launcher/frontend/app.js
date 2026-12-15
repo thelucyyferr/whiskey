@@ -2021,6 +2021,9 @@ async function reloadLog() {
 async function openPrepareShaders() {
   if (!invoke) return;
   await persistConfig();
+  rawLogLines = [];
+  sessionHasLogs = true;
+  renderConsole();
   await invoke("open_popup_window", { kind: "prepare" });
 }
 
