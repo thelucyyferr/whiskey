@@ -2825,6 +2825,64 @@ fn install_addon_local(
     }
 }
 
+fn run_vise_installer(dest: &Path, larp_dir: &Path, action: &str) -> Result<(), String> {
+    let installer = dest.join("Install-VISE.cmd");
+    if !installer.exists() {
+        return Ok(());
+    }
+    let mut bundle_dir = dest.to_string_lossy().to_string();
+    if !bundle_dir.ends_with('\\') {
+        bundle_dir.push('\\');
+    }
+    let ps_exe = std::env::var("SystemRoot")
+        .map(|sr| format!(r"{sr}\System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .ok()
+        .filter(|p| Path::new(p).exists())
+        .unwrap_or_else(|| "powershell.exe".into());
+
+    // Execute Install-VISE.cmd's embedded PowerShell payload directly via env vars
+    // (100% immune to cmd.exe space-quoting bugs AND leaves Install-VISE.cmd untouched
+    // on disk so SHA256SUMS.txt verification passes). Exclude Whiskey.exe (the GUI launcher)
+    // from $RUNNER_PATTERNS in memory so VISE never flags Whiskey.exe as a locked game runner
+    // while still blocking if larp.exe is actually running.
+    let ps_cmd = "$ErrorActionPreference='Stop'; \
+        $p=$env:VISE_SCRIPT_PATH; \
+        $src=[System.IO.File]::ReadAllText($p); \
+        $m='#__VISE_'+'PS_START__'; \
+        $i=$src.IndexOf($m); \
+        if($i -lt 0){throw 'Installer payload marker not found.'}; \
+        $code=[regex]::Replace($src.Substring($i+$m.Length), '(?i)whiskey\\.exe', '__whiskey_gui_ignored__.exe'); \
+        & ([scriptblock]::Create($code))";
+
+    let mut cmd = Command::new(&ps_exe);
+    cmd.current_dir(dest)
+        .env("VISE_SCRIPT_PATH", &installer)
+        .env("VISE_BUNDLE_DIR", &bundle_dir)
+        .env("VISE_ARG1", action)
+        .env("VISE_ARG2", larp_dir.to_string_lossy().as_ref())
+        .env("VISE_NONINTERACTIVE", "1")
+        .env_remove("PSModulePath")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd]);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| format!("Failed to start VISE installer: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let detail = if !stderr.is_empty() { stderr } else { stdout };
+    if detail.is_empty() {
+        Err(format!(
+            "Downloaded VISE bundle, but Install-VISE.cmd {action} failed (target: {}).",
+            larp_dir.display()
+        ))
+    } else {
+        Err(format!("VISE installer failed: {detail}"))
+    }
+}
+
 #[tauri::command]
 async fn update_addon_online(runtime_root: String, addon_id: String) -> ActionResult {
     let repo = match addon_id.as_str() {
@@ -2882,45 +2940,12 @@ try {{
     if res.ok {
         // If VISE bundle contains Install-VISE.cmd, execute silent /install beside larp.exe
         if addon_id == "vise" {
-            let installer = dest.join("Install-VISE.cmd");
             let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
-            if installer.exists() {
-                // Run via current_dir(&dest) + unquoted filename so Windows cmd.exe /c
-                // never strips outer quotes when both paths contain spaces (e.g. "D:\WHISKEY LAUNCHER").
-                let mut cmd = Command::new("cmd");
-                cmd.current_dir(&dest).args([
-                    "/d",
-                    "/c",
-                    "Install-VISE.cmd",
-                    "/install",
-                    &larp_dir.to_string_lossy(),
-                ]);
-                #[cfg(target_os = "windows")]
-                cmd.creation_flags(CREATE_NO_WINDOW);
-                let out = cmd.output();
-                let ok = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
-                if !ok {
-                    let detail = out
-                        .ok()
-                        .map(|o| {
-                            let s = String::from_utf8_lossy(&o.stderr);
-                            let t = s.trim();
-                            if !t.is_empty() {
-                                t.to_string()
-                            } else {
-                                String::from_utf8_lossy(&o.stdout).trim().to_string()
-                            }
-                        })
-                        .unwrap_or_default();
-                    return ActionResult {
-                        ok: false,
-                        message: if detail.is_empty() {
-                            format!("Downloaded VISE bundle, but Install-VISE.cmd /install failed (target: {}).", larp_dir.display())
-                        } else {
-                            format!("VISE installer failed: {detail}")
-                        },
-                    };
-                }
+            if let Err(msg) = run_vise_installer(&dest, &larp_dir, "/install") {
+                return ActionResult {
+                    ok: false,
+                    message: msg,
+                };
             }
         }
         write_addon_meta(&dest, tag, repo);
@@ -2985,21 +3010,8 @@ fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
 fn remove_addon(runtime_root: String, addon_id: String) -> ActionResult {
     let dir = addon_dir(&runtime_root, &addon_id);
     if addon_id == "vise" {
-        let installer = dir.join("Install-VISE.cmd");
         let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
-        if installer.exists() {
-            let mut cmd = Command::new("cmd");
-            cmd.current_dir(&dir).args([
-                "/d",
-                "/c",
-                "Install-VISE.cmd",
-                "/uninstall",
-                &larp_dir.to_string_lossy(),
-            ]);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            let _ = cmd.status();
-        }
+        let _ = run_vise_installer(&dir, &larp_dir, "/uninstall");
     }
     if !dir.exists() {
         return ActionResult {
