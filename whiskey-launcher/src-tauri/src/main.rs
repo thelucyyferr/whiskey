@@ -487,8 +487,11 @@ fn resolve_data_dir(cfg: &WhiskeyConfig) -> PathBuf {
 }
 
 fn run_ps(script: &str) -> String {
+    let wrapped = format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12;\n{script}"
+    );
     let mut cmd = Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &wrapped]);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     match cmd.output() {
@@ -2481,7 +2484,11 @@ try {{
     let raw = tauri::async_runtime::spawn_blocking(move || run_ps(&ps))
         .await
         .unwrap_or_default();
-    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let sanitized: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .collect();
+    let v: serde_json::Value = serde_json::from_str(&sanitized).unwrap_or_default();
     if !v["ok"].as_bool().unwrap_or(false) {
         return ActionResult {
             ok: false,
@@ -3007,7 +3014,11 @@ try {{
     let raw = tauri::async_runtime::spawn_blocking(move || run_ps(&ps))
         .await
         .unwrap_or_default();
-    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    let sanitized: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .collect();
+    let v: serde_json::Value = serde_json::from_str(&sanitized).unwrap_or_default();
     if !v["ok"].as_bool().unwrap_or(false) {
         return UpdateCheckResult {
             ok: false,

@@ -2400,6 +2400,7 @@ async function initUpdateWindow() {
 
   if (!res.ok) {
     title.textContent = "Update Check Failed";
+    if (res.current_version) badge.textContent = `v${res.current_version}`;
     body.textContent = res.error || "Could not reach GitHub Releases.";
     return;
   }
