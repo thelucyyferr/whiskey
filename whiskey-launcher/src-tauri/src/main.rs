@@ -1597,27 +1597,33 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
-    if let Some(out) = stdout {
+    let out_handle = stdout.map(|out| {
         let st_clone = Arc::clone(&status_arc);
         std::thread::spawn(move || {
             for line in BufReader::new(out).lines().flatten() {
                 let mut st = st_clone.lock().unwrap();
                 parse_prepare_line(&line, &mut st);
             }
-        });
-    }
-    if let Some(err) = stderr {
+        })
+    });
+    let err_handle = stderr.map(|err| {
         let st_clone = Arc::clone(&status_arc);
         std::thread::spawn(move || {
             for line in BufReader::new(err).lines().flatten() {
                 let mut st = st_clone.lock().unwrap();
                 parse_prepare_line(&line, &mut st);
             }
-        });
-    }
+        })
+    });
 
     std::thread::spawn(move || {
         let exit_ok = child.wait().map(|s| s.success()).unwrap_or(false);
+        if let Some(h) = out_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = err_handle {
+            let _ = h.join();
+        }
         *pid_arc.lock().unwrap() = None;
         *started_arc.lock().unwrap() = None;
         let elapsed = now.elapsed().as_secs();
