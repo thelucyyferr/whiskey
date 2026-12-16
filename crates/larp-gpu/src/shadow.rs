@@ -4280,6 +4280,22 @@ pub(crate) fn has_registered(address: u64, len: u64) -> bool {
     holding_span(&map, address, end).is_some()
 }
 
+/// Returns the already-materialized host [`Shadow`] covering
+/// `[address, address + len.max(1))`, if any, without creating or touching
+/// any shadow or streaming piece.
+pub(crate) fn existing(address: u64, len: u64) -> Option<Arc<Shadow>> {
+    let end = address.checked_add(len.max(1))?;
+    if crate::pieces::holds(address, len) {
+        return None;
+    }
+    if let Some((shadow, _, _, _)) = kept_with_span(address, end) {
+        return Some(shadow);
+    }
+    let map = buffers();
+    let (key, _, _) = holding_span(&map, address, end)?;
+    map.get(&key)?.shadow.clone()
+}
+
 /// [`find`], also returning the valid span `(from, until, end)` for which the
 /// returned copy is guaranteed to remain the innermost holder for any query
 /// `[a, a + l)` with `from <= a < until` and `a + l <= end` until `stage::seq()`

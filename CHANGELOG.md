@@ -9,8 +9,16 @@
   - Eliminated double NGX Feature 15 initialization (lazy-init primary `NgxLatewarpState` only when zero-margin or margin fallback is active, avoiding duplicate VRAM allocations).
   - Added VRAM-aware automatic edge margin (`auto_edge_pad_for_vram`): `<= 7 GiB` GPUs automatically use the `0 px` Zero-Margin Fast Path (cutting Reflex 2 GPU cost by ~65% to ~0.12 ms and saving ~25-45 MB VRAM), `8 GB` GPUs use `48 px`, and `12 GB+` GPUs keep `96 px` (respects explicit `LARP_FRAME_WARP_EDGE_PAD` overrides).
   - Skipped redundant zero-fill barriers and compute dispatches in `framewarp/field.rs` on consecutive still-camera frames (`identity == 1`).
+- **GPU/CPU Hot-Path & Audio Optimizations (Zero Visual Downgrade):**
+  - Targeted per-resource buffer UAV barriers (`list.rs`, `shadow.rs`) replacing broad global pipeline-flush `UAV_BARRIER`s on materialized shadows + skipping read-to-read / `BEGIN_ONLY` / no-op buffer barriers.
+  - 256-bit Wyhash `fast_hash` readback dirty checks + direct mapped hashing in `land()` + TLS scratch buffer trimming (`> 4 MiB` -> `256 KiB`) in `copyback/readbacks.rs`.
+  - Zero-alloc `SmallVec` hot paths (`draw.rs`, `list/thin.rs`) and bounded `texevents::SHAPES` (`8,192` cap) to prevent long-session RAM creep.
+  - Bit-exact AVX2+FMA XMA IMDCT FFT & window-overlap kernels (`xma.rs`) with automatic scalar fallback (`LARP_XMA_SIMD=0` opt-out).
+  - Anti-whitescreen `title_window()` overlay filter (`host.rs`, `lifecycle.rs`) preventing mod menu overlays (`WS_EX_LAYERED` / `WS_EX_TOOLWINDOW`) from hijacking the D3D12 swap chain.
+  - Periodic process/system RAM & commit telemetry (`ram_mb`, `committed_mb`, `ram_free_mb`, `commit_free_mb`) in `cardmem` summary logs.
 
 ### Launcher UX
+- **VISE Default Menu Hotkey Restored to `F4`:** Automatically configures `plugins\vise-menu-settings.json` (`toggle_vk = 115` / `F4`) on VISE install and launch while preserving user bookmarks, settings, and explicit custom keys (`F5` / `Home`).
 - **Frame Warp Margin Selector (`BETA`, NVIDIA Edition):** Added **Frame Warp Margin** dropdown (`Auto (VRAM-Aware)`, `0 px`, `32 px`, `48 px`, `96 px`) under Upscaling & FG with EN/ID tooltips.
 - **Updated 6 GB Recommended Preset:** Switched `Auto-Apply Recommended` on 6 GB GPUs back to `Stream Pool Budget = Auto` (Smart Category Scaling) and `Kept Mips = 128 MB`.
 

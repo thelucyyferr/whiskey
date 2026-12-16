@@ -539,6 +539,34 @@ pub(crate) fn pressure_tick(frame: u64) {
 /// Frames between two [`summary`] lines (about half a minute at 30).
 const SUMMARY_FRAMES: u64 = 900;
 
+/// Periodic process & host RAM/commit telemetry sampled once every 30 s for `summary`.
+#[cfg(windows)]
+fn host_memory_mb() -> [Option<u64>; 4] {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    let mut process = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
+    let mut system = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: current process handle and properly sized output structs.
+    let process_ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut process, process.cb) } != 0;
+    let system_ok = unsafe { GlobalMemoryStatusEx(&mut system) } != 0;
+    [
+        process_ok.then_some(process.WorkingSetSize as u64 >> 20),
+        process_ok.then_some(process.PagefileUsage as u64 >> 20),
+        system_ok.then_some(system.ullAvailPhys >> 20),
+        system_ok.then_some(system.ullAvailPageFile >> 20),
+    ]
+}
+
+#[cfg(not(windows))]
+fn host_memory_mb() -> [Option<u64>; 4] {
+    [None; 4]
+}
+
 /// The card's memory in one line, in every build: the use against the
 /// budget and target, the streamed textures' heaps and what they hold, the
 /// compaction (`crate::mips` `compact`), the pool and the pressure. The
@@ -586,6 +614,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         geometry_large_buffers = large,
         "card memory copies and geometry"
     );
+    let [ram_mb, committed_mb, ram_free_mb, commit_free_mb] = host_memory_mb();
     tracing::info!(
         pools = %pools,
         free_in_layer_heaps_mb = free,
@@ -604,6 +633,10 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         pool_budget_mb = mb(pool_budget),
         refused,
         level,
+        ram_mb,
+        committed_mb,
+        ram_free_mb,
+        commit_free_mb,
         "card memory summary"
     );
 }
@@ -936,5 +969,15 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn summary_samples_process_and_system_memory() {
+        let [ram, committed, ram_free, commit_free] = host_memory_mb();
+        assert!(ram.is_some_and(|mb| mb > 0));
+        assert!(committed.is_some());
+        assert!(ram_free.is_some());
+        assert!(commit_free.is_some());
     }
 }

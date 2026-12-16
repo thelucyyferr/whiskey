@@ -767,8 +767,9 @@ pub(crate) fn submitted_as(this: This) -> This {
 /// the batch before ever sleeping on a condvar.
 pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     let mut out = Vec::with_capacity(lists.len());
-    let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
-    let mut pending: Vec<Arc<Recording>> = Vec::new();
+    let mut slots: smallvec::SmallVec<[Option<Arc<Recording>>; 16]> =
+        smallvec::SmallVec::with_capacity(lists.len());
+    let mut pending: smallvec::SmallVec<[Arc<Recording>; 16]> = smallvec::SmallVec::new();
     for &l in lists {
         if !is_front(l) {
             out.push(l);

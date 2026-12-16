@@ -19681,25 +19681,111 @@ fn window_alive(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
 }
 
+/// The top-level window the title itself created via HLE `CreateWindowExW/A`.
+/// Recorded so in-process mod overlays (`WS_EX_LAYERED | WS_EX_TOOLWINDOW`)
+/// can never hijack the D3D12 swap chain and cause a white screen.
+static TITLE_WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Records the title's own top-level window handle for [`title_window`].
+/// Ignores overlay-styled windows and avoids letting a smaller helper window
+/// overwrite a larger live title window.
+pub fn note_title_window(hwnd: *mut std::ffi::c_void) {
+    if hwnd.is_null() {
+        return;
+    }
+    let candidate = HWND(hwnd);
+    // SAFETY: read-only Win32 query on a window handle.
+    let ex_style = unsafe { GetWindowLongPtrW(candidate, GWL_EXSTYLE) as u32 };
+    if is_overlay_ex_style(ex_style) {
+        return;
+    }
+    let prev = TITLE_WINDOW.load(Ordering::Acquire);
+    if prev != 0 {
+        let prev_hwnd = HWND(prev as *mut std::ffi::c_void);
+        if is_usable_title_window(prev_hwnd) && window_area(prev_hwnd) > window_area(candidate) {
+            return;
+        }
+    }
+    TITLE_WINDOW.store(hwnd as usize, Ordering::Release);
+}
+
+const OVERLAY_EX_STYLES: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+
+#[inline]
+fn is_overlay_ex_style(ex_style: u32) -> bool {
+    (ex_style & OVERLAY_EX_STYLES) != 0
+}
+
+#[inline]
+fn window_area(hwnd: HWND) -> i64 {
+    let mut rect = RECT::default();
+    // SAFETY: read-only Win32 query on a window handle.
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+        i64::from(rect.right - rect.left).max(0) * i64::from(rect.bottom - rect.top).max(0)
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn pick_preferred_title_window<T: Copy>(
+    noted: Option<(T, i64)>,
+    largest: Option<(T, i64)>,
+) -> Option<T> {
+    match (noted, largest) {
+        (Some((nh, na)), Some((lh, la))) => Some(if la > na { lh } else { nh }),
+        (Some((nh, _)), None) => Some(nh),
+        (None, Some((lh, _))) => Some(lh),
+        (None, None) => None,
+    }
+}
+
+#[inline]
+fn is_usable_title_window(hwnd: HWND) -> bool {
+    // SAFETY: read-only Win32 queries on a window handle.
+    unsafe {
+        if !window_alive(hwnd) || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        !is_overlay_ex_style(ex_style)
+    }
+}
+
 fn title_window() -> Option<HWND> {
+    let noted = TITLE_WINDOW.load(Ordering::Acquire);
+    let noted_pair = if noted != 0 {
+        let hwnd = HWND(noted as *mut std::ffi::c_void);
+        is_usable_title_window(hwnd).then(|| (hwnd, window_area(hwnd)))
+    } else {
+        None
+    };
+    struct Best {
+        hwnd: Option<HWND>,
+        area: i64,
+    }
     extern "system" fn visit(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         let mut process = 0;
-        // SAFETY: a window handle from the enumeration; `found` is ours.
+        // SAFETY: a window handle from the enumeration; `found` points to `Best`.
         unsafe {
             GetWindowThreadProcessId(hwnd, Some(&mut process));
             if process == windows::Win32::System::Threading::GetCurrentProcessId()
-                && IsWindowVisible(hwnd).as_bool()
+                && is_usable_title_window(hwnd)
             {
-                *(found.0 as *mut Option<HWND>) = Some(hwnd);
-                return false.into();
+                let area = window_area(hwnd);
+                let best = &mut *(found.0 as *mut Best);
+                if best.hwnd.is_none() || area > best.area {
+                    best.hwnd = Some(hwnd);
+                    best.area = area;
+                }
             }
         }
         true.into()
     }
-    let mut found: Option<HWND> = None;
-    // SAFETY: the callback only writes `found`, which outlives the call.
-    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
-    found
+    let mut best = Best { hwnd: None, area: 0 };
+    // SAFETY: the callback only writes `best`, which outlives the call.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut best as isize)) };
+    pick_preferred_title_window(noted_pair, best.hwnd.map(|h| (h, best.area)))
 }
 
 /// The window the swap chain shows the picture in; 0 before there is one.

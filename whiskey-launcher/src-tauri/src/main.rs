@@ -1734,6 +1734,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
             if !xi_on.exists() && xi_off.exists() {
                 let _ = fs::rename(&xi_off, &xi_on);
             }
+            ensure_vise_f4_hotkey(&bin_dir);
         } else if xi_on.exists() {
             let _ = fs::rename(&xi_on, &xi_off);
         }
@@ -2833,6 +2834,44 @@ fn install_addon_local(
     }
 }
 
+/// Ensures VISE opens with F4 (`VK_F4 = 0x73 = 115`) instead of VISE's fresh-install
+/// Insert (`0x2D = 45`) default by seeding or updating `plugins\vise-menu-settings.json`.
+/// Preserves all other VISE settings, bookmarks, and explicit custom keys (`F5` / `Home`).
+fn ensure_vise_f4_hotkey(larp_dir: &Path) {
+    const VK_INSERT: i64 = 0x2D;
+    const VK_F4: i64 = 0x73;
+    let plugins_dir = larp_dir.join("plugins");
+    let settings_path = plugins_dir.join("vise-menu-settings.json");
+    if !settings_path.exists() {
+        let _ = fs::create_dir_all(&plugins_dir);
+        let default_json = "{\n  \"version\": 1,\n  \"ui\": {\n    \"toggle_vk\": 115\n  }\n}\n";
+        let _ = fs::write(&settings_path, default_json);
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(&settings_path) else {
+        return;
+    };
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let Some(root_obj) = doc.as_object_mut() else {
+        return;
+    };
+    let ui_entry = root_obj
+        .entry("ui".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(ui_obj) = ui_entry.as_object_mut() else {
+        return;
+    };
+    let current_vk = ui_obj.get("toggle_vk").and_then(|v| v.as_i64());
+    if current_vk.is_none() || current_vk == Some(VK_INSERT) {
+        ui_obj.insert("toggle_vk".to_string(), serde_json::json!(VK_F4));
+        if let Ok(updated) = serde_json::to_string_pretty(&doc) {
+            let _ = fs::write(&settings_path, format!("{updated}\n"));
+        }
+    }
+}
+
 fn run_vise_installer(dest: &Path, larp_dir: &Path, action: &str) -> Result<(), String> {
     let installer = dest.join("Install-VISE.cmd");
     if !installer.exists() {
@@ -2955,6 +2994,7 @@ try {{
                     message: msg,
                 };
             }
+            ensure_vise_f4_hotkey(&larp_dir);
         }
         write_addon_meta(&dest, tag, repo);
         ActionResult {
@@ -2982,7 +3022,7 @@ fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
         }
         return ActionResult {
             ok: true,
-            message: format!("VISE Verified OK: installed in {} with plugins\\vise-menu.asi (F4 / Insert).", target.display()),
+            message: format!("VISE Verified OK: installed in {} with plugins\\vise-menu.asi (F4 opens menu).", target.display()),
         };
     }
 

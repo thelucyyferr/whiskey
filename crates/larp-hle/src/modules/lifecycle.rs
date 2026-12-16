@@ -173,6 +173,12 @@ pub extern "system" fn CreateWindowExW(
         )
     };
     hook(hwnd);
+    if parent.is_null()
+        && !hwnd.is_null()
+        && (ex_style & (wm::WS_EX_LAYERED | wm::WS_EX_TOOLWINDOW | wm::WS_EX_NOACTIVATE)) == 0
+    {
+        larp_gpu::note_title_window(hwnd.cast());
+    }
     hwnd
 }
 
@@ -199,6 +205,12 @@ pub extern "system" fn CreateWindowExA(
         )
     };
     hook(hwnd);
+    if parent.is_null()
+        && !hwnd.is_null()
+        && (ex_style & (wm::WS_EX_LAYERED | wm::WS_EX_TOOLWINDOW | wm::WS_EX_NOACTIVATE)) == 0
+    {
+        larp_gpu::note_title_window(hwnd.cast());
+    }
     hwnd
 }
 
