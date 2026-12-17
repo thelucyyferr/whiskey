@@ -1,5 +1,34 @@
 # Whiskey Changelog
 
+## v0.7.0 - Cask Reserve HUD, Zero-Freeze Pacing, Water Fix & 6 GB VRAM Anti-Spill
+
+### Cask Reserve F9 Performance Overlay
+- Redesigned the F9 in-game overlay with an alpha-blended dark-amber **Cask Reserve** layout (compact & detailed views), 4 screen corners, adjustable scale and opacity, and **11 selectable panel themes**.
+- Added live **CPU & thread telemetry** via `NtQuerySystemInformation` (process CPU %, whole-PC CPU %, and busiest-thread %).
+- Switched **RAM** readout from virtual commit to **physical resident RAM** (matching Task Manager).
+- Lowered `1% LOW`, `0.1% LOW`, and `LONGEST` sample threshold from `100` to `30` frames so stats appear within ~1.5 s of pressing F9.
+
+### Zero-Freeze Shader Pacing & Startup Residency
+- **Anti-Freeze Shader Wait (`LARP_PIPELINE_WAIT_MS=16`):** Closed the frame-2 loophole (`dropped_once`) that fell straight into multi-second blocking compiles; replaced with a per-frame `dropped_frames` 8-frame grace window and `bump(p)` queue prioritization.
+- **Smart Startup Residency (`LARP_PRELOAD_NO_DEPTH`):** Keeps previously drawn graphics pipelines resident (`drawn` on `<=12 GB` RAM without `LARP_QUAD_PREWARM` overhead; `auto` on 16 GB+ RAM also preloads `NumRenderTargets == 0` depth-only shadow casters with a 4 GiB physical & commit safety floor).
+- Enabled **Keep Drawn Pipelines** by default in the 6 GB recommended preset.
+
+### Frame Generation Pacing, Backend Selector & Water Reflections Fix
+- **Depth-2 Pre-Tick Fence Cap (`V_{K-1}`):** Changed `LARP_FG_FENCE_CAP` from depth-1 (`V_K`) to depth-2 (`V_{K-1}`) and expanded the capped input copy ring from `2` to `3` pairs, eliminating 15-23 ms CPU/GPU idle bubbles and lifting GPU utilization to ~96-100%.
+- **Native NGX vs Streamline Backend Selector:** Restored the FG backend switch in Whiskey Launcher alongside Native NGX's built-in Ada MFG unlocker (`ngx_mfg_gate` patch) for 2x-6x FG.
+- **Water Reflection Neon-Halo Fix:** Filtered rejected fallback rays (`WATER_REJECT_BIT`, bit 29) and added full-resolution indirect dispatch handling for `CS_TemporalResolve2_Water` (`9a33a94e28209a2f`), removing neon green/yellow/red/blue halos on shorelines and silhouettes.
+
+### 6 GB VRAM Anti-Spill Guard & Crowd/Traffic Density
+- **6 GB VRAM Anti-Spill Guard (`LARP_STREAMLINE_VRAM_GUARD=1`):** Extended from Streamline-only to **all FG backends (Native NGX, Streamline, and FSR)** on `< 7 GB` GPUs with a **384 MiB WDDM headroom cushion** (`~4,768 MB` target on 6 GB cards) and clamped `elastic_cap` to `target`.
+- **Balanced RT/LOD Tuning:** Prevented low-poly geometry while preserving VRAM/GPU savings.
+- **Crowd & Traffic Density:** Added live `10%-100%` sliders in Whiskey Launcher and the in-game F10 menu (`65%` default on the 6 GB preset).
+
+### Launcher, Boot & Bundle Fixes
+- Fixed FG `3x-6x` auto-unlock on MFG Unlocker install and clean disabled state with prompt on removal.
+- Fixed stuck `Installing` button state after MFG Unlocker / VISE finishes installing.
+- Fixed SDL 3.5.0 DirectInput 10-second startup boot hang.
+- Cleaned 16 unused metadata files from `shader-replace/` (`refused=0`) and bundled clean root NVIDIA & AMD ZIPs with Agility SDK (`D3D12\D3D12Core.dll`), `SDL3.dll`, and VC++ runtimes.
+
 ## v0.6.6 (Pre-release) - Smart Category Streaming & Reflex 2 Frame Warp Optimizations
 
 ### Engine & Runtime (`larp.exe`)
