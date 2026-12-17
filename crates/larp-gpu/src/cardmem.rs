@@ -117,17 +117,14 @@ pub(crate) struct Figures {
 
 impl Figures {
     /// What the layer aims to stay under: the budget less a thirty-second
-    /// of it, at least [`MARGIN_LEAST`] (upstream PR #5690). When Streamline
-    /// Frame Generation is active on a 6 GB class card and
-    /// `LARP_STREAMLINE_VRAM_GUARD=1`, reserves [`MARGIN_STREAMLINE_6GB`]
-    /// (512 MiB) so Streamline 3x/4x buffers never push local VRAM over the
-    /// WDDM Shared-RAM cliff.
+    /// of it, at least [`MARGIN_LEAST`] (upstream PR #5690). When
+    /// `LARP_STREAMLINE_VRAM_GUARD=1` is enabled on a `< 7 GiB` card, reserves
+    /// [`MARGIN_FG_6GB`] (384 MiB) when any Frame Generation backend (Native
+    /// NGX, Streamline, FSR) is active — or [`MARGIN_STREAMLINE_6GB`] (256 MiB)
+    /// without FG — so hidden FG buffers never push local VRAM over the WDDM
+    /// Shared-RAM cliff.
     pub(crate) fn target(&self) -> u64 {
-        let margin = if streamline_vram_guard() && crate::slfg::live() && self.budget < STREAMLINE_GUARD_UNDER {
-            (self.budget / 32).max(MARGIN_STREAMLINE_6GB)
-        } else {
-            (self.budget / 32).max(MARGIN_LEAST)
-        };
+        let margin = guard_margin(self.budget, streamline_vram_guard(), fg_active());
         self.budget.saturating_sub(margin)
     }
 
@@ -144,9 +141,22 @@ impl Figures {
 /// 160 MiB / budget/32 raises a 6 GB card's target from 4,830 to 4,991 MB
 /// while staying 161 MB safely below the 5,152 MB WDDM cliff).
 const MARGIN_LEAST: u64 = 160 << 20;
-/// Extra WDDM cliff cushion (256 MiB) for Streamline 2x/3x/4x MFG on 6 GB class GPUs.
+/// Extra WDDM cliff cushion (256 MiB) on `< 7 GiB` cards with guard enabled.
 const MARGIN_STREAMLINE_6GB: u64 = 256 << 20;
+/// Extra WDDM cliff cushion (384 MiB) for Native NGX / Streamline / FSR Frame
+/// Generation on `< 7 GiB` cards (`5152 - 384 = 4768 MB` target) so WDDM does
+/// not evict local VRAM into Shared RAM during FG spikes.
+const MARGIN_FG_6GB: u64 = 384 << 20;
 const STREAMLINE_GUARD_UNDER: u64 = 7 << 30;
+
+fn guard_margin(budget: u64, guard_on: bool, fg_on: bool) -> u64 {
+    if guard_on && budget < STREAMLINE_GUARD_UNDER {
+        let floor = if fg_on { MARGIN_FG_6GB } else { MARGIN_STREAMLINE_6GB };
+        (budget / 32).max(floor)
+    } else {
+        (budget / 32).max(MARGIN_LEAST)
+    }
+}
 
 fn streamline_vram_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -155,7 +165,7 @@ fn streamline_vram_guard() -> bool {
             .ok()
             .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
         if on {
-            tracing::info!("card memory: Streamline 6 GB VRAM anti-spill guard enabled (LARP_STREAMLINE_VRAM_GUARD=1)");
+            tracing::info!("card memory: 6 GB WDDM VRAM anti-spill guard enabled (LARP_STREAMLINE_VRAM_GUARD=1)");
         }
         on
     })
@@ -527,7 +537,7 @@ pub(crate) fn pressure_tick(frame: u64) {
                 );
             }
         }
-        let elastic_cap = if streamline_vram_guard() && crate::slfg::live() && f.budget < STREAMLINE_GUARD_UNDER {
+        let elastic_cap = if streamline_vram_guard() && fg_active() && f.budget < STREAMLINE_GUARD_UNDER {
             f.target()
         } else {
             f.budget.saturating_sub(128 << 20).max(f.target())
@@ -937,6 +947,21 @@ mod tests {
         // Once under target (`card_over: false`), recovers cleanly from 3 -> 2 in LOWER_EMERGENCY_FRAMES.
         assert!(run(&mut p, CALM, LOWER_EMERGENCY_FRAMES - 1).is_empty());
         assert_eq!(run(&mut p, CALM, 1), [2]);
+    }
+
+    #[test]
+    fn guard_margin_covers_native_ngx_and_streamline_on_6gb_cards() {
+        const MB: u64 = 1 << 20;
+        let b6 = 5152 * MB;
+        // 6 GB card with guard + FG (Native NGX or Streamline): 384 MiB cushion -> 4768 MB target.
+        assert_eq!(guard_margin(b6, true, true), MARGIN_FG_6GB);
+        assert_eq!(b6 - guard_margin(b6, true, true), 4768 * MB);
+        // 6 GB card with guard + FG off: 256 MiB cushion.
+        assert_eq!(guard_margin(b6, true, false), MARGIN_STREAMLINE_6GB);
+        // Guard off or 8+ GB card: stock PR #5690 margin.
+        assert_eq!(guard_margin(b6, false, true), (b6 / 32).max(MARGIN_LEAST));
+        let b8 = 7300 * MB;
+        assert_eq!(guard_margin(b8, true, true), (b8 / 32).max(MARGIN_LEAST));
     }
 
     #[test]

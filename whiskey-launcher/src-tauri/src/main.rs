@@ -1796,10 +1796,16 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     cmd.env("LARP_KEEP_WORLD_LOAD", "1");
     if cfg.keep_drawn_pipelines {
         cmd.env("LARP_KEEP_DRAWN_PIPELINES", "1");
-        cmd.env("LARP_QUAD_PREWARM", "1");
+        if !cfg.whiskey_low_ram_12gb {
+            cmd.env("LARP_QUAD_PREWARM", "1");
+        }
     } else {
         cmd.env("LARP_KEEP_DRAWN_PIPELINES", "0");
     }
+    cmd.env(
+        "LARP_PRELOAD_NO_DEPTH",
+        if cfg.whiskey_low_ram_12gb { "drawn" } else { "auto" },
+    );
     if cfg.anti_freeze_wait {
         cmd.env("LARP_PIPELINE_WAIT_MS", "16");
     }

@@ -818,9 +818,10 @@ struct InputCopies {
 /// The most pairs in use at once: one being written, and older ones frame
 /// generation may still be reading on another queue.
 const INPUT_COPY_PAIRS: usize = 3;
-/// Under `LARP_FG_FENCE_CAP=1` (default), in-flight GPU work is capped to 1 real
-/// frame so 2 pairs keep `COPIES_BUSY == 0` while saving one depth+MV pair (~8–16 MB).
-const INPUT_COPY_PAIRS_CAPPED: usize = 2;
+/// Under `LARP_FG_FENCE_CAP=1` (default), depth-2 in-flight GPU work
+/// (`V_{K-1}`) overlaps CPU/GPU cleanly, so 3 pairs keep `COPIES_BUSY == 0`
+/// without stalling input copies on 2x/3x/4x frame generation.
+const INPUT_COPY_PAIRS_CAPPED: usize = 3;
 /// Streamline FG does not run the native `V_K` fence cap and holds each tagged
 /// pair until the following present; 4 pairs keep `COPIES_BUSY == 0` even with
 /// 3-stage pipelining and 3x/4x MFG.
@@ -1081,11 +1082,12 @@ mod copy_ring_tests {
         assert_eq!(copy_choice(false, &[false], false), CopyChoice::Make);
         assert_eq!(copy_choice(false, &[false, false], false), CopyChoice::Make);
         assert_eq!(copy_choice(false, &[false; INPUT_COPY_PAIRS], false), CopyChoice::Busy);
-        // Under FG_FENCE_CAP=1, cap drops to 2 pairs.
+        // Under FG_FENCE_CAP=1 with depth-2 pipelining, cap holds 3 pairs so
+        // copy rings never stall while the previous frame is still being read.
         let capped = input_copy_cap(false, true);
         assert_eq!(capped, INPUT_COPY_PAIRS_CAPPED);
-        assert_eq!(copy_choice_with_cap(false, &[false], false, capped), CopyChoice::Make);
-        assert_eq!(copy_choice_with_cap(false, &[false, false], false, capped), CopyChoice::Busy);
+        assert_eq!(copy_choice_with_cap(false, &[false, false], false, capped), CopyChoice::Make);
+        assert_eq!(copy_choice_with_cap(false, &[false; INPUT_COPY_PAIRS_CAPPED], false, capped), CopyChoice::Busy);
     }
 
     #[test]
@@ -1792,25 +1794,29 @@ unsafe impl Send for FenceCheckpoint {}
 
 #[derive(Default)]
 struct FrameFences {
+    prev: Option<FenceCheckpoint>,
     curr: Option<FenceCheckpoint>,
 }
 
 impl FrameFences {
     fn push(&mut self, next: FenceCheckpoint) {
+        self.prev = self.curr.take();
         self.curr = Some(next);
     }
 
     fn clear(&mut self) {
+        self.prev = None;
         self.curr = None;
     }
 }
 
-static FRAME_FENCES: Mutex<FrameFences> = Mutex::new(FrameFences { curr: None });
+static FRAME_FENCES: Mutex<FrameFences> = Mutex::new(FrameFences { prev: None, curr: None });
 static FENCE_CAP_WAITS: AtomicU64 = AtomicU64::new(0);
 static FENCE_CAP_US: AtomicU64 = AtomicU64::new(0);
 
-/// Whether the pre-tick `V_K` GPU-fence cap is enabled while native/FSR/MVFG
-/// frame generation runs (`LARP_FG_FENCE_CAP`, default on; `0`/`off` disables).
+/// Whether the pre-tick `V_{K-1}` (depth-2) GPU-fence cap is enabled while
+/// native/FSR/MVFG frame generation runs (`LARP_FG_FENCE_CAP`, default on;
+/// `0`/`off` disables).
 pub(crate) fn fg_fence_cap_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1818,9 +1824,9 @@ pub(crate) fn fg_fence_cap_enabled() -> bool {
             .ok()
             .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
         if on {
-            tracing::info!("frame generation: pre-tick V_K GPU-fence cap active (LARP_FG_FENCE_CAP=1)");
+            tracing::info!("frame generation: pre-tick V_{{K-1}} depth-2 GPU-fence cap active (LARP_FG_FENCE_CAP=1)");
         } else {
-            tracing::info!("frame generation: pre-tick V_K GPU-fence cap disabled (LARP_FG_FENCE_CAP=0)");
+            tracing::info!("frame generation: pre-tick V_{{K-1}} depth-2 GPU-fence cap disabled (LARP_FG_FENCE_CAP=0)");
         }
         on
     })
@@ -1838,26 +1844,26 @@ fn clear_frame_fences() {
 }
 
 /// Layer 2 latency & texture-streaming cap: called from `reflex::tick_begin()`
-/// after `NvAPI_D3D_Sleep()` and before `SimulationStart`. Waits on the most
-/// recently presented frame's `GRAPHICS` fence (`V_K`), which in RAGE9's 3-stage
-/// pipeline (Update K+2, Render K+1, GPU K) bounds in-flight GPU work to 1 real
-/// frame (`<= 4-5` submissions), bounding input latency and keeping `texevents`
-/// sharp mip promotions unblocked while avoiding GPU idle bubbles.
+/// after `NvAPI_D3D_Sleep()` and before `SimulationStart`. Waits on the
+/// second-most-recent presented frame's `GRAPHICS` fence (`V_{K-1}`, depth 2)
+/// so the GPU stays 95-99% saturated without serializing the CPU onto the
+/// current frame's `V_K` (avoiding 15-23 ms idle bubbles and micro-jitter)
+/// while still bounding queue buildup and keeping `texevents` unblocked.
 pub(crate) fn wait_previous_frame() {
     if generated_each() == 0 || !fg_fence_cap_enabled() {
         return;
     }
-    let curr = {
+    let prev = {
         let guard = held(&FRAME_FENCES);
-        guard.curr.as_ref().map(|c| (c.fence.clone(), c.value))
+        guard.prev.as_ref().map(|c| (c.fence.clone(), c.value))
     };
-    let Some((fence, target)) = curr else { return };
+    let Some((fence, target)) = prev else { return };
     // SAFETY: live `ID3D12Fence`.
     let completed = unsafe { fence.GetCompletedValue() };
     if completed >= target || completed == u64::MAX {
         return;
     }
-    let _zone = larp_tracy::zone!("frame generation: pre-tick V_K fence cap");
+    let _zone = larp_tracy::zone!("frame generation: pre-tick V_{K-1} depth-2 fence cap");
     let before = Instant::now();
     thread_local! {
         static EVENT: windows::Win32::Foundation::HANDLE = {

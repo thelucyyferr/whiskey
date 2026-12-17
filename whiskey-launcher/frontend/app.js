@@ -1842,6 +1842,8 @@ function computeRecommendedProfile(info) {
         frame_warp: false,
         frame_warp_edge_pad: "auto",
         texture_detail: "1 level down",
+        crowd_density: "65%",
+        traffic_density: "65%",
         motion_blur: "off",
         optimize_6gb_vram: true,
         ui_half_res: true,
@@ -1851,7 +1853,7 @@ function computeRecommendedProfile(info) {
         alpha_trans_low: true,
         rt_fast_trace: true,
         amd_rt_min_preset: isAmdEdition,
-        keep_drawn_pipelines: false,
+        keep_drawn_pipelines: true,
         anti_freeze_wait: true,
         streamline_vram_guard: isNvidia,
         async_heap_reap: true,
@@ -2205,8 +2207,11 @@ async function runSystemFix(action) {
   } else if (action === "apply_whiskey_6_12") {
     cfg.console = "series-s";
     cfg.texture_detail = "1 level down";
+    cfg.crowd_density = "65%";
+    cfg.traffic_density = "65%";
     cfg.optimize_6gb_vram = true;
     cfg.whiskey_low_ram_12gb = true;
+    cfg.keep_drawn_pipelines = true;
     cfg.ui_half_res = true;
     cfg.shader_rt_profile = "balanced";
     cfg.vol_raymarch_low = true;

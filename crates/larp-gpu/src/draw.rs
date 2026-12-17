@@ -7973,6 +7973,14 @@ impl State {
             },
             None => None,
         };
+        // Redirect CS_TemporalResolve2_Water half-res indirect record to the
+        // full-res record (-64 bytes) when traced and written textures match.
+        let water = if kind == DISPATCH && max == 1 && count.is_none() {
+            self.water_arguments(p, arguments, len, args.span())
+        } else {
+            None
+        };
+        let arguments = water.as_ref().map_or(arguments, |r| r.address);
         let offset = args.offset(arguments);
         // A dispatch by a program that takes the number of its first group,
         // which may have more groups than the host runs in one dimension:
@@ -7986,8 +7994,9 @@ impl State {
         let exempt = based
             .and(p.stages.first())
             .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()));
+        let force_split = water.as_ref().is_some_and(|r| r.needs_split);
         let parts = based
-            .filter(|_| exempt.is_none())
+            .filter(|_| force_split || exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
         let (bounded, at, exec_kind, exec_stride) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
@@ -9102,6 +9111,143 @@ mod tests {
         assert!(picks.contains_key(&kept), "another heap's picks must stay");
         drop(guard);
         forget_heap_at(kept);
+    }
+}
+
+const WATER_RESOLVE_HASH: &str = "9a33a94e28209a2f";
+const WATER_RECORD_DISTANCE: u64 = 64;
+
+type WaterExtent = (u64, u32);
+type WaterLayout = (WaterExtent, WaterExtent, bool);
+
+struct WaterFullRecord {
+    address: u64,
+    needs_split: bool,
+}
+
+fn water_needs_split((width, height): WaterExtent) -> bool {
+    let tiles = width.div_ceil(16).saturating_mul(u64::from(height.div_ceil(16)));
+    tiles > u64::from(crate::indirect::PART / 4)
+}
+
+fn water_first_layout(seen: &[std::sync::OnceLock<WaterLayout>], layout: WaterLayout) -> bool {
+    for slot in seen {
+        let mut first = false;
+        let saved = slot.get_or_init(|| {
+            first = true;
+            layout
+        });
+        if *saved == layout {
+            return first;
+        }
+    }
+    false
+}
+
+fn water_full_record(
+    arguments: u64,
+    len: u64,
+    (start, bytes): (u64, u64),
+    traced: WaterExtent,
+    written: WaterExtent,
+) -> Option<u64> {
+    if traced != written || traced.0 == 0 || traced.1 == 0 || len < 12 {
+        return None;
+    }
+    let offset = arguments.checked_sub(start)?;
+    if offset % 4 != 0 || offset.checked_add(len)? > bytes {
+        return None;
+    }
+    let at = arguments.checked_sub(WATER_RECORD_DISTANCE)?;
+    (at >= start).then_some(at)
+}
+
+fn water_view_handle(heap: &crate::descriptor::Heap, table: u64, offset_dwords: u32) -> Option<u64> {
+    let handle = table.checked_add(u64::from(offset_dwords) * 4)?;
+    (heap.handle(heap.index(handle)?)? == handle).then_some(handle)
+}
+
+impl State {
+    fn water_arguments(
+        &self,
+        pipeline: &HostPipeline,
+        arguments: u64,
+        len: u64,
+        span: (u64, u64),
+    ) -> Option<WaterFullRecord> {
+        let stage = pipeline.stages.first()?;
+        if !stage.shader.hash.eq_ignore_ascii_case(WATER_RESOLVE_HASH) {
+            return None;
+        }
+        let &Root::Table(table) = self.roots_ref(true).get(1)? else {
+            return None;
+        };
+        let heap = self.heap_of(table)?;
+        if heap.samplers() {
+            return None;
+        }
+        let extent = |offset: u32, kind| -> Option<WaterExtent> {
+            if !stage.translated().used.iter().any(|u| {
+                u.root == RootType::Table
+                    && u.slot == 1
+                    && u.kind == kind
+                    && u.table_offset_dwords == offset
+            }) {
+                return None;
+            }
+            let handle = water_view_handle(heap, table, offset)?;
+            let view = crate::descriptor::view(handle)?;
+            let view = crate::descriptor::host::placed_texture(&view).unwrap_or(view);
+            let (resource, mip) = match (kind, view) {
+                (ResourceType::Srv, View::Shader(r, None))
+                | (ResourceType::Uav, View::Unordered(r, _, None)) => (r, 0),
+                (ResourceType::Srv, View::Shader(r, Some(d)))
+                    if d[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32 =>
+                {
+                    (r, d[4])
+                }
+                (ResourceType::Uav, View::Unordered(r, _, Some(d)))
+                    if d[1] == D3D12_UAV_DIMENSION_TEXTURE2D.0 as u32 =>
+                {
+                    (r, d[2])
+                }
+                _ => return None,
+            };
+            let copy = crate::resource::host_copy(resource as This)?;
+            // SAFETY: the shared host copy retains the texture for this call.
+            let desc = unsafe { copy.texture.GetDesc() };
+            if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                || mip >= u32::from(desc.MipLevels)
+            {
+                return None;
+            }
+            Some((
+                desc.Width.checked_shr(mip)?.max(1),
+                desc.Height.checked_shr(mip)?.max(1),
+            ))
+        };
+        let traced = extent(104, ResourceType::Srv)?;
+        let written = extent(128, ResourceType::Uav)?;
+        let record = water_full_record(arguments, len, span, traced, written);
+        static SEEN: [std::sync::OnceLock<WaterLayout>; 16] =
+            [const { std::sync::OnceLock::new() }; 16];
+        if water_first_layout(&SEEN, (traced, written, record.is_some())) {
+            let ray_ids = extent(48, ResourceType::Srv);
+            let packed_output = extent(144, ResourceType::Uav);
+            tracing::info!(
+                ?traced,
+                ?written,
+                full_record = record.is_some(),
+                split_grid = record.is_some() && water_needs_split(written),
+                ?ray_ids,
+                ?packed_output,
+                "water reflections: temporal resolve"
+            );
+        }
+        record.map(|address| WaterFullRecord {
+            address,
+            needs_split: water_needs_split(written),
+        })
     }
 }
 

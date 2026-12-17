@@ -250,12 +250,13 @@ mod tests {
         }
     }
 
-    /// The 1 % low is shown from 100 frames and includes the whole slow tail.
+    /// The 1 % low is shown from 30 frames and includes the whole slow tail.
     #[test]
     fn low_needs_enough_frames() {
         assert!(!recorder_with(0).snapshot(1000.0, 0).counted);
         assert!(!recorder_with(1).snapshot(1000.0, 0).counted);
-        assert!(!recorder_with(99).snapshot(1000.0, 0).counted);
+        assert!(!recorder_with(29).snapshot(1000.0, 0).counted);
+        assert!(recorder_with(30).snapshot(1000.0, 0).counted);
         assert!(recorder_with(100).snapshot(1000.0, 0).counted);
         let mut r = recorder_with(200);
         r.minute[0].1 = 90.0;
