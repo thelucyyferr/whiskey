@@ -297,9 +297,9 @@ const INFO_DOCS = {
     rec: "Recommended: On.",
   },
   streamline_vram_guard: {
-    title: "Streamline VRAM Guard (LARP_STREAMLINE_VRAM_GUARD)",
-    body: "Automatically reserves 256 MB of VRAM headroom on 6 GB class GPUs when Streamline Frame Generation (2x/3x/4x) is active without causing texture compaction storms. Inactive on 8 GB+ GPUs or Native NGX.",
-    rec: "Recommended: On (essential for 6 GB VRAM + Streamline 3x MFG).",
+    title: "6 GB VRAM Anti-Spill Guard (LARP_STREAMLINE_VRAM_GUARD)",
+    body: "Automatically reserves 384 MB of WDDM VRAM headroom on < 7 GB GPUs whenever Frame Generation is active (Native NGX, Streamline, or FSR) — or 256 MB without FG — keeping local VRAM safely below the WDDM Shared-RAM eviction cliff. Inactive on 8 GB+ GPUs.",
+    rec: "Recommended: On for all 6 GB class GPUs.",
   },
   async_heap_reap: {
     title: "Background GPU Heap Teardown (WHISKEY_ASYNC_HEAP_REAP)",
@@ -1050,9 +1050,9 @@ const INFO_DOCS_ID = {
     rec: "Rekomendasi: On.",
   },
   streamline_vram_guard: {
-    title: "Streamline VRAM Guard (Anti-Spill)",
-    body: "Menyisakan ruang aman 256 MB di GPU 6 GB khusus saat Streamline Frame Generation (2x/3x/4x) aktif tanpa memicu compaction storm. Otomatis tidak aktif di GPU 8 GB+ atau Native NGX.",
-    rec: "Rekomendasi: On (wajib untuk GPU 6 GB + Streamline 3x MFG).",
+    title: "6 GB VRAM Anti-Spill Guard",
+    body: "Menyisakan ruang aman WDDM 384 MB di GPU < 7 GB saat Frame Generation aktif (Native NGX, Streamline, maupun FSR) — atau 256 MB tanpa FG — agar VRAM tidak meluber ke Shared RAM. Otomatis tidak aktif di GPU 8 GB+.",
+    rec: "Rekomendasi: On untuk semua GPU kelas 6 GB.",
   },
   async_heap_reap: {
     title: "Background GPU Heap Teardown",
@@ -1855,7 +1855,7 @@ function computeRecommendedProfile(info) {
         amd_rt_min_preset: isAmdEdition,
         keep_drawn_pipelines: true,
         anti_freeze_wait: true,
-        streamline_vram_guard: isNvidia,
+        streamline_vram_guard: true,
         async_heap_reap: true,
         dstorage_burst: true,
         inflate_cache_mb: isLowRam ? "128" : "192",
