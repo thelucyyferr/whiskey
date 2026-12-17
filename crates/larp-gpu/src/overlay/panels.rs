@@ -25,30 +25,132 @@ static OPACITY: AtomicU8 = AtomicU8::new(u8::MAX);
 /// The background's colour, an index into [`COLOURS`] (`u8::MAX` unread).
 static COLOUR: AtomicU8 = AtomicU8::new(u8::MAX);
 
-/// The background's colours by their keys in the menu's file, black first (the default); each at
-/// its corners (top left, top right, bottom left, bottom right): a little lighter at the top right.
-pub const COLOURS: [(&str, [[f32; 3]; 4]); 10] = [
-    ("black", [[0.0, 0.0, 0.0], [22.0, 22.0, 26.0], [0.0, 0.0, 0.0], [8.0, 8.0, 10.0]]),
-    ("plum", [[90.0, 46.0, 99.0], [146.0, 77.0, 138.0], [69.0, 36.0, 86.0], [91.0, 37.0, 101.0]]),
-    ("graphite", [[38.0, 40.0, 44.0], [62.0, 65.0, 70.0], [30.0, 32.0, 35.0], [44.0, 46.0, 50.0]]),
-    ("navy", [[14.0, 24.0, 58.0], [32.0, 52.0, 104.0], [10.0, 18.0, 44.0], [18.0, 30.0, 70.0]]),
-    ("petrol", [[8.0, 50.0, 60.0], [18.0, 88.0, 100.0], [6.0, 38.0, 46.0], [10.0, 58.0, 68.0]]),
-    ("forest", [[16.0, 52.0, 30.0], [34.0, 90.0, 52.0], [12.0, 40.0, 22.0], [20.0, 58.0, 34.0]]),
-    ("wine", [[76.0, 14.0, 30.0], [124.0, 30.0, 52.0], [58.0, 10.0, 22.0], [86.0, 18.0, 34.0]]),
-    ("violet", [[52.0, 26.0, 96.0], [90.0, 52.0, 150.0], [40.0, 18.0, 76.0], [60.0, 30.0, 106.0]]),
-    ("brown", [[64.0, 40.0, 22.0], [104.0, 70.0, 42.0], [50.0, 30.0, 16.0], [72.0, 46.0, 26.0]]),
-    ("midnight", [[10.0, 12.0, 30.0], [26.0, 30.0, 64.0], [6.0, 8.0, 22.0], [14.0, 16.0, 38.0]]),
+/// A Whiskey HUD color theme: 4-corner background gradient (TL, TR, BL, BR),
+/// primary & highlight accents, and hairline border tint.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelTheme {
+    pub key: &'static str,
+    pub corners: [[f32; 3]; 4],
+    pub accent: [u8; 3],
+    pub accent2: [u8; 3],
+    pub border: [u8; 3],
+}
+
+/// All 11 built-in Whiskey Panel Themes, matching `Settings -> Graphics -> Panel Theme`.
+/// Index 0 (`whiskey`) is the default warm obsidian-amber theme matching Whiskey Launcher.
+pub const THEMES: [PanelTheme; 11] = [
+    PanelTheme {
+        key: "whiskey",
+        corners: [[24.0, 20.0, 16.0], [46.0, 34.0, 22.0], [14.0, 12.0, 10.0], [24.0, 19.0, 14.0]],
+        accent: [217, 138, 54],
+        accent2: [240, 178, 94],
+        border: [255, 224, 185],
+    },
+    PanelTheme {
+        key: "black",
+        corners: [[10.0, 10.0, 12.0], [26.0, 26.0, 31.0], [6.0, 6.0, 8.0], [14.0, 14.0, 17.0]],
+        accent: [217, 138, 54],
+        accent2: [243, 179, 92],
+        border: [255, 240, 220],
+    },
+    PanelTheme {
+        key: "brown",
+        corners: [[52.0, 33.0, 19.0], [88.0, 57.0, 34.0], [38.0, 23.0, 13.0], [58.0, 37.0, 21.0]],
+        accent: [229, 163, 77],
+        accent2: [247, 201, 126],
+        border: [255, 220, 175],
+    },
+    PanelTheme {
+        key: "graphite",
+        corners: [[34.0, 36.0, 40.0], [56.0, 59.0, 66.0], [24.0, 26.0, 29.0], [38.0, 40.0, 45.0]],
+        accent: [226, 155, 71],
+        accent2: [244, 190, 114],
+        border: [225, 232, 242],
+    },
+    PanelTheme {
+        key: "midnight",
+        corners: [[12.0, 15.0, 32.0], [28.0, 35.0, 68.0], [8.0, 10.0, 22.0], [16.0, 20.0, 42.0]],
+        accent: [96, 165, 250],
+        accent2: [147, 197, 253],
+        border: [195, 218, 255],
+    },
+    PanelTheme {
+        key: "navy",
+        corners: [[14.0, 24.0, 54.0], [30.0, 50.0, 98.0], [10.0, 18.0, 40.0], [18.0, 30.0, 66.0]],
+        accent: [56, 189, 248],
+        accent2: [125, 211, 252],
+        border: [185, 225, 255],
+    },
+    PanelTheme {
+        key: "petrol",
+        corners: [[10.0, 44.0, 52.0], [20.0, 76.0, 86.0], [7.0, 32.0, 38.0], [12.0, 50.0, 58.0]],
+        accent: [45, 212, 191],
+        accent2: [94, 234, 212],
+        border: [185, 248, 240],
+    },
+    PanelTheme {
+        key: "forest",
+        corners: [[15.0, 44.0, 26.0], [30.0, 76.0, 44.0], [10.0, 32.0, 18.0], [18.0, 50.0, 30.0]],
+        accent: [74, 222, 128],
+        accent2: [134, 239, 172],
+        border: [190, 245, 210],
+    },
+    PanelTheme {
+        key: "wine",
+        corners: [[64.0, 14.0, 28.0], [104.0, 28.0, 48.0], [46.0, 10.0, 20.0], [72.0, 18.0, 32.0]],
+        accent: [251, 113, 133],
+        accent2: [253, 164, 175],
+        border: [255, 205, 215],
+    },
+    PanelTheme {
+        key: "plum",
+        corners: [[68.0, 34.0, 78.0], [112.0, 58.0, 112.0], [48.0, 24.0, 62.0], [68.0, 30.0, 78.0]],
+        accent: [232, 121, 249],
+        accent2: [240, 171, 252],
+        border: [248, 210, 255],
+    },
+    PanelTheme {
+        key: "violet",
+        corners: [[44.0, 24.0, 84.0], [76.0, 44.0, 128.0], [32.0, 16.0, 62.0], [50.0, 26.0, 90.0]],
+        accent: [167, 139, 250],
+        accent2: [196, 181, 253],
+        border: [224, 212, 255],
+    },
 ];
 
-/// The background's colour at its corners.
-pub fn background() -> [[f32; 3]; 4] {
+/// The background's colours by their keys in the menu's file, whiskey first (the default); each at
+/// its corners (top left, top right, bottom left, bottom right): a little lighter at the top right.
+pub const COLOURS: [(&str, [[f32; 3]; 4]); 11] = [
+    ("whiskey", THEMES[0].corners),
+    ("black", THEMES[1].corners),
+    ("brown", THEMES[2].corners),
+    ("graphite", THEMES[3].corners),
+    ("midnight", THEMES[4].corners),
+    ("navy", THEMES[5].corners),
+    ("petrol", THEMES[6].corners),
+    ("forest", THEMES[7].corners),
+    ("wine", THEMES[8].corners),
+    ("plum", THEMES[9].corners),
+    ("violet", THEMES[10].corners),
+];
+
+/// Active Whiskey panel theme (gradient + accents + border tint).
+pub fn theme() -> &'static PanelTheme {
     let mut i = COLOUR.load(Ordering::Relaxed);
     if i == u8::MAX {
         let wanted = var("panel_color").unwrap_or_default();
-        i = COLOURS.iter().position(|c| c.0 == wanted.trim()).unwrap_or(0) as u8;
+        i = THEMES
+            .iter()
+            .position(|t| t.key.eq_ignore_ascii_case(wanted.trim()))
+            .unwrap_or(0) as u8;
         COLOUR.store(i, Ordering::Relaxed);
     }
-    COLOURS[usize::from(i).min(COLOURS.len() - 1)].1
+    &THEMES[usize::from(i).min(THEMES.len() - 1)]
+}
+
+/// The background's colour at its corners.
+pub fn background() -> [[f32; 3]; 4] {
+    theme().corners
 }
 
 
@@ -66,7 +168,7 @@ fn corner_of(value: &str) -> u8 {
 }
 
 fn opacity_of(value: &str) -> u8 {
-    value.trim().parse::<u32>().map_or(50, |p| p.min(100) as u8)
+    value.trim().parse::<u32>().map_or(75, |p| p.min(100) as u8)
 }
 
 fn off(value: &str) -> bool {
@@ -105,7 +207,7 @@ pub fn sides() -> (bool, bool) {
 pub fn opacity() -> f32 {
     let mut p = OPACITY.load(Ordering::Relaxed);
     if p == u8::MAX {
-        p = var("panel_opacity").map_or(50, |v| opacity_of(&v));
+        p = var("panel_opacity").map_or(75, |v| opacity_of(&v));
         OPACITY.store(p, Ordering::Relaxed);
     }
     f32::from(p) / 100.0
@@ -135,7 +237,13 @@ pub fn set(key: &str, value: &str) -> bool {
         "panel_corner" => CORNER.store(corner_of(value), Ordering::Relaxed),
         "panel_opacity" => OPACITY.store(opacity_of(value), Ordering::Relaxed),
         "panel_scale" => SCALE.store(value.trim().parse::<u32>().map_or(100, |v| v.clamp(50, 200)) as u8, Ordering::Relaxed),
-        "panel_color" => COLOUR.store(COLOURS.iter().position(|c| c.0 == value.trim()).unwrap_or(0) as u8, Ordering::Relaxed),
+        "panel_color" => COLOUR.store(
+            THEMES
+                .iter()
+                .position(|t| t.key.eq_ignore_ascii_case(value.trim()))
+                .unwrap_or(0) as u8,
+            Ordering::Relaxed,
+        ),
         _ => {
             let Some(&(part, _)) = PARTS.iter().find(|(_, k)| *k == key) else { return false };
             let bit = 1 << part as u32;

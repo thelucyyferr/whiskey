@@ -14,6 +14,7 @@
 //! shown, the present reads one flag and nothing else is done; nothing runs
 //! on the recording threads.
 
+pub(crate) mod cask;
 mod font;
 pub mod perf;
 mod painted;
@@ -224,8 +225,22 @@ pub(crate) fn show_painted_in_corner(painter: Painter) {
 
 /// Shows `panel` in the top left corner from the next present on, in place
 /// of the one shown there.
+#[allow(dead_code)]
 pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
+}
+
+/// Shows the structured Cask Reserve F9 performance HUD in the configured corner.
+pub(crate) fn show_perf_in_corner(data: cask::PerfData) {
+    let data = std::sync::Arc::new(data);
+    let painter: Painter = std::sync::Arc::new(move |w, h| {
+        let base_scale = (h as f32 / 1080.0).clamp(0.75, 2.5);
+        let scale = (base_scale * panels::scale()).clamp(0.5, 4.0);
+        let pic = cask::render_perf(&data, scale);
+        let rgba = pic.rgba?;
+        (pic.width <= w && pic.height <= h).then_some((pic.width, pic.height, rgba))
+    });
+    show_painted_in_corner(painter);
 }
 
 /// Shows no panel in the corner from the next present on.
@@ -235,8 +250,27 @@ pub(crate) fn hide_corner() {
 
 /// Shows `panel` in the middle of the top from the next present on, in
 /// place of the one shown there.
+#[allow(dead_code)]
 pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
+}
+
+/// Shows in the middle of the top, from the next present on, the picture `painter` paints.
+pub(crate) fn show_painted_at_top(painter: Painter) {
+    put_content(Place::Top, Content::Painted(painter));
+}
+
+/// Shows the Cask Reserve Compiling Pipelines banner at top-center (no W badge).
+pub(crate) fn show_pipeline_progress(made: u64, of: u64) {
+    let progress = std::sync::Arc::new(cask::PipelineProgress { made, of, pressure: None });
+    let painter: Painter = std::sync::Arc::new(move |w, h| {
+        let base_scale = (h as f32 / 1080.0).clamp(0.75, 2.5);
+        let scale = (base_scale * panels::scale()).clamp(0.5, 4.0);
+        let pic = cask::render_pipeline_banner(&progress, scale);
+        let rgba = pic.rgba?;
+        (pic.width <= w && pic.height <= h).then_some((pic.width, pic.height, rgba))
+    });
+    show_painted_at_top(painter);
 }
 
 /// Shows no panel at the top from the next present on.
@@ -554,12 +588,16 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             col += cw;
         }
     }
-    Picture {
+    let mut picture = Picture {
         width,
         height,
         pixels,
         rgba: None,
+    };
+    if look.border {
+        cask::apply_whiskey_glass(&mut picture, BACKGROUND, look.scale);
     }
+    picture
 }
 
 /// How a back buffer's texel is laid out.
@@ -1145,7 +1183,8 @@ mod copy {
         }
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
-            _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Top => ((width - f.Width) / 2, (16 * height).div_ceil(1080)),
+            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())

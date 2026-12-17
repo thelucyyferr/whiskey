@@ -36,6 +36,16 @@ const INFO_DOCS = {
     body: "Streams textures 1 or 2 mip levels coarser to save VRAM when approaching your GPU's memory limit.",
     rec: "Recommended: Full with 6 GB Optimization, or 1 level down if VRAM spills.",
   },
+  crowd_density: {
+    title: "Crowd Density (NPCs)",
+    body: "Scales ambient pedestrian and scenario NPC spawn counts live (0% to 150%) without affecting scripted story characters. Lowering reduces CPU AI, draw calls, BVH RT load, and VRAM usage.",
+    rec: "Recommended: 100% (Default), or 50%–75% to boost CPU & 6 GB VRAM FPS in busy city areas.",
+  },
+  traffic_density: {
+    title: "Traffic Density (Vehicles)",
+    body: "Scales road and parked vehicle spawn counts live (0% to 150%). Lowering reduces CPU physics, draw calls, BVH RT rebuilds, and streaming pressure while driving.",
+    rec: "Recommended: 100% (Default), or 50%–75% for smoother high-speed driving on 6 GB VRAM / mid-range CPUs.",
+  },
   motion_blur: {
     title: "Motion Blur",
     body: "Toggles the game's built-in camera motion blur pass.",
@@ -73,13 +83,13 @@ const INFO_DOCS = {
   },
   panel_opacity: {
     title: "Panel Opacity",
-    body: "Background opacity of the F9 performance overlay.",
-    rec: "Recommended: 50%.",
+    body: "Glass background opacity of the Cask Reserve F9 overlay, F10 menu, and pipeline banner.",
+    rec: "Recommended: 75% (or 50% for lighter glass).",
   },
   panel_color: {
     title: "Panel Theme",
-    body: "Background tint for the F9 performance overlay.",
-    rec: "Recommended: Black or Whiskey Brown.",
+    body: "Color palette & accent tint for the Cask Reserve F9 overlay, F10 menu, and pipeline banner.",
+    rec: "Recommended: Whiskey Amber or Whiskey Brown.",
   },
   advisor: {
     title: "In-Game Advisor Hints",
@@ -450,6 +460,8 @@ function populateForm() {
   setChk("cfg-stretch", cfg.stretch);
   setChk("cfg-hdr", cfg.hdr);
   setVal("cfg-hdr-pw", cfg.hdr_paper_white);
+  setVal("cfg-crowd-density", cfg.crowd_density || "100%");
+  setVal("cfg-traffic-density", cfg.traffic_density || "100%");
   setVal("cfg-exposure", cfg.exposure);
   setVal("cfg-hud-place", cfg.hud_placement);
   setVal("cfg-hud-scale", cfg.hud_scale);
@@ -464,6 +476,7 @@ function populateForm() {
   setVal("cfg-dlss-preset", cfg.dlss_preset);
   setVal("cfg-sharpening", cfg.sharpening);
   setVal("cfg-fg-gen", cfg.frame_generator);
+  setVal("cfg-fg-backend", cfg.fg_backend || "ngx");
   setChk("cfg-mfg", cfg.mfg_unlocker);
   setChk("cfg-frame-warp", !!cfg.frame_warp);
   setVal("cfg-frame-warp-reach", cfg.frame_warp_reach || "1.9");
@@ -533,6 +546,8 @@ function populateForm() {
   updateHeroPills();
 }
 
+let mfgInstalledKnown = null;
+
 function applyEditionAndLocks() {
   const edition = (lastSysInfo?.edition || "nvidia").toLowerCase();
   document.body.dataset.edition = edition;
@@ -546,48 +561,98 @@ function applyEditionAndLocks() {
     if (cfg.fg_backend === "streamline") cfg.fg_backend = "ngx";
   }
 
-  // Lock 3x / 4x / 5x Frame Gen until MFG Unlocker is installed (NVIDIA Edition)
-  // Unlocks automatically as soon as MFG Unlocker is installed — no padlock icon, clean hover tooltip instead.
-  const mfgInstalled = !!lastSysInfo?.mfg_installed;
+  // Lock MFG Unlocker switch & 3x / 4x / 5x Frame Gen until MFG Unlocker is installed (NVIDIA Edition).
+  // Unlocks automatically as soon as MFG Unlocker is installed — subtle hover nudge & tooltip only.
+  const mfgInstalled = mfgInstalledKnown !== null ? mfgInstalledKnown : !!lastSysInfo?.mfg_installed;
+  const mfgKnown = mfgInstalledKnown !== null || lastSysInfo !== null;
   const mfgUnlocked = edition !== "amd" && mfgInstalled;
+  const mfgLocked = mfgKnown ? !mfgUnlocked : false;
+  let autoCorrected = false;
+
+  const mfgLockTip = cfg.ui_lang === "id"
+    ? "Download MFG Unlocker dulu di tab Add-ons."
+    : "Download MFG Unlocker first in the Add-ons tab.";
+  for (const chkId of ["cfg-mfg", "addon-mfg-toggle"]) {
+    const chk = document.getElementById(chkId);
+    if (!chk) continue;
+    chk.disabled = mfgLocked;
+    if (mfgLocked) {
+      chk.checked = false;
+    } else if (mfgInstalled) {
+      chk.checked = !!cfg.mfg_unlocker;
+    }
+    const sw = chk.closest(".switch");
+    if (sw) {
+      sw.classList.toggle("switch-locked", mfgLocked);
+      if (mfgLocked) {
+        sw.dataset.lockTip = mfgLockTip;
+      } else {
+        delete sw.dataset.lockTip;
+      }
+    }
+    const row = chk.closest(".toggle-row") || chk.closest(".addon-toggle-wrap");
+    if (row) row.classList.toggle("toggle-locked", mfgLocked);
+  }
+  if (mfgLocked && cfg.mfg_unlocker) {
+    cfg.mfg_unlocker = false;
+    autoCorrected = true;
+  }
+
   const fgGroup = document.getElementById("fg-mult-group");
   if (fgGroup) {
     fgGroup.querySelectorAll('.seg-btn[data-requires-mfg="1"]').forEach((btn) => {
       const base = btn.dataset.val;
-      btn.classList.toggle("locked", !mfgUnlocked);
+      const isLocked = mfgLocked;
+      btn.classList.toggle("locked", isLocked);
       btn.disabled = false;
-      btn.setAttribute("aria-disabled", String(!mfgUnlocked));
+      btn.setAttribute("aria-disabled", String(isLocked));
       btn.textContent = base;
-      if (mfgUnlocked) {
+      if (!isLocked) {
         delete btn.dataset.lockTip;
         btn.title = `Multi-Frame Generation ${base}`;
       } else {
         btn.removeAttribute("title");
         btn.dataset.lockTip = cfg.ui_lang === "id"
-          ? `Download MFG Unlocker di tab Add-ons dulu untuk membuka ${base} Frame Generation.`
-          : `Install MFG Unlocker in the Add-ons tab first to unlock ${base} Frame Generation.`;
+          ? `Download MFG Unlocker di tab Add-ons dulu untuk membuka ${base}.`
+          : `Download MFG Unlocker first in the Add-ons tab to unlock ${base}.`;
       }
     });
   }
   const lockHint = document.getElementById("fg-lock-hint");
   if (lockHint) {
-    lockHint.hidden = edition === "amd" || mfgUnlocked;
-    lockHint.textContent = cfg.ui_lang === "id"
-      ? "3x / 4x / 5x butuh MFG Unlocker — install di tab Add-ons agar otomatis terbuka."
-      : "3x / 4x / 5x require MFG Unlocker — install it in the Add-ons tab to unlock automatically.";
+    lockHint.hidden = true;
   }
   const mfgHint = document.getElementById("mfg-status-hint");
   if (mfgHint) {
-    mfgHint.textContent = mfgInstalled
-      ? (cfg.mfg_unlocker ? "MFG Unlocker active — 3x / 4x / 5x unlocked." : "MFG Unlocker installed — 3x / 4x / 5x ready (auto-enables when selected).")
-      : "Not installed — install MFG Unlocker in the Add-ons tab to unlock 3x / 4x / 5x.";
+    mfgHint.classList.toggle("mfg-warn-hint", mfgLocked);
+    if (mfgLocked) {
+      mfgHint.textContent = cfg.ui_lang === "id"
+        ? "Download MFG Unlocker dulu di tab Add-ons untuk membuka switch ini & Frame Gen 3x / 4x / 5x."
+        : "Download MFG Unlocker first in the Add-ons tab to unlock this switch & 3x / 4x / 5x.";
+    } else if (mfgInstalled) {
+      mfgHint.textContent = cfg.mfg_unlocker
+        ? (cfg.ui_lang === "id"
+            ? "MFG Unlocker aktif — Frame Gen 3x / 4x / 5x terbuka."
+            : "MFG Unlocker active — 3x / 4x / 5x unlocked.")
+        : (cfg.ui_lang === "id"
+            ? "MFG Unlocker terpasang — nyalakan switch atau pilih 3x / 4x / 5x untuk mengaktifkan."
+            : "MFG Unlocker installed — turn on or select 3x / 4x / 5x to activate.");
+    } else {
+      mfgHint.textContent = cfg.ui_lang === "id"
+        ? "Memeriksa status MFG Unlocker…"
+        : "Checking MFG Unlocker status…";
+    }
   }
 
-  // If MFG is not installed and current FG is 3x/4x/5x, clamp UI back to 2x
-  if (!mfgUnlocked && ["3x", "4x", "5x"].includes(cfg.frame_gen)) {
+  // Only clamp saved 3x/4x/5x back to 2x AFTER disk detection confirmed MFG is missing
+  if (mfgLocked && ["3x", "4x", "5x"].includes(cfg.frame_gen)) {
     cfg.frame_gen = "2x";
+    autoCorrected = true;
     syncSegGroups();
     updateHeroPills();
+  }
+  if (autoCorrected && cfg.has_configured && invoke) {
+    invoke("save_config", { cfg }).catch(() => {});
   }
 
   // Reflex 2 Frame Warp (BETA) lock when nvngx_latewarp.dll is missing
@@ -729,6 +794,16 @@ const INFO_DOCS_ID = {
     body: "Menurunkan level mip tekstur 1 atau 2 tingkat untuk menghemat VRAM (~75% lebih hemat pada tekstur terdekat).",
     rec: "Rekomendasi: 1 Down pada GPU 6 GB VRAM agar bebas lag gedung & menu.",
   },
+  crowd_density: {
+    title: "Kepadatan Kerumunan (NPC)",
+    body: "Mengatur kepadatan NPC pejalan kaki & kerumunan secara live (0%–150%) tanpa mengganggu karakter misi. Menurunkan opsi ini memangkas beban CPU AI, draw call, BVH Ray Tracing, dan VRAM.",
+    rec: "Rekomendasi: 100% (Default), atau 50%–75% untuk menaikkan FPS di pusat kota padat.",
+  },
+  traffic_density: {
+    title: "Kepadatan Lalu Lintas (Kendaraan)",
+    body: "Mengatur jumlah mobil/kendaraan yang melintas & terparkir secara live (0%–150%). Mengurangi beban fisika CPU, draw call, BVH RT, dan stutter streaming saat menyetir cepat.",
+    rec: "Rekomendasi: 100% (Default), atau 50%–75% untuk menyetir lebih mulus di VRAM 6 GB.",
+  },
   motion_blur: {
     title: "Motion Blur",
     body: "Mengaktifkan atau mematikan efek blur pergerakan kamera bawaan game.",
@@ -766,13 +841,13 @@ const INFO_DOCS_ID = {
   },
   panel_opacity: {
     title: "Transparansi Panel",
-    body: "Mengatur tingkat keburaman latar belakang panel performa F9.",
-    rec: "Rekomendasi: 50%.",
+    body: "Mengatur tingkat transparansi kaca panel performa F9, menu F10, dan banner pipeline.",
+    rec: "Rekomendasi: 75% (atau 50% biar lebih transparan).",
   },
   panel_color: {
     title: "Tema Warna Panel",
-    body: "Memilih nuansa warna latar belakang panel performa F9.",
-    rec: "Rekomendasi: Black atau Whiskey Brown.",
+    body: "Memilih nuansa warna & aksen panel performa F9, menu F10, dan banner pipeline.",
+    rec: "Rekomendasi: Whiskey Amber atau Whiskey Brown.",
   },
   advisor: {
     title: "Peringatan Advisor In-Game",
@@ -1396,8 +1471,7 @@ function switchTab(tabId) {
   document.getElementById("settings-subtabs").hidden = tabId !== "settings";
 
   if (tabId === "console") {
-    if (sessionHasLogs) reloadLog();
-    else renderConsole();
+    reloadLog(true);
   }
   if (tabId === "addons") refreshAddons();
   if (tabId === "saves") refreshSaves();
@@ -1469,23 +1543,23 @@ const UNTESTED_GROUPS = [
     title: "Textures, LOD & Streaming",
     items: [
       { key: "grass_lod", label: "Grass Detail Distance", vals: DIST_STD, desc: "Distance scale of detailed grass." },
-      { key: "object_detail_distance", label: "Object Detail Distance", vals: DIST_STD, desc: "Distance scale for high-detail objects." },
+      { key: "lod_scale", label: "Object Detail Distance", vals: DIST_STD, desc: "Distance scale for high-detail objects." },
       { key: "small_cull_threshold", label: "Small Object Cull Size", vals: ["default", "0", "0.5", "1", "2", "4"], desc: "Size under which small objects are culled." },
-      { key: "decoration_texture_shift", label: "Decoration Texture Shift", vals: ["default", "0", "1", "2", "3"], desc: "Power-of-two downshift for decoration textures." },
-      { key: "texture_distance_all", label: "Texture Distance (All)", vals: DIST_STD, desc: "Global texture detail distance scale." },
-      { key: "texture_distance_buildings", label: "Texture Distance (Buildings)", vals: DIST_STD, desc: "Building texture detail distance." },
-      { key: "texture_distance_objects", label: "Texture Distance (Objects)", vals: DIST_STD, desc: "Prop and object texture detail distance." },
-      { key: "texture_distance_hd_models", label: "Texture Distance (HD Models)", vals: DIST_STD, desc: "High-detail model texture distance." },
-      { key: "texture_distance_distant", label: "Texture Distance (Distant)", vals: ["default", "0.5", "1", "1.5", "2", "3", "4", "8"], desc: "Distant model texture distance." },
-      { key: "texture_upgrades_a_frame", label: "Texture Upgrades / Frame", vals: ["default", "1", "2", "5", "10", "20", "40"], desc: "Max mip upgrades per frame." },
+      { key: "decoration_resolution_shift", label: "Decoration Texture Shift", vals: ["default", "0", "1", "2", "3"], desc: "Power-of-two downshift for decoration textures." },
+      { key: "tex_lod_scale_global", label: "Texture Distance (All)", vals: DIST_STD, desc: "Global texture detail distance scale." },
+      { key: "tex_lod_scale_buildings", label: "Texture Distance (Buildings)", vals: DIST_STD, desc: "Building texture detail distance." },
+      { key: "tex_lod_scale_objects", label: "Texture Distance (Objects)", vals: DIST_STD, desc: "Prop and object texture detail distance." },
+      { key: "tex_lod_scale_hd", label: "Texture Distance (HD Models)", vals: DIST_STD, desc: "High-detail model texture distance." },
+      { key: "tex_lod_scale_lod", label: "Texture Distance (Distant)", vals: ["default", "0.5", "1", "1.5", "2", "3", "4", "8"], desc: "Distant model texture distance." },
+      { key: "max_tex_upgrades_per_frame", label: "Texture Upgrades / Frame", vals: ["default", "1", "2", "5", "10", "20", "40"], desc: "Max mip upgrades per frame." },
       { key: "texture_streaming_quality", label: "Texture Streaming Quality", vals: Q_LEVELS, desc: "Overall texture streamer aggressiveness." },
-      { key: "texture_level_bias", label: "Texture Mip Bias", vals: ["default", "-2", "-1", "-0.5", "0", "0.5", "1"], desc: "Manual mip bias (negative sharper, positive softer)." },
-      { key: "people_texture_limit", label: "People Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for characters." },
-      { key: "people_props_texture_limit", label: "People Props Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for character props." },
-      { key: "vehicle_texture_limit", label: "Vehicle Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for vehicles." },
+      { key: "manual_mip_bias", label: "Texture Mip Bias", vals: ["default", "-2", "-1", "-0.5", "0", "0.5", "1"], desc: "Manual mip bias (negative sharper, positive softer)." },
+      { key: "ped_max_texture_quality", label: "People Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for characters." },
+      { key: "ped_prop_max_texture_quality", label: "People Props Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for character props." },
+      { key: "vehicle_max_texture_quality", label: "Vehicle Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for vehicles." },
       { key: "vehicle_lod_bias", label: "Vehicle LOD Bias", vals: ["default", "-1", "-0.5", "0", "0.5", "1"], desc: "Detail bias for vehicles." },
       { key: "vehicle_hd_count", label: "High-Detail Vehicles", vals: ["default", "0", "1", "2", "3", "4", "6", "8"], desc: "Max simultaneous HD vehicles." },
-      { key: "weapon_texture_limit", label: "Weapon Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for weapons." },
+      { key: "weapon_max_texture_quality", label: "Weapon Texture Limit", vals: Q_LEVELS, desc: "Max texture quality for weapons." },
     ],
   },
   {
@@ -1631,6 +1705,7 @@ async function refreshSystemInfo() {
     cacheDir: cfg.cache_dir || "",
   });
   lastSysInfo = info;
+  mfgInstalledKnown = !!info.mfg_installed;
 
   document.getElementById("brand-ver").textContent = `v${info.version}`;
   applyEditionAndLocks();
@@ -1762,7 +1837,7 @@ function computeRecommendedProfile(info) {
         sharpening: "0.5",
         frame_gen: isNvidia ? "2x" : "off",
         frame_generator: isNvidia ? "dlss" : "fsr",
-        fg_backend: isNvidia ? "streamline" : "ngx",
+        fg_backend: "ngx",
         reflex: isNvidia ? "on" : "off",
         frame_warp: false,
         frame_warp_edge_pad: "auto",
@@ -1771,14 +1846,14 @@ function computeRecommendedProfile(info) {
         optimize_6gb_vram: true,
         ui_half_res: true,
         whiskey_low_ram_12gb: isLowRam,
-        shader_rt_profile: isNvidia ? "extreme" : "balanced",
+        shader_rt_profile: "balanced",
         vol_raymarch_low: true,
         alpha_trans_low: true,
         rt_fast_trace: true,
         amd_rt_min_preset: isAmdEdition,
         keep_drawn_pipelines: false,
         anti_freeze_wait: true,
-        streamline_vram_guard: false,
+        streamline_vram_guard: isNvidia,
         async_heap_reap: true,
         dstorage_burst: true,
         inflate_cache_mb: isLowRam ? "128" : "192",
@@ -1806,7 +1881,7 @@ function computeRecommendedProfile(info) {
         sharpening: "0.3",
         frame_gen: isNvidia ? "2x" : "off",
         frame_generator: isNvidia ? "dlss" : "fsr",
-        fg_backend: isNvidia ? "streamline" : "ngx",
+        fg_backend: "ngx",
         reflex: isNvidia ? "on" : "off",
         frame_warp: false,
         texture_detail: "full",
@@ -1848,7 +1923,7 @@ function computeRecommendedProfile(info) {
       sharpening: "0.3",
       frame_gen: isNvidia ? "2x" : "off",
       frame_generator: isNvidia ? "dlss" : "fsr",
-      fg_backend: isNvidia ? "streamline" : "ngx",
+      fg_backend: "ngx",
       reflex: isNvidia ? "on" : "off",
       frame_warp: false,
       texture_detail: "full",
@@ -2157,6 +2232,10 @@ async function refreshAddons() {
   for (const a of list) {
     if (a.installed) installedCount++;
     if (!a.is_custom) {
+      if (a.id === "mfg") {
+        mfgInstalledKnown = !!a.installed;
+        if (lastSysInfo) lastSysInfo.mfg_installed = !!a.installed;
+      }
       const metaEl = document.getElementById(`addon-${a.id}-meta`);
       if (metaEl) {
         metaEl.textContent = a.installed
@@ -2165,6 +2244,7 @@ async function refreshAddons() {
       }
       const btn = document.getElementById(`btn-${a.id}-install`);
       if (btn && !btn.classList.contains("loading")) {
+        btn.disabled = false;
         btn.textContent = a.installed ? t("update") : t("install");
       }
     } else if (customGrid) {
@@ -2219,6 +2299,7 @@ async function refreshAddons() {
 
   const badge = document.getElementById("badge-addons");
   if (badge) badge.textContent = `${installedCount} in`;
+  applyEditionAndLocks();
 }
 
 // ---------------- Saves ----------------
@@ -2265,6 +2346,9 @@ function classifyLogLine(line) {
 
 let sessionHasLogs = false;
 let launcherLogLines = [];
+let consoleTelemetry = null;
+let consoleSearchQuery = "";
+let consoleLoadAll = false;
 
 function logEvent(level, msg) {
   const d = new Date();
@@ -2286,25 +2370,89 @@ window.addEventListener("unhandledrejection", (ev) => {
   logEvent("error", `Unhandled Promise: ${reason}`);
 });
 
+function setHealthPill(id, text, level = "") {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  const pill = el.closest(".health-pill");
+  if (pill) {
+    pill.classList.remove("warn", "err");
+    if (level) pill.classList.add(level);
+  }
+}
+
+function updateConsoleHealthBar(h) {
+  if (!h) return;
+  setHealthPill("th-fps", h.base_fps ? `${h.base_fps.toFixed(1)} fps` : "—");
+  const fgTxt = h.fg_shown || "—";
+  setHealthPill("th-fg", fgTxt, fgTxt.includes("Native!") ? "warn" : "");
+  const vramTxt = h.peak_vram_mb
+    ? (h.vram_budget_mb ? `${h.peak_vram_mb}/${h.vram_budget_mb} MB` : `${h.peak_vram_mb} MB`)
+    : "—";
+  const vramOver = h.peak_vram_mb && h.vram_budget_mb && h.peak_vram_mb > h.vram_budget_mb;
+  setHealthPill("th-vram", vramTxt, vramOver ? "warn" : "");
+  setHealthPill("th-pressure", h.total_lines ? `L${h.max_pressure_level}` : "—", h.max_pressure_level >= 3 ? "warn" : "");
+  setHealthPill("th-refusals", h.total_lines ? String(h.total_refusals) : "—", h.total_refusals > 0 ? "warn" : "");
+  setHealthPill("th-freeze", h.max_freeze_ms > 0 ? `${h.max_freeze_ms.toFixed(0)} ms` : "—", h.max_freeze_ms >= 200 ? "warn" : "");
+  setHealthPill("th-pso", h.longest_pso_ms > 0 ? `${h.longest_pso_ms.toFixed(0)} ms` : "—", h.longest_pso_ms >= 100 ? "warn" : "");
+  setHealthPill("th-ram", h.phys_free_mb ? `${(h.phys_free_mb / 1024).toFixed(1)} GB` : "—", h.phys_free_mb && h.phys_free_mb < 1500 ? "warn" : "");
+}
+
 function renderConsole() {
   const box = document.getElementById("console-output");
   if (!box) return;
-  const combined = [...launcherLogLines, ...rawLogLines];
-  const nonEmpty = combined.filter((l) => l.length > 0);
-  const classified = nonEmpty.map((l) => ({ text: l, kind: classifyLogLine(l) }));
+  const launcherClassified = launcherLogLines
+    .filter((l) => l.length > 0)
+    .map((l) => ({ text: l, kind: classifyLogLine(l) }));
+  const launcherWarns = launcherClassified.filter((i) => i.kind === "warn");
+  const launcherErrs = launcherClassified.filter((i) => i.kind === "error");
 
-  const filtered = classified.filter((item) => logFilter === "all" || item.kind === logFilter);
-  if (filtered.length === 0) {
+  const rtAll = consoleTelemetry?.all_lines || [];
+  const rtWarns = consoleTelemetry?.warnings || [];
+  const rtErrs = consoleTelemetry?.errors || [];
+  const h = consoleTelemetry?.health;
+
+  const totalAll = launcherClassified.length + (h ? h.total_lines : rtAll.length);
+  const totalWarn = launcherWarns.length + rtWarns.length;
+  const totalErr = launcherErrs.length + rtErrs.length;
+
+  const cAll = document.getElementById("log-count-all");
+  const cWarn = document.getElementById("log-count-warn");
+  const cErr = document.getElementById("log-count-err");
+  if (cAll) cAll.textContent = String(totalAll);
+  if (cWarn) cWarn.textContent = String(totalWarn);
+  if (cErr) cErr.textContent = String(totalErr);
+
+  const loadFullBtn = document.getElementById("btn-load-full-log");
+  if (loadFullBtn) {
+    loadFullBtn.hidden = !(logFilter === "all" && h?.truncated_all);
+  }
+  updateConsoleHealthBar(h);
+
+  let items =
+    logFilter === "error"
+      ? [...launcherErrs, ...rtErrs]
+      : logFilter === "warn"
+      ? [...launcherWarns, ...rtWarns]
+      : [...launcherClassified, ...rtAll];
+
+  const q = consoleSearchQuery.trim().toLowerCase();
+  if (q) {
+    items = items.filter((item) => item.text.toLowerCase().includes(q));
+  }
+
+  if (items.length === 0) {
     const isId = cfg.ui_lang === "id";
-    const msg =
-      logFilter === "error"
-        ? isId ? "Tidak ada error pada sesi ini." : "No errors in this session."
-        : logFilter === "warn"
-        ? isId ? "Tidak ada warning pada sesi ini." : "No warnings in this session."
-        : isId ? "Console bersih — jalankan game untuk melihat log sesi ini." : "Console cleared — launch the game to view live session logs.";
+    const msg = q
+      ? (isId ? `Tidak ada baris log yang cocok dengan "${q}".` : `No log lines matching "${q}".`)
+      : logFilter === "error"
+      ? (isId ? "Tidak ada error pada sesi ini." : "No errors in this session.")
+      : logFilter === "warn"
+      ? (isId ? "Tidak ada warning pada sesi ini." : "No warnings in this session.")
+      : (isId ? "Belum ada logs\\play.log — jalankan game sekali untuk merekam telemetri." : "No logs\\play.log yet — launch the game once to record telemetry.");
     box.innerHTML = `<div class="console-empty">${msg}</div>`;
   } else {
-    box.innerHTML = filtered
+    box.innerHTML = items
       .map((item) => {
         const safe = item.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
         return `<div class="log-line ${item.kind}">${safe}</div>`;
@@ -2318,15 +2466,19 @@ function renderConsole() {
   }
 }
 
-let lastLogSnapshot = "";
+let lastLogKey = "";
 
 async function reloadLog(forceRender = false) {
   if (!invoke) return;
   sessionHasLogs = true;
-  const text = await invoke("read_latest_log", { runtimeRoot: cfg.runtime_root });
-  if (!forceRender && text === lastLogSnapshot) return;
-  lastLogSnapshot = text;
-  rawLogLines = text ? text.replace(/\x1b\[[0-9;]*m/g, "").split(/\r?\n/) : [];
+  const tel = await invoke("read_console_telemetry", {
+    runtimeRoot: cfg.runtime_root,
+    loadAll: consoleLoadAll,
+  });
+  const key = `${tel.has_file}:${tel.health.total_lines}:${tel.health.warn_count}:${tel.health.error_count}:${tel.health.truncated_all}:${tel.all_lines.length ? tel.all_lines[tel.all_lines.length - 1].text : ""}`;
+  if (!forceRender && key === lastLogKey) return;
+  lastLogKey = key;
+  consoleTelemetry = tel;
   renderConsole();
 }
 
@@ -2334,8 +2486,9 @@ async function reloadLog(forceRender = false) {
 async function openPrepareShaders() {
   if (!invoke) return;
   await persistConfig();
-  rawLogLines = [];
-  lastLogSnapshot = "";
+  consoleTelemetry = null;
+  lastLogKey = "";
+  consoleLoadAll = false;
   sessionHasLogs = true;
   logEvent("info", `Starting Prepare Shaders (runtime=${cfg.runtime_root}, console=${cfg.console})`);
   renderConsole();
@@ -2663,8 +2816,9 @@ async function init() {
     ];
     renderConsole();
   } else {
-    await refreshSystemInfo();
+    // Run fast add-ons check first so MFG unlock status resolves in <10ms
     await refreshAddons();
+    await refreshSystemInfo();
     if (lastSysInfo && !lastSysInfo.game_found) {
       // Tier 1: Fast background auto-detect of game_scarlett_master.exe without blocking startup
       runAutoScanGame(false);
@@ -2735,26 +2889,36 @@ async function init() {
     group.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         if (btn.disabled || btn.classList.contains("locked")) {
+          btn.classList.remove("lock-bump");
+          void btn.offsetWidth;
+          btn.classList.add("lock-bump");
           showToast(
             btn.dataset.lockTip || btn.title || (cfg.ui_lang === "id"
               ? "Download MFG Unlocker di tab Add-ons dulu untuk membuka 3x / 4x / 5x."
               : "Install MFG Unlocker in the Add-ons tab first to unlock 3x / 4x / 5x."),
-            4000
+            3500
           );
           return;
         }
+        const currentEdition = (lastSysInfo?.edition || document.body.dataset.edition || "nvidia").toLowerCase();
         cfg[key] = btn.dataset.val;
-        if (key === "frame_gen" && ["3x", "4x", "5x"].includes(btn.dataset.val) && !cfg.mfg_unlocker) {
-          cfg.mfg_unlocker = true;
-          setChk("cfg-mfg", true);
-          setChk("addon-mfg-toggle", true);
+        if (key === "frame_gen" && ["3x", "4x", "5x"].includes(btn.dataset.val)) {
+          let changedMsg = false;
+          if (!cfg.mfg_unlocker) {
+            cfg.mfg_unlocker = true;
+            setChk("cfg-mfg", true);
+            setChk("addon-mfg-toggle", true);
+            changedMsg = true;
+          }
           applyEditionAndLocks();
-          showToast(
-            cfg.ui_lang === "id"
-              ? `MFG Unlocker diaktifkan otomatis untuk ${btn.dataset.val} Frame Generation`
-              : `MFG Unlocker enabled automatically for ${btn.dataset.val} Frame Generation`,
-            3500
-          );
+          if (changedMsg) {
+            showToast(
+              cfg.ui_lang === "id"
+                ? `MFG Unlocker diaktifkan otomatis untuk ${btn.dataset.val} Frame Generation`
+                : `MFG Unlocker enabled automatically for ${btn.dataset.val} Frame Generation`,
+              3500
+            );
+          }
         }
         if (key === "controls_mode" && btn.dataset.val === "auto") {
           cfg.prompts = "auto";
@@ -2821,6 +2985,8 @@ async function init() {
   bindChk("cfg-stretch", "stretch");
   bindChk("cfg-hdr", "hdr");
   bindVal("cfg-hdr-pw", "hdr_paper_white");
+  bindVal("cfg-crowd-density", "crowd_density");
+  bindVal("cfg-traffic-density", "traffic_density");
   bindVal("cfg-exposure", "exposure");
   bindVal("cfg-hud-place", "hud_placement");
   bindVal("cfg-hud-scale", "hud_scale");
@@ -2834,22 +3000,50 @@ async function init() {
   bindVal("cfg-dlss-preset", "dlss_preset");
   bindVal("cfg-sharpening", "sharpening");
   bindVal("cfg-fg-gen", "frame_generator");
+  bindVal("cfg-fg-backend", "fg_backend");
   bindChk("cfg-mfg", "mfg_unlocker", "addon-mfg-toggle");
   bindChk("addon-mfg-toggle", "mfg_unlocker", "cfg-mfg");
   document.getElementById("cfg-mfg")?.addEventListener("change", applyEditionAndLocks);
   document.getElementById("addon-mfg-toggle")?.addEventListener("change", applyEditionAndLocks);
+  for (const chkId of ["cfg-mfg", "addon-mfg-toggle"]) {
+    const sw = document.getElementById(chkId)?.closest(".switch");
+    if (!sw) continue;
+    sw.addEventListener("click", (e) => {
+      if (!sw.classList.contains("switch-locked")) return;
+      e.preventDefault();
+      sw.classList.remove("lock-bump");
+      void sw.offsetWidth;
+      sw.classList.add("lock-bump");
+      showToast(
+        sw.dataset.lockTip || (cfg.ui_lang === "id"
+          ? "Download MFG Unlocker dulu di tab Add-ons."
+          : "Download MFG Unlocker first in the Add-ons tab."),
+        3500
+      );
+    });
+  }
   bindChk("cfg-frame-warp", "frame_warp");
   bindVal("cfg-frame-warp-reach", "frame_warp_reach");
   bindVal("cfg-frame-warp-edge-pad", "frame_warp_edge_pad");
   document.getElementById("btn-install-latewarp")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-install-latewarp");
+    if (btn.disabled || btn.classList.contains("loading")) return;
+    btn.disabled = true;
     btn.classList.add("loading");
     logEvent("info", "Installing NVIDIA Reflex 2 runtime (nvngx_latewarp.dll)...");
-    const res = await invoke("install_latewarp_runtime", { runtimeRoot: cfg.runtime_root });
-    btn.classList.remove("loading");
-    logEvent(res.ok ? "info" : "error", res.message);
-    showToast(res.message, 5000);
-    await refreshSystemInfo();
+    try {
+      const res = await invoke("install_latewarp_runtime", { runtimeRoot: cfg.runtime_root });
+      logEvent(res.ok ? "info" : "error", res.message);
+      showToast(res.message, 5000);
+    } catch (err) {
+      const msg = err?.message || String(err || "Install failed");
+      logEvent("error", `Reflex 2 install failed: ${msg}`);
+      showToast(msg, 5000);
+    } finally {
+      btn.classList.remove("loading");
+      btn.disabled = false;
+    }
+    refreshSystemInfo().catch(() => {});
   });
   bindChk("addon-vise-toggle", "vise_enabled");
   document.getElementById("addon-ultimate-toggle")?.addEventListener("change", async (e) => {
@@ -2934,9 +3128,11 @@ async function init() {
     }
   });
 
-  // Clear previous runtime log lines on startup, keep live launcher diagnostics visible
-  rawLogLines = [];
-  sessionHasLogs = false;
+  // Clear stale runtime state on startup, keep live launcher diagnostics visible
+  consoleTelemetry = null;
+  lastLogKey = "";
+  consoleLoadAll = false;
+  sessionHasLogs = true;
   logEvent("info", `Whiskey Launcher initialized (runtime=${cfg.runtime_root || "auto"}, game=${cfg.game_dir || "unset"})`);
   renderConsole();
 
@@ -2954,8 +3150,14 @@ async function init() {
           stopBtn.hidden = !running;
           playBtn.hidden = running;
         }
-        if (justExited && cfg.check_updates_at_start !== false) {
-          openUpdateCheck(true, true);
+        if (justExited) {
+          try {
+            cfg = await invoke("load_config");
+            populateForm();
+          } catch {}
+          if (cfg.check_updates_at_start !== false) {
+            openUpdateCheck(true, true);
+          }
         }
       } catch {}
     }, 2000);
@@ -2985,10 +3187,11 @@ async function init() {
   // Play / Stop / Prepare Shaders
   document.getElementById("btn-play").addEventListener("click", async () => {
     await persistConfig();
-    rawLogLines = [];
-    lastLogSnapshot = "";
+    consoleTelemetry = null;
+    lastLogKey = "";
+    consoleLoadAll = false;
     sessionHasLogs = true;
-    logEvent("info", `Launching game (${cfg.console}, ${cfg.resolution}, ${cfg.upscaler}, FG=${cfg.frame_gen}/${cfg.fg_backend})`);
+    logEvent("info", `Launching game (${cfg.console}, ${cfg.resolution}, ${cfg.upscaler}, FG=${cfg.frame_gen}/${cfg.fg_backend || "ngx"}, crowd=${cfg.crowd_density || "100%"}, traffic=${cfg.traffic_density || "100%"})`);
     renderConsole();
     const res = await invoke("launch_game", { cfg });
     logEvent(res.ok ? "info" : "error", `Launch result: ${res.message}`);
@@ -3068,7 +3271,7 @@ async function init() {
     showToast("Data folder reset to default");
   });
 
-  document.getElementById("btn-pick-controlsini").addEventListener("click", async () => {
+  document.getElementById("btn-pick-controlsini")?.addEventListener("click", async () => {
     const f = await invoke("pick_file", {
       title: "Select controls.ini",
       filterName: "INI Config",
@@ -3110,21 +3313,41 @@ async function init() {
   const wireAddon = (id) => {
     const installBtn = document.getElementById(`btn-${id}-install`);
     installBtn.addEventListener("click", async () => {
-      const wasUpdate = installBtn.textContent.trim().toLowerCase() === "update";
+      if (installBtn.disabled || installBtn.classList.contains("loading")) return;
+      const prevLabel = installBtn.textContent.trim();
+      const wasUpdate = prevLabel.toLowerCase() === "update" || prevLabel.toLowerCase() === t("update").toLowerCase();
+      installBtn.disabled = true;
       installBtn.classList.add("loading");
       installBtn.innerHTML = `<span class="spinner"></span><span>${wasUpdate ? t("updating") : t("installing")}</span>`;
-      const res = await invoke("update_addon_online", { runtimeRoot: cfg.runtime_root, addonId: id });
-      installBtn.classList.remove("loading");
-      logEvent(res.ok ? "info" : "error", `Add-on ${id}: ${res.message}`);
-      showToast(res.message);
-      if (id === "mfg" && res.ok) {
-        cfg.mfg_unlocker = true;
-        setChk("cfg-mfg", true);
-        setChk("addon-mfg-toggle", true);
-        await persistConfig();
+      let res = null;
+      try {
+        res = await invoke("update_addon_online", { runtimeRoot: cfg.runtime_root, addonId: id });
+        logEvent(res.ok ? "info" : "error", `Add-on ${id}: ${res.message}`);
+        showToast(res.message, 4500);
+        if (id === "mfg" && res.ok) {
+          mfgInstalledKnown = true;
+          if (lastSysInfo) lastSysInfo.mfg_installed = true;
+          cfg.mfg_unlocker = true;
+          setChk("cfg-mfg", true);
+          setChk("addon-mfg-toggle", true);
+          syncSegGroups();
+          applyEditionAndLocks();
+          await persistConfig();
+        }
+      } catch (err) {
+        const msg = err?.message || String(err || "Install failed");
+        logEvent("error", `Add-on ${id} exception: ${msg}`);
+        showToast(msg, 5000);
+      } finally {
+        installBtn.classList.remove("loading");
+        installBtn.disabled = false;
+        installBtn.textContent = (res?.ok || wasUpdate) ? t("update") : t("install");
       }
-      await refreshAddons();
-      await refreshSystemInfo();
+      try {
+        await refreshAddons();
+      } catch {}
+      // Refresh slower WMI system info without blocking button completion
+      refreshSystemInfo().catch(() => {});
     });
 
     document.getElementById(`btn-${id}-verify`).addEventListener("click", async () => {
@@ -3132,12 +3355,38 @@ async function init() {
       showToast(res.message);
     });
 
-    document.getElementById(`btn-${id}-remove`).addEventListener("click", async () => {
-      const res = await invoke("remove_addon", { runtimeRoot: cfg.runtime_root, addonId: id });
-      logEvent(res.ok ? "info" : "warn", `Remove add-on ${id}: ${res.message}`);
-      showToast(res.message);
-      await refreshAddons();
-      await refreshSystemInfo();
+    const removeBtn = document.getElementById(`btn-${id}-remove`);
+    removeBtn.addEventListener("click", async () => {
+      if (removeBtn.disabled) return;
+      removeBtn.disabled = true;
+      try {
+        const res = await invoke("remove_addon", { runtimeRoot: cfg.runtime_root, addonId: id });
+        logEvent(res.ok ? "info" : "warn", `Remove add-on ${id}: ${res.message}`);
+        showToast(res.message);
+        if (id === "mfg" && res.ok) {
+          mfgInstalledKnown = false;
+          if (lastSysInfo) lastSysInfo.mfg_installed = false;
+          cfg.mfg_unlocker = false;
+          if (["3x", "4x", "5x"].includes(cfg.frame_gen)) {
+            cfg.frame_gen = "2x";
+          }
+          setChk("cfg-mfg", false);
+          setChk("addon-mfg-toggle", false);
+          syncSegGroups();
+          applyEditionAndLocks();
+          await persistConfig();
+        }
+      } catch (err) {
+        const msg = err?.message || String(err || "Remove failed");
+        logEvent("error", `Remove add-on ${id} exception: ${msg}`);
+        showToast(msg, 4500);
+      } finally {
+        removeBtn.disabled = false;
+      }
+      try {
+        await refreshAddons();
+      } catch {}
+      refreshSystemInfo().catch(() => {});
     });
   };
   wireAddon("mfg");
@@ -3190,7 +3439,26 @@ async function init() {
       renderConsole();
     });
   });
-  document.getElementById("btn-reload-log").addEventListener("click", reloadLog);
+  document.getElementById("btn-reload-log").addEventListener("click", () => reloadLog(true));
+  document.getElementById("console-search")?.addEventListener("input", (e) => {
+    consoleSearchQuery = e.target.value || "";
+    renderConsole();
+  });
+  document.getElementById("btn-load-full-log")?.addEventListener("click", async () => {
+    consoleLoadAll = true;
+    await reloadLog(true);
+    showToast(cfg.ui_lang === "id" ? "Menampilkan seluruh baris play.log" : "Loaded full play.log");
+  });
+  document.getElementById("btn-copy-summary")?.addEventListener("click", async () => {
+    if (!consoleTelemetry) await reloadLog(true);
+    const txt = consoleTelemetry?.diagnostic_summary || "No play.log telemetry yet.";
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast(cfg.ui_lang === "id" ? "Ringkasan diagnostik disalin ke clipboard" : "Diagnostic summary copied to clipboard");
+    } catch {
+      showToast(cfg.ui_lang === "id" ? "Gagal menyalin ringkasan" : "Failed to copy summary");
+    }
+  });
   document.getElementById("btn-open-logs-exp").addEventListener("click", async () => {
     await invoke("open_in_explorer", { path: `${cfg.runtime_root}\\logs` });
   });
@@ -3207,8 +3475,8 @@ async function init() {
       resolution: "1920x1080", display_mode: "borderless", stretch: false, hdr: false,
       hdr_paper_white: "150", hud_placement: "default", hud_scale: "default",
       perf_overlay: "0", panel_corner: "top-left", panel_scale: "100",
-      panel_opacity: "50", panel_color: "black", advisor: true,
-      texture_detail: "full", motion_blur: "default", exposure: "default",
+      panel_opacity: "75", panel_color: "whiskey", advisor: true,
+      texture_detail: "full", crowd_density: "100%", traffic_density: "100%", motion_blur: "default", exposure: "default",
     });
     populateForm();
     await persistConfig();

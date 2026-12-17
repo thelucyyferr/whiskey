@@ -104,13 +104,40 @@ fn dir_has_dll(dir: &Path, depth: u8) -> bool {
     false
 }
 
-fn is_mfg_installed(root: &Path) -> bool {
-    for dir in [root.join("mfg"), root.join("bin").join("mfg")] {
-        if dir_has_dll(&dir, 2) {
-            return true;
+fn resolve_mfg_dll_path(root: &Path) -> Option<PathBuf> {
+    let candidates = [
+        root.join("mfg").join("winmm.dll"),
+        root.join("mfg").join("MFGUnlocker.dll"),
+        root.join("bin").join("mfg").join("winmm.dll"),
+        root.join("bin").join("mfg").join("MFGUnlocker.dll"),
+    ];
+    for p in candidates {
+        if p.is_file() {
+            return Some(p);
         }
     }
-    false
+    for dir in [root.join("mfg"), root.join("bin").join("mfg")] {
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.eq_ignore_ascii_case("dll"))
+                        .unwrap_or(false)
+                {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_mfg_installed(root: &Path) -> bool {
+    resolve_mfg_dll_path(root).is_some()
+        || dir_has_dll(&root.join("mfg"), 2)
+        || dir_has_dll(&root.join("bin").join("mfg"), 2)
 }
 
 fn is_latewarp_installed(root: &Path) -> bool {
@@ -193,6 +220,10 @@ struct WhiskeyConfig {
     panel_color: String,
     advisor: bool,
     texture_detail: String,
+    #[serde(default = "default_density_100")]
+    crowd_density: String,
+    #[serde(default = "default_density_100")]
+    traffic_density: String,
     motion_blur: String,
     exposure: String,
 
@@ -290,6 +321,7 @@ fn default_dstorage_cache() -> String { "Auto".into() }
 fn default_pipeline_workers() -> String { "Auto".into() }
 fn default_frame_warp_reach() -> String { "1.9".into() }
 fn default_frame_warp_edge_pad() -> String { "auto".into() }
+fn default_density_100() -> String { "100%".into() }
 
 impl Default for WhiskeyConfig {
     fn default() -> Self {
@@ -319,10 +351,12 @@ impl Default for WhiskeyConfig {
             perf_overlay: "0".into(),
             panel_corner: "top-left".into(),
             panel_scale: "100".into(),
-            panel_opacity: "50".into(),
-            panel_color: "black".into(),
+            panel_opacity: "75".into(),
+            panel_color: "whiskey".into(),
             advisor: true,
             texture_detail: "full".into(),
+            crowd_density: "100%".into(),
+            traffic_density: "100%".into(),
             motion_blur: "default".into(),
             exposure: "default".into(),
 
@@ -677,6 +711,9 @@ fn load_config() -> WhiskeyConfig {
                 changed = true;
             }
             ensure_runtime_layout(Path::new(&cfg.runtime_root));
+            if sync_picture_from_settings_ini_if_newer(&mut cfg, &path) {
+                changed = true;
+            }
             if changed {
                 if let Ok(json) = serde_json::to_string_pretty(&cfg) {
                     let _ = fs::write(&path, json);
@@ -685,8 +722,9 @@ fn load_config() -> WhiskeyConfig {
             return cfg;
         }
     }
-    let cfg = WhiskeyConfig::default();
+    let mut cfg = WhiskeyConfig::default();
     ensure_runtime_layout(Path::new(&cfg.runtime_root));
+    let _ = sync_picture_from_settings_ini_if_newer(&mut cfg, &path);
     cfg
 }
 
@@ -696,6 +734,7 @@ fn save_config(cfg: WhiskeyConfig) -> ActionResult {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let _ = sync_picture_to_settings_ini(&cfg);
     match serde_json::to_string_pretty(&cfg) {
         Ok(json) => match fs::write(&path, json) {
             Ok(_) => ActionResult {
@@ -828,7 +867,9 @@ if (Test-Path '{larp_esc}') {{
     let c_free_gb = v["c_free_gb"].as_f64().unwrap_or(0.0);
     let d_free_gb = v["d_free_gb"].as_f64().unwrap_or(0.0);
     let dev_mode = v["dev_mode"].as_i64().unwrap_or(0) == 1;
-    let hags = v["hags"].as_i64().unwrap_or(0) == 2;
+    let hags_reg = v["hags"].as_i64().unwrap_or(0) == 2;
+    let hags_state = classify_hags_state(query_live_hags_kernel(), hags_reg);
+    let display_hz = query_display_refresh_hz();
     let gpu_pref = v["gpu_pref"].as_str().unwrap_or("");
     let overlays = v["overlays"].as_str().unwrap_or("").trim().to_string();
     let heap_txt = v["heap_txt"].as_str().unwrap_or("");
@@ -966,16 +1007,44 @@ if (Test-Path '{larp_esc}') {{
 
     checks.push(SystemCheckItem {
         id: "hags".into(),
-        title: "Hardware GPU Scheduling".into(),
-        status: if hags { "ok" } else { "warn" }.into(),
-        detail: if hags {
-            "Hardware-accelerated GPU scheduling is ON (required for DLSS Frame Gen).".into()
-        } else {
-            "Hardware-accelerated GPU scheduling is OFF. Turn it on in Windows Graphics Settings for Frame Gen.".into()
+        title: "Hardware GPU Scheduling (Kernel WDDM 2.7)".into(),
+        status: match hags_state {
+            LiveHagsState::Active => "ok",
+            LiveHagsState::NeedsRestart | LiveHagsState::Off => "warn",
+        }
+        .into(),
+        detail: match hags_state {
+            LiveHagsState::Active => {
+                "Hardware-accelerated GPU scheduling is ACTIVE in the Windows kernel (ready for DLSS Frame Gen).".into()
+            }
+            LiveHagsState::NeedsRestart => {
+                "HAGS is enabled in Windows Settings, but NOT active in the kernel yet — restart Windows so Frame Generation can pace frames properly!".into()
+            }
+            LiveHagsState::Off => {
+                "Hardware-accelerated GPU scheduling is OFF. Turn it on in Windows Graphics Settings and restart PC for Frame Gen.".into()
+            }
         },
         fix_action: None,
         fix_label: None,
     });
+
+    if let Some(hz) = display_hz {
+        let low_hz = hz <= 65;
+        checks.push(SystemCheckItem {
+            id: "display_hz".into(),
+            title: "Display Refresh Rate".into(),
+            status: if low_hz { "warn" } else { "ok" }.into(),
+            detail: if low_hz {
+                format!(
+                    "Monitor is running at {hz} Hz. Frame Generation 2x/3x/4x feels capped/native on a 60 Hz panel — raise refresh rate in Windows Display Settings if supported, and disable overlays."
+                )
+            } else {
+                format!("Monitor running at {hz} Hz (plenty of headroom for 2x/3x Frame Generation).")
+            },
+            fix_action: None,
+            fix_label: None,
+        });
+    }
 
     let gpu_pref_ok = gpu_pref.contains("GpuPreference=2");
     if has_igpu || !gpu_pref_ok {
@@ -1619,15 +1688,11 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         cmd.env("LARP_SHADER_REPLACE", &sr_dir);
     }
 
-    // Game & Language
-    if cfg.language != "default" {
-        cmd.env("LARP_LANGUAGE", &cfg.language);
-    }
-    if cfg.first_person {
-        cmd.env("LARP_FIRST_PERSON", "on");
-    }
+    // Sync all LARP [picture] options directly to settings.ini so F10 stays unlocked
+    // and two-way synchronized with Whiskey Launcher (no env-lock conflicts).
+    let _ = sync_picture_to_settings_ini(&cfg);
 
-    // Graphics & HUD
+    // Graphics & HUD (launch-only / overlay-cosmetic envs; F10 [picture] options live in settings.ini)
     cmd.env("LARP_RESOLUTION", &cfg.resolution);
     cmd.env("LARP_DISPLAY_MODE", &cfg.display_mode);
     if cfg.display_mode == "borderless" {
@@ -1640,73 +1705,60 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         cmd.env("LARP_HDR", "1");
         cmd.env("LARP_HDR_PAPER_WHITE", &cfg.hdr_paper_white);
     }
-    if cfg.hud_placement != "default" {
-        cmd.env("LARP_HUD_PLACEMENT", &cfg.hud_placement);
-    }
-    if cfg.hud_scale != "default" {
-        cmd.env("LARP_HUD_SCALE", &cfg.hud_scale);
-    }
     cmd.env("LARP_PERF_OVERLAY", &cfg.perf_overlay);
     cmd.env("LARP_PANEL_CORNER", &cfg.panel_corner);
     cmd.env("LARP_PANEL_SCALE", &cfg.panel_scale);
     cmd.env("LARP_PANEL_OPACITY", &cfg.panel_opacity);
     cmd.env("LARP_PANEL_COLOR", &cfg.panel_color);
     cmd.env("LARP_NO_ADVISOR", if cfg.advisor { "0" } else { "1" });
-    if cfg.motion_blur != "default" {
-        cmd.env("LARP_MOTION_BLUR", &cfg.motion_blur);
-    }
-    if cfg.exposure != "default" {
-        cmd.env("LARP_EXPOSURE", &cfg.exposure);
-    }
 
-    // Upscaling & Frame Gen
+    // Upscaling & Frame Gen: only pass env vars for values outside settings.ini's
+    // fixed F10 choices (e.g. custom scale 0.5333 or Uncap/240 FPS).
     let fps_val = if cfg.fps_cap.eq_ignore_ascii_case("Uncap") {
         "240"
     } else {
-        &cfg.fps_cap
+        cfg.fps_cap.trim()
     };
-    cmd.env("LARP_FRAME_RATE", fps_val);
-    cmd.env("LARP_UPSCALER", &cfg.upscaler);
-    if cfg.upscaler != "off" {
-        cmd.env("LARP_UPSCALER_SCALE", &cfg.upscaler_scale);
+    if !matches!(fps_val, "30" | "40" | "60") && !fps_val.is_empty() {
+        cmd.env("LARP_FRAME_RATE", fps_val);
+    }
+    if cfg.upscaler != "off" && upscaler_scale_to_ini(&cfg.upscaler_scale).is_none() {
+        cmd.env("LARP_UPSCALER_SCALE", cfg.upscaler_scale.trim());
     }
     if cfg.upscaler == "dlss" && cfg.dlss_preset != "Default" {
         cmd.env("LARP_DLSS_PRESET", &cfg.dlss_preset);
     }
-    cmd.env(
-        "LARP_SHARPENING",
-        if cfg.sharpening == "off" { "0" } else { &cfg.sharpening },
-    );
-    cmd.env("LARP_REFLEX", &cfg.reflex);
-    cmd.env("LARP_TEXTURE_DETAIL", &cfg.texture_detail);
 
     // Enforce FG lock when MFG Unlocker is unavailable or on AMD Edition
-    let mfg_ready = EDITION != "amd" && cfg.mfg_unlocker && is_mfg_installed(&root);
+    let mfg_dll_path = if EDITION != "amd" && cfg.mfg_unlocker {
+        resolve_mfg_dll_path(&root)
+    } else {
+        None
+    };
+    let mfg_ready = mfg_dll_path.is_some();
     let effective_fg = match cfg.frame_gen.as_str() {
-        "3x" | "4x" | "5x" if !mfg_ready => {
-            if EDITION == "amd" { "2x" } else { "2x" }
-        }
+        "3x" | "4x" | "5x" if !mfg_ready => "2x",
         other => other,
     };
-    cmd.env("LARP_FRAME_GENERATION", effective_fg);
+    let backend = effective_fg_backend(EDITION == "amd", &cfg.fg_backend, mfg_ready, effective_fg);
     if effective_fg != "off" {
-        let fg_gen = if EDITION == "amd" && cfg.frame_generator == "dlss" {
-            "fsr"
-        } else {
-            &cfg.frame_generator
-        };
-        cmd.env("LARP_FRAME_GENERATOR", fg_gen);
-        cmd.env("LARP_FG_BACKEND", if EDITION == "amd" { "ngx" } else { &cfg.fg_backend });
+        cmd.env("LARP_FG_BACKEND", backend);
         cmd.env("LARP_PRESENT_QUEUE", "1");
+    } else {
+        cmd.env("LARP_FG_BACKEND", backend);
     }
-    cmd.env("LARP_MFG_UNLOCKER", if mfg_ready { "1" } else { "0" });
+    if backend == "ngx" && EDITION != "amd" && cfg.mfg_unlocker {
+        // Native NGX uses built-in Ada nvngx_dlssg.dll gate unlocker (never loads external winmm.dll -> avoids 0xBAD00001)
+        cmd.env("LARP_MFG_UNLOCKER", "1");
+    } else if let Some(ref dll_path) = mfg_dll_path {
+        cmd.env("LARP_MFG_UNLOCKER", "1");
+        cmd.env("LARP_MFG_UNLOCKER_DLL", dll_path);
+    } else {
+        cmd.env("LARP_MFG_UNLOCKER", "0");
+    }
 
-    // Reflex 2 Frame Warp (BETA, opt-in, NVIDIA Edition only)
+    // Reflex 2 Frame Warp edge pad (frame_warp & frame_warp_reach live in settings.ini)
     if EDITION != "amd" && cfg.frame_warp && is_latewarp_installed(&root) {
-        cmd.env("LARP_FRAME_WARP", "1");
-        if !cfg.frame_warp_reach.trim().is_empty() {
-            cmd.env("LARP_FRAME_WARP_MAX_DEG", cfg.frame_warp_reach.trim());
-        }
         let ep = cfg.frame_warp_edge_pad.trim();
         if !ep.is_empty() && !ep.eq_ignore_ascii_case("auto") {
             cmd.env("LARP_FRAME_WARP_EDGE_PAD", ep);
@@ -1855,16 +1907,14 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     }
 
     // Advanced
-    if cfg.no_tearing {
-        cmd.env("LARP_NO_TEARING", "1");
-    }
     if cfg.trainer {
         cmd.env("LARP_TRAINER", "1");
     }
-    if let Ok(af) = cfg.force_af.parse::<u32>() {
-        if af > 0 {
-            cmd.env("LARP_FORCE_AF", af.to_string());
-        }
+    if cfg.force_af != "0" && !cfg.force_af.trim().is_empty() {
+        cmd.env("LARP_FORCE_AF", cfg.force_af.trim());
+    }
+    if cfg.no_tearing {
+        cmd.env("LARP_NO_TEARING", "1");
     }
 
     // Custom switches
@@ -2118,7 +2168,6 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
     }
     if cfg.whiskey_low_ram_12gb {
         cmd.env("LARP_WHISKEY_LOW_RAM", "1");
-        cmd.env("LARP_DRIVER_CACHE_QUIET", "1");
     }
 
     let mut child = match cmd.spawn() {
@@ -2609,6 +2658,8 @@ fn get_addons_status(runtime_root: String) -> Vec<AddonStatus> {
         let meta_path = dir.join(".whiskey-addon.json");
         let installed = if id == "vise" {
             is_vise_installed(&runtime_root)
+        } else if id == "mfg" {
+            is_mfg_installed(Path::new(&runtime_root))
         } else {
             files_count > 0
         };
@@ -2754,7 +2805,7 @@ fn extract_zip_into(zip_path: &Path, dest_dir: &Path) -> Result<usize, String> {
     let z = zip_path.to_string_lossy().replace('\'', "''");
     let t = temp.to_string_lossy().replace('\'', "''");
     let res = run_ps(&format!(
-        "try {{ Expand-Archive -LiteralPath '{z}' -DestinationPath '{t}' -Force; 'OK' }} catch {{ $_.Exception.Message }}"
+        "$ProgressPreference = 'SilentlyContinue'; try {{ Expand-Archive -LiteralPath '{z}' -DestinationPath '{t}' -Force; 'OK' }} catch {{ $_.Exception.Message }}"
     ));
     if res != "OK" {
         let _ = fs::remove_dir_all(&temp);
@@ -2947,14 +2998,19 @@ async fn update_addon_online(runtime_root: String, addon_id: String) -> ActionRe
 
     let ps = format!(
         r#"
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 try {{
-  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{repo}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{repo}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }} -TimeoutSec 30
   $asset = $rel.assets | Where-Object {{ $_.name -match 'Runner-Bundle.*\.zip$' }} | Select-Object -First 1
   if (-not $asset) {{ $asset = $rel.assets | Where-Object {{ $_.name -match '\.zip$' }} | Select-Object -First 1 }}
   if (-not $asset) {{ $asset = $rel.assets | Where-Object {{ $_.name -match '\.dll$' }} | Select-Object -First 1 }}
   if (-not $asset) {{ throw 'No downloadable .zip/.dll asset found in latest release.' }}
-  $tmp = Join-Path $env:TEMP ("whiskey-" + $asset.name)
-  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $tmp -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  $tmp = Join-Path $env:TEMP ("whiskey-" + [Guid]::NewGuid().ToString('N').Substring(0,8) + "-" + $asset.name)
+  $wc = New-Object System.Net.WebClient
+  $wc.Headers.Add('User-Agent', 'Whiskey-Launcher')
+  $wc.DownloadFile($asset.browser_download_url, $tmp)
+  $wc.Dispose()
   [PSCustomObject]@{{ ok = $true; tag = $rel.tag_name; file = $tmp; name = $asset.name }} | ConvertTo-Json -Compress
 }} catch {{
   [PSCustomObject]@{{ ok = $false; error = $_.Exception.Message }} | ConvertTo-Json -Compress
@@ -2979,31 +3035,43 @@ try {{
         };
     }
 
-    let tag = v["tag"].as_str().unwrap_or("latest");
+    let tag = v["tag"].as_str().unwrap_or("latest").to_string();
     let file = PathBuf::from(v["file"].as_str().unwrap_or(""));
     let _ = dest_esc;
-    let res = install_addon_local(runtime_root.clone(), addon_id.clone(), file.to_string_lossy().to_string());
-    let _ = fs::remove_file(&file);
-    if res.ok {
-        // If VISE bundle contains Install-VISE.cmd, execute silent /install beside larp.exe
-        if addon_id == "vise" {
-            let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
-            if let Err(msg) = run_vise_installer(&dest, &larp_dir, "/install") {
-                return ActionResult {
-                    ok: false,
-                    message: msg,
-                };
+    let repo_owned = repo.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = install_addon_local(
+            runtime_root.clone(),
+            addon_id.clone(),
+            file.to_string_lossy().to_string(),
+        );
+        let _ = fs::remove_file(&file);
+        if res.ok {
+            // If VISE bundle contains Install-VISE.cmd, execute silent /install beside larp.exe
+            if addon_id == "vise" {
+                let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
+                if let Err(msg) = run_vise_installer(&dest, &larp_dir, "/install") {
+                    return ActionResult {
+                        ok: false,
+                        message: msg,
+                    };
+                }
+                ensure_vise_f4_hotkey(&larp_dir);
             }
-            ensure_vise_f4_hotkey(&larp_dir);
+            write_addon_meta(&dest, &tag, &repo_owned);
+            ActionResult {
+                ok: true,
+                message: format!("Installed/Updated {tag} cleanly from GitHub ({repo_owned})"),
+            }
+        } else {
+            res
         }
-        write_addon_meta(&dest, tag, repo);
-        ActionResult {
-            ok: true,
-            message: format!("Installed/Updated {tag} cleanly from GitHub ({repo})"),
-        }
-    } else {
-        res
-    }
+    })
+    .await
+    .unwrap_or_else(|e| ActionResult {
+        ok: false,
+        message: format!("Add-on install task failed: {e}"),
+    })
 }
 
 #[tauri::command]
@@ -3057,6 +3125,43 @@ fn verify_addon(runtime_root: String, addon_id: String) -> ActionResult {
 #[tauri::command]
 fn remove_addon(runtime_root: String, addon_id: String) -> ActionResult {
     let dir = addon_dir(&runtime_root, &addon_id);
+    if addon_id == "mfg" {
+        let root = Path::new(&runtime_root);
+        let mut candidates = vec![dir.clone(), root.join("mfg"), root.join("bin").join("mfg")];
+        let mut seen = Vec::new();
+        candidates.retain(|p| {
+            let key = p.to_string_lossy().to_ascii_lowercase();
+            if seen.contains(&key) {
+                false
+            } else {
+                seen.push(key);
+                true
+            }
+        });
+        let mut removed = Vec::new();
+        for cand in candidates {
+            if cand.exists() {
+                if let Err(e) = fs::remove_dir_all(&cand) {
+                    return ActionResult {
+                        ok: false,
+                        message: format!("Failed to remove {}: {e}", cand.display()),
+                    };
+                }
+                removed.push(cand.display().to_string());
+            }
+        }
+        return if removed.is_empty() {
+            ActionResult {
+                ok: true,
+                message: "Already removed.".into(),
+            }
+        } else {
+            ActionResult {
+                ok: true,
+                message: format!("Removed {} cleanly.", removed.join(", ")),
+            }
+        };
+    }
     if addon_id == "vise" {
         let larp_dir = resolve_larp_dir(Path::new(&runtime_root));
         let _ = run_vise_installer(&dir, &larp_dir, "/uninstall");
@@ -3266,29 +3371,521 @@ fn clean_old_cache(runtime_root: String, cache_dir: String) -> ActionResult {
     }
 }
 
-// ---------------- Console & Logs ----------------
+// ---------------- Live Kernel HAGS (WDDM 2.7) & Refresh Rate ----------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveHagsState {
+    Active,
+    NeedsRestart,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KernelHagsCaps {
+    supported: bool,
+    enabled: bool,
+}
+
+fn decode_wddm_2_7_caps(raw: u32) -> KernelHagsCaps {
+    KernelHagsCaps {
+        supported: (raw & 0x1) != 0,
+        enabled: (raw & 0x2) != 0,
+    }
+}
+
+fn classify_hags_state(kernel: Option<KernelHagsCaps>, reg_requested: bool) -> LiveHagsState {
+    match kernel {
+        Some(caps) if caps.enabled => LiveHagsState::Active,
+        Some(caps) if caps.supported && reg_requested => LiveHagsState::NeedsRestart,
+        Some(caps) if caps.supported => LiveHagsState::Off,
+        _ => {
+            if reg_requested {
+                LiveHagsState::Active
+            } else {
+                LiveHagsState::Off
+            }
+        }
+    }
+}
+
+fn effective_fg_backend<'a>(is_amd: bool, configured: &'a str, _mfg_ready: bool, _effective_fg: &str) -> &'a str {
+    if is_amd {
+        "ngx"
+    } else if configured.eq_ignore_ascii_case("ngx") || configured.eq_ignore_ascii_case("native") {
+        "ngx"
+    } else {
+        "streamline"
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn query_live_hags_kernel() -> Option<KernelHagsCaps> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct D3dkmtAdapterInfo {
+        h_adapter: u32,
+        adapter_luid: Luid,
+        num_of_sources: u32,
+        present_move_regions_preferred: i32,
+    }
+
+    #[repr(C)]
+    struct D3dkmtEnumAdapters2 {
+        num_adapters: u32,
+        p_adapters: *mut D3dkmtAdapterInfo,
+    }
+
+    #[repr(C)]
+    struct D3dkmtQueryAdapterInfo {
+        h_adapter: u32,
+        query_type: u32,
+        p_private_driver_data: *mut c_void,
+        private_driver_data_size: u32,
+    }
+
+    #[repr(C)]
+    struct D3dkmtCloseAdapter {
+        h_adapter: u32,
+    }
+
+    const KMTQAITYPE_WDDM_2_7_CAPS: u32 = 70;
+
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn D3DKMTEnumAdapters2(arg: *mut D3dkmtEnumAdapters2) -> i32;
+        fn D3DKMTQueryAdapterInfo(arg: *mut D3dkmtQueryAdapterInfo) -> i32;
+        fn D3DKMTCloseAdapter(arg: *const D3dkmtCloseAdapter) -> i32;
+    }
+
+    unsafe {
+        let mut enum_req = D3dkmtEnumAdapters2 {
+            num_adapters: 0,
+            p_adapters: std::ptr::null_mut(),
+        };
+        if D3DKMTEnumAdapters2(&mut enum_req) != 0 || enum_req.num_adapters == 0 {
+            return None;
+        }
+        let mut adapters = vec![D3dkmtAdapterInfo::default(); enum_req.num_adapters as usize];
+        enum_req.p_adapters = adapters.as_mut_ptr();
+        if D3DKMTEnumAdapters2(&mut enum_req) != 0 {
+            return None;
+        }
+        let count = (enum_req.num_adapters as usize).min(adapters.len());
+        let mut any_queried = false;
+        let mut any_supported = false;
+        let mut any_enabled = false;
+        for info in &adapters[..count] {
+            let mut raw_caps: u32 = 0;
+            let mut q = D3dkmtQueryAdapterInfo {
+                h_adapter: info.h_adapter,
+                query_type: KMTQAITYPE_WDDM_2_7_CAPS,
+                p_private_driver_data: (&mut raw_caps as *mut u32).cast::<c_void>(),
+                private_driver_data_size: std::mem::size_of::<u32>() as u32,
+            };
+            if D3DKMTQueryAdapterInfo(&mut q) == 0 {
+                let caps = decode_wddm_2_7_caps(raw_caps);
+                any_queried = true;
+                any_supported |= caps.supported;
+                any_enabled |= caps.enabled;
+            }
+            let close = D3dkmtCloseAdapter {
+                h_adapter: info.h_adapter,
+            };
+            let _ = D3DKMTCloseAdapter(&close);
+        }
+        any_queried.then_some(KernelHagsCaps {
+            supported: any_supported,
+            enabled: any_enabled,
+        })
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_live_hags_kernel() -> Option<KernelHagsCaps> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn query_display_refresh_hz() -> Option<u32> {
+    #[repr(C)]
+    struct DevModeW {
+        dm_device_name: [u16; 32],
+        dm_spec_version: u16,
+        dm_driver_version: u16,
+        dm_size: u16,
+        dm_driver_extra: u16,
+        dm_fields: u32,
+        _union_and_fields: [u8; 108],
+        dm_display_frequency: u32,
+        _tail: [u8; 32],
+    }
+
+    const ENUM_CURRENT_SETTINGS: u32 = 0xFFFF_FFFF;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumDisplaySettingsW(device_name: *const u16, mode_num: u32, dev_mode: *mut DevModeW) -> i32;
+    }
+
+    unsafe {
+        let mut dm: DevModeW = std::mem::zeroed();
+        dm.dm_size = std::mem::size_of::<DevModeW>() as u16;
+        if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut dm) != 0
+            && dm.dm_display_frequency >= 24
+            && dm.dm_display_frequency <= 1000
+        {
+            return Some(dm.dm_display_frequency);
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+fn query_display_refresh_hz() -> Option<u32> {
+    None
+}
+
+// ---------------- Console & Full Telemetry ----------------
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct GameplayHealth {
+    base_fps: Option<f64>,
+    fg_shown: Option<String>,
+    peak_vram_mb: Option<u64>,
+    vram_budget_mb: Option<u64>,
+    max_pressure_level: u32,
+    total_refusals: u64,
+    max_freeze_ms: f64,
+    longest_pso_ms: f64,
+    phys_free_mb: Option<u64>,
+    commit_avail_mb: Option<u64>,
+    total_lines: usize,
+    warn_count: usize,
+    error_count: usize,
+    truncated_all: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ConsoleLogLine {
+    text: String,
+    kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+struct ConsoleTelemetry {
+    has_file: bool,
+    all_lines: Vec<ConsoleLogLine>,
+    warnings: Vec<ConsoleLogLine>,
+    errors: Vec<ConsoleLogLine>,
+    health: GameplayHealth,
+    diagnostic_summary: String,
+}
+
+fn strip_ansi(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && !(bytes[i] >= 0x40 && bytes[i] <= 0x7E) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn extract_kv_u64(line: &str, key: &str) -> Option<u64> {
+    let idx = line.find(key)?;
+    let rest = &line[idx + key.len()..];
+    let digits: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok()
+}
+
+fn extract_kv_f64(line: &str, key: &str) -> Option<f64> {
+    let idx = line.find(key)?;
+    let rest = &line[idx + key.len()..];
+    let num: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    num.parse::<f64>().ok()
+}
+
+fn classify_telemetry_line(line: &str) -> &'static str {
+    let s = line.trim();
+    if s.is_empty() {
+        return "info";
+    }
+    let up = s.to_ascii_uppercase();
+    let benign_zero = up.contains("ERROR=0")
+        || up.contains("ERRORS=0")
+        || up.contains("ERRORS: 0")
+        || up.contains("FAILURE=0")
+        || up.contains("REFUSED=0");
+
+    if !benign_zero
+        && (up.contains(" ERROR ")
+            || up.starts_with("ERROR:")
+            || up.contains("[ERROR]")
+            || up.contains("FATAL")
+            || up.contains("PANIC")
+            || up.contains("UNHANDLED EXCEPTION")
+            || up.contains("ACCESS VIOLATION")
+            || up.contains("0X887A0005")
+            || up.contains("0X887A0006")
+            || up.contains("0X887A0007")
+            || up.contains("0X80000003")
+            || up.contains("0X8007000E")
+            || up.contains("0XBAD00001")
+            || up.contains("0XBAD00004")
+            || up.contains("DEVICE REMOVED")
+            || up.contains("; STOPPING"))
+    {
+        return "error";
+    }
+    if up.contains(" WARN ")
+        || up.contains("[WARN]")
+        || up.contains("WARNING")
+        || s.contains("card_over=true")
+        || s.contains("card_over_budget=true")
+        || s.contains("manageVRAM over budget")
+        || s.contains("stepped down generated frames")
+        || (s.contains("status changed") && !s.contains("status=0x0"))
+        || extract_kv_u64(s, "refused=").is_some_and(|n| n > 0)
+        || extract_kv_f64(s, "wait_ms=").is_some_and(|ms| ms >= 100.0)
+        || extract_kv_f64(s, "longest ").is_some_and(|ms| ms >= 200.0)
+        || (s.contains("over_100ms=") && extract_kv_u64(s, "over_100ms=").is_some_and(|n| n > 0))
+    {
+        return "warn";
+    }
+    "info"
+}
+
+fn parse_console_telemetry(raw_text: &str, load_all: bool) -> ConsoleTelemetry {
+    let clean = strip_ansi(raw_text);
+    let mut health = GameplayHealth::default();
+    let mut warnings = Vec::new();
+    let mut errors = Vec::new();
+    let mut all_classified = Vec::new();
+
+    for raw_line in clean.lines() {
+        let line = raw_line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        let kind = classify_telemetry_line(line);
+
+        // Parse live telemetry metrics from runtime log lines
+        if let Some(fps_idx) = line.find(" fps, ") {
+            let prefix = &line[..fps_idx];
+            if let Some(tok) = prefix.split_whitespace().last() {
+                if let Ok(v) = tok.parse::<f64>() {
+                    if v > 0.1 && v < 1000.0 {
+                        health.base_fps = Some(v);
+                    }
+                }
+            }
+        }
+        if line.contains("card's own in use ") {
+            if let Some(used) = extract_kv_u64(line, "card's own in use ") {
+                health.peak_vram_mb = Some(health.peak_vram_mb.map_or(used, |p| p.max(used)));
+            }
+            if let Some(budget) = extract_kv_u64(line, "of a budget of ") {
+                health.vram_budget_mb = Some(budget);
+            }
+        }
+        if line.contains("card memory summary") {
+            if let Some(used) = extract_kv_u64(line, "card_mb=") {
+                health.peak_vram_mb = Some(health.peak_vram_mb.map_or(used, |p| p.max(used)));
+            }
+            if let Some(budget) = extract_kv_u64(line, "budget_mb=") {
+                health.vram_budget_mb = Some(budget);
+            }
+            if let Some(lvl) = extract_kv_u64(line, "level=") {
+                health.max_pressure_level = health.max_pressure_level.max(lvl as u32);
+            }
+            if let Some(refused) = extract_kv_u64(line, "refused=") {
+                health.total_refusals = health.total_refusals.max(refused);
+            }
+            if let Some(pf) = extract_kv_u64(line, "phys_free_mb=") {
+                if pf > 0 {
+                    health.phys_free_mb = Some(pf);
+                }
+            }
+            if let Some(ca) = extract_kv_u64(line, "commit_avail_mb=") {
+                if ca > 0 {
+                    health.commit_avail_mb = Some(ca);
+                }
+            }
+        }
+        if let Some(longest) = extract_kv_f64(line, "longest ") {
+            if line.contains("times between presents") && longest > health.max_freeze_ms {
+                health.max_freeze_ms = longest;
+            }
+        }
+        if let Some(w_ms) = extract_kv_f64(line, "wait_ms=") {
+            if w_ms > health.longest_pso_ms {
+                health.longest_pso_ms = w_ms;
+            }
+            if w_ms > health.max_freeze_ms {
+                health.max_freeze_ms = w_ms;
+            }
+        }
+        if line.contains("DLSS Frame Generation switched") {
+            if let Some(times) = extract_kv_u64(line, "times=") {
+                if line.contains("on=true") {
+                    health.fg_shown = Some(format!("{times}x (Streamline)"));
+                } else {
+                    health.fg_shown = Some("Off".into());
+                }
+            }
+        }
+        if let Some(shown_idx) = line.find("shown ") {
+            if line.contains("DLSS-G") || line.contains("frame generation") {
+                let tail = &line[shown_idx + 6..];
+                if let Some(x_pos) = tail.find('x') {
+                    if let Ok(mult) = tail[..x_pos].trim().parse::<u32>() {
+                        health.fg_shown = Some(if mult <= 1 {
+                            "1x (Native!)".into()
+                        } else {
+                            format!("{mult}x (Active)")
+                        });
+                    }
+                }
+            }
+        }
+
+        let item = ConsoleLogLine {
+            text: line.to_string(),
+            kind: kind.to_string(),
+        };
+        if kind == "warn" {
+            warnings.push(item.clone());
+        } else if kind == "error" {
+            errors.push(item.clone());
+        }
+        all_classified.push(item);
+    }
+
+    health.total_lines = all_classified.len();
+    health.warn_count = warnings.len();
+    health.error_count = errors.len();
+
+    const MAX_DEFAULT_ALL: usize = 4000;
+    const HEADER_KEEP: usize = 120;
+    let all_lines = if !load_all && all_classified.len() > MAX_DEFAULT_ALL {
+        health.truncated_all = true;
+        let tail_keep = MAX_DEFAULT_ALL - HEADER_KEEP;
+        let skipped = all_classified.len() - HEADER_KEEP - tail_keep;
+        let mut trimmed = Vec::with_capacity(MAX_DEFAULT_ALL + 1);
+        trimmed.extend_from_slice(&all_classified[..HEADER_KEEP]);
+        trimmed.push(ConsoleLogLine {
+            text: format!(
+                "--- [{skipped} middle INFO lines collapsed — click 'Load Full Log' or switch to Warnings ({}) / Errors ({}) to view all] ---",
+                warnings.len(),
+                errors.len()
+            ),
+            kind: "info".into(),
+        });
+        trimmed.extend_from_slice(&all_classified[all_classified.len() - tail_keep..]);
+        trimmed
+    } else {
+        all_classified
+    };
+
+    let mut summary = format!(
+        "Whiskey v{} ({}) Diagnostic Summary\n\
+         Lines: {} | Warnings: {} | Errors: {}\n\
+         Base FPS: {} | FG Shown: {}\n\
+         Peak VRAM: {} / {} MB | Max Pressure: L{} | Refusals: {}\n\
+         Max Freeze: {:.1} ms | Longest PSO Wait: {:.1} ms\n\
+         Free RAM: {} MB | Avail Commit: {} MB\n",
+        CURRENT_VERSION,
+        EDITION.to_uppercase(),
+        health.total_lines,
+        health.warn_count,
+        health.error_count,
+        health.base_fps.map_or("—".into(), |v| format!("{v:.1} fps")),
+        health.fg_shown.as_deref().unwrap_or("—"),
+        health.peak_vram_mb.map_or("—".into(), |v| v.to_string()),
+        health.vram_budget_mb.map_or("—".into(), |v| v.to_string()),
+        health.max_pressure_level,
+        health.total_refusals,
+        health.max_freeze_ms,
+        health.longest_pso_ms,
+        health.phys_free_mb.map_or("—".into(), |v| v.to_string()),
+        health.commit_avail_mb.map_or("—".into(), |v| v.to_string()),
+    );
+    if !errors.is_empty() {
+        summary.push_str("\n--- ERRORS ---\n");
+        for e in errors.iter().take(20) {
+            summary.push_str(&e.text);
+            summary.push('\n');
+        }
+    }
+    if !warnings.is_empty() {
+        summary.push_str("\n--- RECENT WARNINGS ---\n");
+        let start = warnings.len().saturating_sub(15);
+        for w in &warnings[start..] {
+            summary.push_str(&w.text);
+            summary.push('\n');
+        }
+    }
+
+    ConsoleTelemetry {
+        has_file: true,
+        all_lines,
+        warnings,
+        errors,
+        health,
+        diagnostic_summary: summary,
+    }
+}
+
+#[tauri::command]
+async fn read_console_telemetry(runtime_root: String, load_all: Option<bool>) -> ConsoleTelemetry {
+    let full = load_all.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
+        let Ok(bytes) = fs::read(&log_path) else {
+            return ConsoleTelemetry::default();
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        parse_console_telemetry(&text, full)
+    })
+    .await
+    .unwrap_or_default()
+}
 
 #[tauri::command]
 async fn read_latest_log(runtime_root: String) -> String {
     tauri::async_runtime::spawn_blocking(move || {
-        use std::io::{Read, Seek, SeekFrom};
         let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
-        let Ok(mut file) = fs::File::open(&log_path) else {
+        let Ok(bytes) = fs::read(&log_path) else {
             return "No logs\\play.log yet. Launch the game once to record telemetry.".into();
         };
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        const MAX_TAIL: u64 = 262144;
-        if len > MAX_TAIL {
-            let _ = file.seek(SeekFrom::Start(len - MAX_TAIL));
-        }
-        let mut buf = Vec::new();
-        if file.read_to_end(&mut buf).is_err() {
-            return String::new();
-        }
-        let s = String::from_utf8_lossy(&buf);
-        let lines: Vec<&str> = s.lines().collect();
-        let start = lines.len().saturating_sub(1500);
-        lines[start..].join("\n")
+        strip_ansi(&String::from_utf8_lossy(&bytes))
     })
     .await
     .unwrap_or_default()
@@ -3657,6 +4254,406 @@ fn settings_ini_path(runtime_root: &str, data_dir: &str) -> PathBuf {
     d_root.join("7952987A").join("settings.ini")
 }
 
+fn upscaler_scale_to_ini(scale: &str) -> Option<&'static str> {
+    match scale.trim() {
+        "1" | "1.0" => Some("native"),
+        "0.77" => Some("ultra quality"),
+        "0.667" => Some("quality"),
+        "0.58" => Some("balanced"),
+        "0.5" | "0.50" => Some("performance"),
+        "0.333" | "0.3333" => Some("ultra performance"),
+        _ => None,
+    }
+}
+
+fn ini_to_upscaler_scale(mode: &str) -> Option<&'static str> {
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "native" => Some("1.0"),
+        "ultra quality" => Some("0.77"),
+        "quality" => Some("0.667"),
+        "balanced" => Some("0.58"),
+        "performance" => Some("0.5"),
+        "ultra performance" => Some("0.3333"),
+        _ => None,
+    }
+}
+
+fn sharpening_to_ini(s: &str) -> String {
+    let t = s.trim();
+    if t.eq_ignore_ascii_case("off") || t == "0" || t == "0.0" {
+        "off".into()
+    } else if t == "1.0" || t == "1" {
+        "1".into()
+    } else {
+        t.to_string()
+    }
+}
+
+fn ini_to_sharpening(s: &str) -> String {
+    let t = s.trim();
+    if t.eq_ignore_ascii_case("off") || t == "0" || t == "0.0" {
+        "off".into()
+    } else if t == "1" {
+        "1.0".into()
+    } else {
+        t.to_string()
+    }
+}
+
+fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
+    let root = PathBuf::from(&cfg.runtime_root);
+    let mfg_ready = EDITION != "amd" && cfg.mfg_unlocker && resolve_mfg_dll_path(&root).is_some();
+    let effective_fg = match cfg.frame_gen.as_str() {
+        "3x" | "4x" | "5x" if !mfg_ready => "2x",
+        other => other,
+    };
+    let fg_ini = match effective_fg {
+        "off" | "2x" | "3x" | "4x" | "5x" => effective_fg.to_string(),
+        _ => "default".into(),
+    };
+    let fg_gen = if EDITION == "amd" && cfg.frame_generator == "dlss" {
+        "fsr".to_string()
+    } else if matches!(cfg.frame_generator.as_str(), "dlss" | "fsr" | "dittosr" | "mvfg") {
+        cfg.frame_generator.clone()
+    } else {
+        "default".into()
+    };
+    let fps_ini = match cfg.fps_cap.trim() {
+        "30" | "40" | "60" => cfg.fps_cap.trim().to_string(),
+        _ => "default".into(),
+    };
+    let upscaler_mode_ini = if cfg.upscaler == "off" {
+        "default".into()
+    } else {
+        upscaler_scale_to_ini(&cfg.upscaler_scale)
+            .unwrap_or("default")
+            .to_string()
+    };
+    let frame_warp_on = EDITION != "amd" && cfg.frame_warp && is_latewarp_installed(&root);
+    let reach_ini = match cfg.frame_warp_reach.trim() {
+        "1.0" | "1.5" | "1.9" | "2.5" | "3.0" | "4.0" => cfg.frame_warp_reach.trim().to_string(),
+        _ => "1.9".into(),
+    };
+    let motion_blur_ini = match cfg.motion_blur.trim() {
+        "off" | "on" | "default" => cfg.motion_blur.trim().to_string(),
+        _ => "default".into(),
+    };
+    let exposure_ini = if cfg.exposure.trim().is_empty() {
+        "default".into()
+    } else {
+        cfg.exposure.trim().to_string()
+    };
+    let crowd_ini = if cfg.crowd_density.trim().is_empty() {
+        "default".into()
+    } else {
+        cfg.crowd_density.trim().to_string()
+    };
+    let traffic_ini = if cfg.traffic_density.trim().is_empty() {
+        "default".into()
+    } else {
+        cfg.traffic_density.trim().to_string()
+    };
+    let hud_place_ini = match cfg.hud_placement.trim() {
+        "centered" | "screen edges" => cfg.hud_placement.trim().to_string(),
+        _ => "default".into(),
+    };
+    let hud_scale_ini = match cfg.hud_scale.trim() {
+        "50%" | "75%" | "100%" | "125%" | "150%" => cfg.hud_scale.trim().to_string(),
+        _ => "default".into(),
+    };
+    let lang_ini = match cfg.language.trim() {
+        "en" | "de" | "fr" | "pl" | "tr" | "zh-CN" | "zh-TW" | "es" | "pt-BR" | "ru" | "it" => {
+            cfg.language.trim().to_string()
+        }
+        _ => "default".into(),
+    };
+
+    vec![
+        ("language", lang_ini),
+        ("frame_rate", fps_ini),
+        ("upscaler", cfg.upscaler.clone()),
+        ("upscaler_mode", upscaler_mode_ini),
+        ("upscaler_sharpening", sharpening_to_ini(&cfg.sharpening)),
+        ("hud_placement", hud_place_ini),
+        ("hud_scale", hud_scale_ini),
+        ("exposure", exposure_ini),
+        ("frame_generation", fg_ini),
+        ("frame_generator", fg_gen),
+        ("reflex", cfg.reflex.clone()),
+        ("frame_warp", if frame_warp_on { "on" } else { "off" }.into()),
+        ("frame_warp_reach", reach_ini),
+        ("texture_detail", cfg.texture_detail.clone()),
+        ("first_person", if cfg.first_person { "on" } else { "off" }.into()),
+        ("crowd_density", crowd_ini),
+        ("traffic_density", traffic_ini),
+        ("motion_blur", motion_blur_ini),
+    ]
+}
+
+fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    const DROP_STALE_KEYS: &[&str] = &[
+        "display_mode",
+        "hdr",
+        "hdr_paper_white",
+        "panel_scale",
+        "perf_alerts",
+        "neural_rendering",
+        "neural_rendering_scale",
+        "first_person_fov",
+        "rain_fix",
+        "draw_scale",
+    ];
+
+    let desired = build_picture_sync_map(cfg);
+    let desired_map: HashMap<&str, &str> = desired.iter().map(|(k, v)| (*k, v.as_str())).collect();
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut in_picture = false;
+    let mut had_picture = false;
+
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_picture {
+                for &(k, ref v) in &desired {
+                    if !seen.contains(k) {
+                        out_lines.push(format!("{k} = {v}"));
+                        seen.insert(k);
+                    }
+                }
+            }
+            in_picture = trimmed.eq_ignore_ascii_case("[picture]");
+            if in_picture {
+                had_picture = true;
+            }
+            out_lines.push(raw_line.to_string());
+            continue;
+        }
+
+        if in_picture && !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                let key = k.trim();
+                if DROP_STALE_KEYS.contains(&key) {
+                    continue;
+                }
+                if let Some((&canon_key, &new_val)) = desired_map.get_key_value(key) {
+                    if !seen.contains(canon_key) {
+                        out_lines.push(format!("{canon_key} = {new_val}"));
+                        seen.insert(canon_key);
+                    }
+                    continue;
+                }
+            }
+        }
+        out_lines.push(raw_line.to_string());
+    }
+
+    if in_picture {
+        for &(k, ref v) in &desired {
+            if !seen.contains(k) {
+                out_lines.push(format!("{k} = {v}"));
+            }
+        }
+    } else if !had_picture {
+        let mut pic_lines = vec!["[picture]".to_string()];
+        for &(k, ref v) in &desired {
+            pic_lines.push(format!("{k} = {v}"));
+        }
+        if !out_lines.is_empty() {
+            pic_lines.push(String::new());
+            pic_lines.extend(out_lines);
+        }
+        out_lines = pic_lines;
+    }
+
+    let content = out_lines.join("\r\n") + "\r\n";
+    let tmp = path.with_extension("ini.tmp");
+    if fs::write(&tmp, &content).and_then(|_| fs::rename(&tmp, path)).is_err() {
+        fs::write(path, &content).map_err(|e| format!("Failed to sync settings.ini: {e}"))?;
+    }
+    Ok(())
+}
+
+fn sync_picture_to_settings_ini(cfg: &WhiskeyConfig) -> Result<(), String> {
+    if cfg.runtime_root.trim().is_empty() {
+        return Ok(());
+    }
+    let path = settings_ini_path(&cfg.runtime_root, &cfg.data_dir);
+    sync_picture_to_settings_ini_at(&path, cfg)
+}
+
+fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
+    let mut in_picture = false;
+    let mut changed = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_picture = line.eq_ignore_ascii_case("[picture]");
+            continue;
+        }
+        if !in_picture {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim();
+        let val = v.split([';', '#']).next().unwrap_or("").trim();
+        if val.is_empty() || val.eq_ignore_ascii_case("default") {
+            continue;
+        }
+        match key {
+            "language"
+                if matches!(
+                    val,
+                    "en" | "de" | "fr" | "pl" | "tr" | "zh-CN" | "zh-TW" | "es" | "pt-BR" | "ru" | "it"
+                ) && cfg.language != val =>
+            {
+                cfg.language = val.to_string();
+                changed = true;
+            }
+            "frame_rate" if matches!(val, "30" | "40" | "60") && cfg.fps_cap != val => {
+                cfg.fps_cap = val.to_string();
+                changed = true;
+            }
+            "upscaler" if matches!(val, "off" | "dlss" | "fsr" | "dittosr") && cfg.upscaler != val => {
+                cfg.upscaler = val.to_string();
+                changed = true;
+            }
+            "upscaler_mode" => {
+                if let Some(scale) = ini_to_upscaler_scale(val) {
+                    if cfg.upscaler_scale != scale {
+                        cfg.upscaler_scale = scale.to_string();
+                        changed = true;
+                    }
+                }
+            }
+            "upscaler_sharpening" => {
+                let sh = ini_to_sharpening(val);
+                if cfg.sharpening != sh {
+                    cfg.sharpening = sh;
+                    changed = true;
+                }
+            }
+            "hud_placement" if matches!(val, "centered" | "screen edges") && cfg.hud_placement != val => {
+                cfg.hud_placement = val.to_string();
+                changed = true;
+            }
+            "hud_scale" if matches!(val, "50%" | "75%" | "100%" | "125%" | "150%") && cfg.hud_scale != val => {
+                cfg.hud_scale = val.to_string();
+                changed = true;
+            }
+            "frame_generation" if matches!(val, "off" | "2x" | "3x" | "4x" | "5x") && cfg.frame_gen != val => {
+                cfg.frame_gen = val.to_string();
+                changed = true;
+            }
+            "frame_generator" if matches!(val, "dlss" | "fsr" | "dittosr" | "mvfg") && cfg.frame_generator != val => {
+                cfg.frame_generator = val.to_string();
+                changed = true;
+            }
+            "reflex" if matches!(val, "off" | "on" | "boost") && cfg.reflex != val => {
+                cfg.reflex = val.to_string();
+                changed = true;
+            }
+            "frame_warp" if matches!(val, "on" | "off") => {
+                let b = val == "on";
+                if cfg.frame_warp != b {
+                    cfg.frame_warp = b;
+                    changed = true;
+                }
+            }
+            "frame_warp_reach" if matches!(val, "1.0" | "1.5" | "1.9" | "2.5" | "3.0" | "4.0") && cfg.frame_warp_reach != val => {
+                cfg.frame_warp_reach = val.to_string();
+                changed = true;
+            }
+            "texture_detail" if matches!(val, "full" | "1 level down" | "2 levels down") && cfg.texture_detail != val => {
+                cfg.texture_detail = val.to_string();
+                changed = true;
+            }
+            "first_person" if matches!(val, "on" | "off") => {
+                let b = val == "on";
+                if cfg.first_person != b {
+                    cfg.first_person = b;
+                    changed = true;
+                }
+            }
+            "crowd_density" if cfg.crowd_density != val => {
+                cfg.crowd_density = val.to_string();
+                changed = true;
+            }
+            "traffic_density" if cfg.traffic_density != val => {
+                cfg.traffic_density = val.to_string();
+                changed = true;
+            }
+            "motion_blur" if matches!(val, "off" | "on") && cfg.motion_blur != val => {
+                cfg.motion_blur = val.to_string();
+                changed = true;
+            }
+            "exposure" if cfg.exposure != val => {
+                cfg.exposure = val.to_string();
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+fn sync_picture_from_settings_ini_if_newer(cfg: &mut WhiskeyConfig, cfg_json_path: &Path) -> bool {
+    if cfg.runtime_root.trim().is_empty() {
+        return false;
+    }
+    let ini_path = settings_ini_path(&cfg.runtime_root, &cfg.data_dir);
+    let Ok(ini_meta) = fs::metadata(&ini_path) else {
+        return false;
+    };
+    let Ok(ini_mtime) = ini_meta.modified() else {
+        return false;
+    };
+    if let Ok(cfg_mtime) = fs::metadata(cfg_json_path).and_then(|m| m.modified()) {
+        if ini_mtime <= cfg_mtime {
+            return false;
+        }
+    }
+    let Ok(text) = fs::read_to_string(&ini_path) else {
+        return false;
+    };
+    apply_picture_ini_to_config(cfg, &text)
+}
+
+fn canonical_untested_key(key: &str) -> &str {
+    match key {
+        "decoration_resolution_shift" => "decoration_texture_shift",
+        "lod_scale" => "object_detail_distance",
+        "tex_lod_scale_global" => "texture_distance_all",
+        "tex_lod_scale_mat_high" => "texture_distance_high_mat",
+        "tex_lod_scale_mat_med" => "texture_distance_medium_mat",
+        "tex_lod_scale_mat_low" => "texture_distance_low_mat",
+        "tex_lod_scale_buildings" => "texture_distance_buildings",
+        "tex_lod_scale_objects" => "texture_distance_objects",
+        "tex_lod_scale_hd" => "texture_distance_hd_models",
+        "tex_lod_scale_orphan_hd" => "texture_distance_lone_hd",
+        "tex_lod_scale_lod" => "texture_distance_distant",
+        "tex_lod_scale_slod1" => "texture_distance_far_1",
+        "tex_lod_scale_slod2" => "texture_distance_far_2",
+        "tex_lod_scale_slod3" => "texture_distance_far_3",
+        "tex_lod_scale_slod4" => "texture_distance_far_4",
+        "max_tex_upgrades_per_frame" => "texture_upgrades_a_frame",
+        "ped_max_texture_quality" => "people_texture_limit",
+        "ped_prop_max_texture_quality" => "people_props_texture_limit",
+        "vehicle_max_texture_quality" => "vehicle_texture_limit",
+        "weapon_max_texture_quality" => "weapon_texture_limit",
+        "manual_mip_bias" => "texture_level_bias",
+        other => other,
+    }
+}
+
 #[tauri::command]
 fn load_untested_ini(runtime_root: String, data_dir: String) -> HashMap<String, String> {
     let path = settings_ini_path(&runtime_root, &data_dir);
@@ -3676,9 +4673,14 @@ fn load_untested_ini(runtime_root: String, data_dir: String) -> HashMap<String, 
         }
         if in_untested {
             if let Some((k, v)) = line.split_once('=') {
+                let raw_key = k.trim();
                 let val = v.split([';', '#']).next().unwrap_or("").trim();
-                if !k.trim().is_empty() && !val.is_empty() {
-                    map.insert(k.trim().to_string(), val.to_string());
+                if !raw_key.is_empty() && !val.is_empty() {
+                    let canon = canonical_untested_key(raw_key);
+                    // Prefer canonical key if already present; otherwise migrate legacy key.
+                    if canon == raw_key || !map.contains_key(canon) {
+                        map.insert(canon.to_string(), val.to_string());
+                    }
                 }
             }
         }
@@ -3697,6 +4699,15 @@ fn save_untested_ini(
         let _ = fs::create_dir_all(parent);
     }
 
+    // Normalize caller keys to canonical names so legacy aliases never get written back.
+    let mut norm_values: HashMap<String, String> = HashMap::new();
+    for (k, v) in values {
+        let canon = canonical_untested_key(k.trim()).to_string();
+        if canon == k.trim() || !norm_values.contains_key(&canon) {
+            norm_values.insert(canon, v);
+        }
+    }
+
     let existing = fs::read_to_string(&path).unwrap_or_default();
     let mut out_lines: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -3708,7 +4719,7 @@ fn save_untested_ini(
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             if in_untested {
                 // Append any newly set keys before leaving [untested]
-                let mut missing: Vec<(&String, &String)> = values
+                let mut missing: Vec<(&String, &String)> = norm_values
                     .iter()
                     .filter(|(k, v)| !seen.contains(*k) && v.as_str() != "default")
                     .collect();
@@ -3727,11 +4738,22 @@ fn save_untested_ini(
         }
 
         if in_untested && !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
-            if let Some((k, _)) = trimmed.split_once('=') {
-                let key = k.trim();
-                if let Some(new_val) = values.get(key) {
-                    out_lines.push(format!("{key} = {new_val}"));
-                    seen.insert(key.to_string());
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let raw_key = k.trim();
+                let canon = canonical_untested_key(raw_key);
+                if seen.contains(canon) {
+                    // Drop duplicate legacy alias line once canonical key has been emitted.
+                    continue;
+                }
+                if let Some(new_val) = norm_values.get(canon) {
+                    out_lines.push(format!("{canon} = {new_val}"));
+                    seen.insert(canon.to_string());
+                    continue;
+                }
+                if canon != raw_key {
+                    let existing_val = v.trim();
+                    out_lines.push(format!("{canon} = {existing_val}"));
+                    seen.insert(canon.to_string());
                     continue;
                 }
             }
@@ -3740,7 +4762,7 @@ fn save_untested_ini(
     }
 
     if in_untested {
-        let mut missing: Vec<(&String, &String)> = values
+        let mut missing: Vec<(&String, &String)> = norm_values
             .iter()
             .filter(|(k, v)| !seen.contains(*k) && v.as_str() != "default")
             .collect();
@@ -3749,7 +4771,7 @@ fn save_untested_ini(
             out_lines.push(format!("{k} = {v}"));
         }
     } else if !had_untested {
-        let mut to_add: Vec<(&String, &String)> = values
+        let mut to_add: Vec<(&String, &String)> = norm_values
             .iter()
             .filter(|(_, v)| v.as_str() != "default")
             .collect();
@@ -3827,6 +4849,7 @@ fn main() {
             clean_old_cache,
             clear_shader_cache,
             install_latewarp_runtime,
+            read_console_telemetry,
             read_latest_log,
             save_logs_as,
             check_app_update,
@@ -3836,4 +4859,145 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Whiskey");
+}
+
+#[cfg(test)]
+mod whiskey_launcher_tests {
+    use super::*;
+
+    #[test]
+    fn wddm_2_7_hags_bits_and_restart_detection() {
+        assert_eq!(decode_wddm_2_7_caps(0b00), KernelHagsCaps { supported: false, enabled: false });
+        assert_eq!(decode_wddm_2_7_caps(0b01), KernelHagsCaps { supported: true, enabled: false });
+        assert_eq!(decode_wddm_2_7_caps(0b11), KernelHagsCaps { supported: true, enabled: true });
+
+        assert_eq!(
+            classify_hags_state(Some(KernelHagsCaps { supported: true, enabled: true }), false),
+            LiveHagsState::Active
+        );
+        assert_eq!(
+            classify_hags_state(Some(KernelHagsCaps { supported: true, enabled: false }), true),
+            LiveHagsState::NeedsRestart
+        );
+        assert_eq!(
+            classify_hags_state(Some(KernelHagsCaps { supported: true, enabled: false }), false),
+            LiveHagsState::Off
+        );
+        assert_eq!(classify_hags_state(None, true), LiveHagsState::Active);
+        assert_eq!(classify_hags_state(None, false), LiveHagsState::Off);
+    }
+
+    #[test]
+    fn fg_backend_respects_user_choice_on_nvidia_and_locks_ngx_on_amd() {
+        assert_eq!(effective_fg_backend(false, "ngx", true, "3x"), "ngx");
+        assert_eq!(effective_fg_backend(false, "ngx", true, "2x"), "ngx");
+        assert_eq!(effective_fg_backend(false, "ngx", false, "4x"), "ngx");
+        assert_eq!(effective_fg_backend(false, "native", true, "4x"), "ngx");
+        assert_eq!(effective_fg_backend(false, "streamline", false, "2x"), "streamline");
+        assert_eq!(effective_fg_backend(false, "streamline", true, "3x"), "streamline");
+        assert_eq!(effective_fg_backend(true, "streamline", true, "3x"), "ngx");
+    }
+
+    #[test]
+    fn console_telemetry_parses_full_log_anomalies_and_health() {
+        let sample = "\x1b[32mINFO\x1b[0m times between presents over 60 frames: shortest 35.0 ms, longest 248.5 ms\n\
+            24.2 fps, 41.3 ms/frame\n\
+            INFO card memory summary card_mb=4912 budget_mb=5152 level=2 refused=3 card_over=true phys_free_mb=3200 commit_avail_mb=9500\n\
+            INFO pipeline made wait_ms=145.2\n\
+            INFO Streamline: DLSS Frame Generation switched on=true times=3\n\
+            ERROR GPU device removed (0x887A0005)\n\
+            INFO clean line error=0 refused=0\n";
+        let tel = parse_console_telemetry(sample, false);
+        assert!(tel.has_file);
+        assert_eq!(tel.health.base_fps, Some(24.2));
+        assert_eq!(tel.health.peak_vram_mb, Some(4912));
+        assert_eq!(tel.health.vram_budget_mb, Some(5152));
+        assert_eq!(tel.health.max_pressure_level, 2);
+        assert_eq!(tel.health.total_refusals, 3);
+        assert!((tel.health.max_freeze_ms - 248.5).abs() < 0.01);
+        assert!((tel.health.longest_pso_ms - 145.2).abs() < 0.01);
+        assert_eq!(tel.health.phys_free_mb, Some(3200));
+        assert_eq!(tel.health.commit_avail_mb, Some(9500));
+        assert_eq!(tel.health.fg_shown.as_deref(), Some("3x (Streamline)"));
+        assert_eq!(tel.errors.len(), 1);
+        assert_eq!(tel.warnings.len(), 3); // longest >= 200ms, card_over+refused, wait_ms >= 100ms
+        assert!(tel.diagnostic_summary.contains("0x887A0005"));
+    }
+
+    #[test]
+    fn remove_mfg_clears_root_and_legacy_bin_dirs() {
+        let tmp = std::env::temp_dir().join(format!(
+            "whiskey-mfg-remove-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("mfg")).unwrap();
+        fs::create_dir_all(tmp.join("bin").join("mfg")).unwrap();
+        fs::write(tmp.join("mfg").join("MFGUnlocker.dll"), b"dll").unwrap();
+        fs::write(tmp.join("bin").join("mfg").join("winmm.dll"), b"dll").unwrap();
+        assert!(is_mfg_installed(&tmp));
+
+        let res = remove_addon(tmp.to_string_lossy().to_string(), "mfg".into());
+        assert!(res.ok, "remove_addon failed: {}", res.message);
+        assert!(!is_mfg_installed(&tmp), "MFG should report uninstalled after remove");
+        assert!(!tmp.join("mfg").exists());
+        assert!(!tmp.join("bin").join("mfg").exists());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn settings_ini_two_way_sync_preserves_f10_and_untested_keys() {
+        let tmp = std::env::temp_dir().join(format!(
+            "whiskey-settings-sync-test-{}.ini",
+            std::process::id()
+        ));
+        let seed = "[picture]\r\ngamma = 30\r\nmotion_blur_scale = 0.25\r\nneural_rendering = on\r\n\r\n[untested]\r\nobject_detail_distance = 0.75\r\n";
+        fs::write(&tmp, seed).unwrap();
+
+        let mut cfg = WhiskeyConfig::default();
+        cfg.fps_cap = "30".into();
+        cfg.upscaler = "dlss".into();
+        cfg.upscaler_scale = "0.58".into();
+        cfg.sharpening = "0.7".into();
+        cfg.frame_gen = "2x".into();
+        cfg.motion_blur = "off".into();
+        cfg.exposure = "+1.0".into();
+        cfg.hud_placement = "screen edges".into();
+        cfg.hud_scale = "75%".into();
+        cfg.crowd_density = "50%".into();
+        cfg.traffic_density = "65%".into();
+
+        sync_picture_to_settings_ini_at(&tmp, &cfg).unwrap();
+        let written = fs::read_to_string(&tmp).unwrap();
+        assert!(written.contains("gamma = 30"), "{written}");
+        assert!(written.contains("motion_blur_scale = 0.25"), "{written}");
+        assert!(written.contains("object_detail_distance = 0.75"), "{written}");
+        assert!(!written.contains("neural_rendering"), "stale key must be stripped: {written}");
+        assert!(written.contains("upscaler_mode = balanced"), "{written}");
+        assert!(written.contains("hud_placement = screen edges"), "{written}");
+        assert!(written.contains("hud_scale = 75%"), "{written}");
+        assert!(written.contains("crowd_density = 50%"), "{written}");
+        assert!(written.contains("traffic_density = 65%"), "{written}");
+        assert!(written.contains("motion_blur = off"), "{written}");
+        assert!(written.contains("exposure = +1.0"), "{written}");
+
+        // Simulate F10 editing settings.ini in-game and reading back into Launcher
+        let edited = written
+            .replace("frame_rate = 30", "frame_rate = 40")
+            .replace("exposure = +1.0", "exposure = +0.5")
+            .replace("upscaler_mode = balanced", "upscaler_mode = quality")
+            .replace("crowd_density = 50%", "crowd_density = 75%");
+        let mut reloaded = WhiskeyConfig::default();
+        assert!(apply_picture_ini_to_config(&mut reloaded, &edited));
+        assert_eq!(reloaded.fps_cap, "40");
+        assert_eq!(reloaded.exposure, "+0.5");
+        assert_eq!(reloaded.upscaler_scale, "0.667");
+        assert_eq!(reloaded.hud_placement, "screen edges");
+        assert_eq!(reloaded.hud_scale, "75%");
+        assert_eq!(reloaded.crowd_density, "75%");
+        assert_eq!(reloaded.traffic_density, "65%");
+        assert_eq!(reloaded.motion_blur, "off");
+
+        let _ = fs::remove_file(&tmp);
+    }
 }

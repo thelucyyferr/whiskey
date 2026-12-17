@@ -3334,15 +3334,16 @@ fn apply_runtime_pongo_clamps(trigger: &str) {
     // `0x1468BD190`, `0x1468BD14C`, `0x146ADE5B0`, `0x148FE0850`, `0x148527DC8`),
     // all writable and read-only on this single-threaded title settings hook.
     unsafe {
-        if legacy_tune {
-            // 1. Sub-integer `small_cull_threshold` (`0x14684984C`, stock 1.0 -> 1.35 / 1.50).
+        if extreme {
+            // 1. Tier B Extreme ONLY: sub-integer `small_cull_threshold` (`0x14684984C`, stock 1.0 -> 1.50).
+            //    Kept 100% stock in StockSafe and TierA-Balanced to prevent low-poly pop-in.
             let sc_ptr = (base + 0x684_984C) as *mut f32;
             let sc_cur = sc_ptr.read_unaligned();
             if (sc_cur - 1.0).abs() < 0.05 || (sc_cur - want_small_cull).abs() < 0.01 {
                 sc_ptr.write_unaligned(want_small_cull);
                 small_cull_ok = true;
             }
-            // 2. Tree imposter scale (`0x1468BD190`: 1.0 -> 0.75/0.60) & distance (`0x1468BD14C`: 300 -> 200/160).
+            // 2. Tier B Extreme ONLY: tree imposter scale (`0x1468BD190`: 1.0 -> 0.60) & distance (`0x1468BD14C`: 300 -> 160).
             let ti_s_ptr = (base + 0x68B_D190) as *mut f32;
             let ti_d_ptr = (base + 0x68B_D14C) as *mut f32;
             let ti_s = ti_s_ptr.read_unaligned();
@@ -3697,6 +3698,100 @@ pub fn pongo_rt_tune(blake3_hex: &str, base: usize) {
         extreme_d0 = ok_d0,
         "hook: pongo_rt_tune v4.4 opt-in tier applied (TierA keeps Stock IC cadence/tier; sun_atlas default=1280 stock; GI bounce flags +0xBC..+0xC8 100% ON; LARP_PONGO_RT_TUNE=0 to disable)"
     );
+}
+
+static ORIG_PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_PARKED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+
+static HOOK_CROWD_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+static HOOK_CROWD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+static HOOK_TRAFFIC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1.0_f32.to_bits());
+
+macro_rules! pop_density_hook {
+    ($name:ident, $orig:ident, $scale:ident) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "pushfq",
+                "sub rsp, 0x20",
+                "call qword ptr [rip + {orig}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {scale}]",
+                "add rsp, 0x20",
+                "popfq",
+                "ret",
+                orig = sym $orig,
+                scale = sym $scale,
+            )
+        }
+    };
+}
+
+pop_density_hook!(ped_desired_scale_hook, ORIG_PED_DESIRED_SCALE, HOOK_CROWD_CAP);
+pop_density_hook!(ped_density_hook, ORIG_PED_DENSITY, HOOK_CROWD);
+pop_density_hook!(ped_scenario_density_hook, ORIG_PED_SCENARIO_DENSITY, HOOK_CROWD);
+pop_density_hook!(vehicle_density_hook, ORIG_VEHICLE_DENSITY, HOOK_TRAFFIC);
+pop_density_hook!(vehicle_parked_density_hook, ORIG_VEHICLE_PARKED_DENSITY, HOOK_TRAFFIC);
+
+fn install_population_group(
+    specs: &[(&str, &larp_game::hooks::Function, usize, &AtomicUsize)],
+    mut place: impl FnMut(&str, &larp_game::hooks::Function, usize, &AtomicUsize) -> bool,
+) -> usize {
+    specs
+        .iter()
+        .take_while(|&&(name, f, hook, slot)| place(name, f, hook, slot))
+        .count()
+}
+
+/// Detours the title's population density getters in the image at `base` so
+/// the crowd and traffic density sliders adjust ambient spawns live.
+pub fn population(blake3_hex: &str, base: usize) {
+    let Some(p) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("hook: none for this build (population): crowd/traffic sliders do nothing");
+        larp_hle::population::mark_hooked(false, false);
+        return;
+    };
+    let mut place = |name: &str, f: &larp_game::hooks::Function, hook: usize, slot: &AtomicUsize| -> bool {
+        // SAFETY: exact verified prologues in mapped image `base` before title execution starts.
+        match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, slot) } {
+            Ok(()) => {
+                tracing::debug!("hook: {name} at title+{:#x}", f.rva);
+                true
+            }
+            Err(e) => {
+                tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
+                false
+            }
+        }
+    };
+    let crowd_specs = [
+        ("ped desired scale", &p.ped_desired_scale, ped_desired_scale_hook as *const () as usize, &ORIG_PED_DESIRED_SCALE),
+        ("ped density", &p.ped_density, ped_density_hook as *const () as usize, &ORIG_PED_DENSITY),
+        ("ped scenario density", &p.ped_scenario_density, ped_scenario_density_hook as *const () as usize, &ORIG_PED_SCENARIO_DENSITY),
+    ];
+    let traffic_specs = [
+        ("vehicle density", &p.vehicle_density, vehicle_density_hook as *const () as usize, &ORIG_VEHICLE_DENSITY),
+        ("vehicle parked density", &p.vehicle_parked_density, vehicle_parked_density_hook as *const () as usize, &ORIG_VEHICLE_PARKED_DENSITY),
+    ];
+    let crowd_placed = install_population_group(&crowd_specs, &mut place);
+    let traffic_placed = install_population_group(&traffic_specs, &mut place);
+    let (crowd_ok, traffic_ok) = (crowd_placed == crowd_specs.len(), traffic_placed == traffic_specs.len());
+    if !crowd_ok {
+        tracing::warn!(
+            "hook: crowd population hooks incomplete ({crowd_placed} of {} placed); crowd_density stays at 1.0",
+            crowd_specs.len()
+        );
+    }
+    if !traffic_ok {
+        tracing::warn!(
+            "hook: traffic population hooks incomplete ({traffic_placed} of {} placed); traffic_density stays at 1.0",
+            traffic_specs.len()
+        );
+    }
+    larp_hle::population::mark_hooked(crowd_ok, traffic_ok);
+    larp_hle::population::set_hook_targets(&HOOK_CROWD_CAP, &HOOK_CROWD, &HOOK_TRAFFIC);
 }
 
 #[cfg(test)]

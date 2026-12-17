@@ -235,6 +235,21 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
+    let t = text.trim();
+    let v = if let Some(pct) = t.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        let raw = t.parse::<f64>().ok()?;
+        if raw > max && raw <= max * 100.0 {
+            raw / 100.0
+        } else {
+            raw
+        }
+    };
+    (min..=max).contains(&v).then_some(v)
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -319,6 +334,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
+        Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -368,6 +384,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+        Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -422,6 +440,8 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
+        Target::CrowdDensity => crate::population::crowd_status(),
+        Target::TrafficDensity => crate::population::traffic_status(),
         Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
@@ -665,8 +685,17 @@ pub fn load(path: PathBuf) {
         );
     }
     for e in file.entries() {
-        // Read by `larp run` before the title starts.
-        if LAYER_KEYS.contains(&e.key) {
+        // Read by `larp run` before the title starts, or deprecated keys from older experiments.
+        const IGNORED_KEYS: &[&str] = &[
+            "neural_rendering",
+            "neural_rendering_scale",
+            "first_person_fov",
+            "perf_alerts",
+            "rain_fix",
+            "hdr_paper_white",
+            "draw_scale",
+        ];
+        if LAYER_KEYS.contains(&e.key) || IGNORED_KEYS.contains(&e.key) {
             continue;
         }
         let Some(o) = opts.iter_mut().find(|o| o.def.key == e.key) else {
@@ -997,6 +1026,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => None,
         }
     }
@@ -1045,6 +1076,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::CrowdDensity
+            | Target::TrafficDensity
             | Target::Language => {}
         }
     }

@@ -95,6 +95,23 @@ const HINTS: [(&CStr, &CStr); 3] = [
     (c"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", c"1"),
 ];
 
+/// Whether SDL's DirectInput backend is opted in via `LARP_SDL_DIRECTINPUT`.
+/// Disabled by default because DirectInput device enumeration can hang
+/// `SDL_Init(SDL_INIT_GAMEPAD)` for >10 s on Windows 11 (26xxx+), falling back
+/// to XInput and stalling boot; XInput, WGI, RawInput and HIDAPI remain active.
+fn directinput_enabled_for(val: Option<&str>) -> bool {
+    val.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true" | "yes"
+        )
+    })
+}
+
+fn directinput_enabled() -> bool {
+    directinput_enabled_for(std::env::var("LARP_SDL_DIRECTINPUT").ok().as_deref())
+}
+
 type Gamepad = *mut c_void;
 type Export = unsafe extern "system" fn() -> isize;
 
@@ -294,6 +311,9 @@ fn sdl() -> Result<(Api, String), String> {
         (api.set_main_ready)();
         for (name, value) in HINTS {
             (api.set_hint)(name.as_ptr(), value.as_ptr());
+        }
+        if !directinput_enabled() {
+            (api.set_hint)(c"SDL_JOYSTICK_DIRECTINPUT".as_ptr(), c"0".as_ptr());
         }
         if !(api.init)(SDL_INIT_GAMEPAD) {
             let why = api.error();

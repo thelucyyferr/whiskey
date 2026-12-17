@@ -190,9 +190,14 @@ pub fn load_mfg() {
     let dll = searched.iter().find(|p| p.is_file()).cloned();
     let beside_proxy = (!explicit_dll).then(|| WINMM_PROXY.get().cloned()).flatten();
     let arch = larp_hle::mfg::arch();
-    if should_use_builtin_unlocker(dll.is_some() || beside_proxy.is_some(), explicit_dll, arch) {
+    let backend_raw = std::env::var("LARP_FG_BACKEND").unwrap_or_default();
+    let explicit_ngx = backend_raw.trim().eq_ignore_ascii_case("ngx");
+    if should_use_builtin_unlocker(dll.is_some() || beside_proxy.is_some(), explicit_dll, arch)
+        || (explicit_ngx && !explicit_dll && arch != larp_hle::mfg::Arch::AmpereTuring)
+    {
         tracing::info!(
             ?arch,
+            explicit_ngx,
             "LARP_MFG_UNLOCKER=1: built-in native MFG unlocker active (no external mfg\\winmm.dll needed on RTX 40/50)"
         );
         return;

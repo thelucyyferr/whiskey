@@ -601,6 +601,42 @@ h2 { font-size: 14.5px; font-weight: 650; margin-bottom: 12px; letter-spacing: -
   transform: translateX(18px);
   background: var(--accent-text);
 }
+.switch input:disabled + .slider {
+  background: rgba(148, 163, 184, 0.14);
+  border-color: rgba(148, 163, 184, 0.26);
+  opacity: 0.45;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+.switch input:disabled + .slider::before {
+  background: rgba(148, 163, 184, 0.55);
+  transform: none;
+}
+.switch.switch-locked {
+  cursor: not-allowed;
+}
+.switch.switch-locked:hover .slider,
+.switch.switch-locked.lock-bump .slider {
+  animation: fg-lock-shake 0.28s ease;
+  border-color: rgba(245, 158, 11, 0.48);
+}
+.toggle-row.toggle-locked .field-label {
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+.addon-toggle-wrap.toggle-locked .muted {
+  opacity: 0.55;
+}
+.toggle-row small.mfg-warn-hint {
+  color: #facc15;
+  font-weight: 500;
+  display: inline-block;
+  margin-top: 5px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgba(245, 158, 11, 0.11);
+  border: 1px solid rgba(245, 158, 11, 0.36);
+}
 
 /* Buttons (All Rounded Modern) */
 .btn {
@@ -738,19 +774,59 @@ h2 { font-size: 14.5px; font-weight: 650; margin-bottom: 12px; letter-spacing: -
 .save-row span { font-size: 12px; color: var(--text-muted); }
 
 /* ---------------- Console ---------------- */
+.console-health-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.health-pill {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.health-pill span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.health-pill strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.health-pill.warn strong { color: #f6c453; }
+.health-pill.err strong { color: #ff6b6b; }
 .console-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
-.console-right-tools { display: flex; align-items: center; gap: 12px; }
+.console-right-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.console-search {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  width: 170px;
+  outline: none;
+}
+.console-search:focus { border-color: var(--accent); }
 .inline-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); cursor: pointer; }
 
 .console-box {
   flex: 1;
-  min-height: 360px;
-  max-height: calc(100vh - 280px);
+  min-height: 320px;
+  max-height: calc(100vh - 340px);
   overflow-y: auto;
   background: var(--bg-input);
   border: 1px solid var(--border);
@@ -1174,15 +1250,30 @@ body[data-edition="amd"] [data-edition="nvidia"] {
   vertical-align: middle;
 }
 
+@keyframes fg-lock-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px); }
+  55% { transform: translateX(2px); }
+  80% { transform: translateX(-1px); }
+}
+
 .seg-btn.locked,
 .seg-btn:disabled {
   position: relative;
   opacity: 0.42;
   cursor: not-allowed;
   pointer-events: auto;
+  transition: opacity 0.16s ease, border-color 0.16s ease;
 }
 
-.seg-btn.locked[data-lock-tip]::after {
+.seg-btn.locked:hover,
+.seg-btn.locked.lock-bump {
+  opacity: 0.62;
+  animation: fg-lock-shake 0.28s ease;
+}
+
+.seg-btn.locked[data-lock-tip]::after,
+.switch.switch-locked[data-lock-tip]::after {
   content: attr(data-lock-tip);
   position: absolute;
   right: 0;
@@ -1207,7 +1298,8 @@ body[data-edition="amd"] [data-edition="nvidia"] {
   z-index: 60;
 }
 
-.seg-btn.locked[data-lock-tip]::before {
+.seg-btn.locked[data-lock-tip]::before,
+.switch.switch-locked[data-lock-tip]::before {
   content: "";
   position: absolute;
   right: 12px;
@@ -1224,7 +1316,9 @@ body[data-edition="amd"] [data-edition="nvidia"] {
 .seg-btn.locked[data-lock-tip]:hover::after,
 .seg-btn.locked[data-lock-tip]:hover::before,
 .seg-btn.locked[data-lock-tip]:focus-visible::after,
-.seg-btn.locked[data-lock-tip]:focus-visible::before {
+.seg-btn.locked[data-lock-tip]:focus-visible::before,
+.switch.switch-locked[data-lock-tip]:hover::after,
+.switch.switch-locked[data-lock-tip]:hover::before {
   opacity: 1;
   transform: translateY(0);
 }

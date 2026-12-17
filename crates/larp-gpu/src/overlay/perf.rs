@@ -228,6 +228,7 @@ mod sampler {
     use std::sync::{Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
+    use super::super::cask::{PerfData, VramData};
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
     use super::{BUSY, COPIED, Ordering, PRESENTS, Size, TOGGLES, session, toggles};
@@ -326,14 +327,7 @@ mod sampler {
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
         }
-        let panel = if cur_size == Size::Small {
-            s.small_panel().fit(COLUMNS)
-        } else {
-            let p = s.panel().fit(s.columns);
-            s.columns = p.columns;
-            p
-        };
-        super::super::show_in_corner(panel);
+        super::super::show_perf_in_corner(s.perf_data(cur_size == Size::Small));
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
@@ -453,11 +447,190 @@ mod sampler {
         }
     }
 
+    fn vram_snapshot(budget: u64, used: u64, target: Option<u64>, shared_raw: [u64; 2]) -> VramData {
+        let a = crate::hostmem::now();
+        let mut parts: Vec<(&str, u64, [u8; 3])> =
+            a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
+        if a.free[Place::Card as usize] > 0 {
+            parts.push((larp_core::i18n::text("perf.heaps_free"), a.free[Place::Card as usize], FREE));
+        }
+        parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
+        let named = a.total(Place::Card);
+        let unnamed = used.saturating_sub(named);
+        let scale = budget.max(used).max(named).max(1);
+        let share = |bytes: u64| (u128::from(bytes) * u128::from(u16::MAX) / u128::from(scale)) as u16;
+        let bar_parts: Vec<(u16, [u8; 3])> =
+            parts.iter().map(|&(_, bytes, c)| (share(bytes), c)).chain([(share(unnamed), UNNAMED)]).collect();
+        if unnamed > 0 {
+            let at = parts.iter().position(|p| p.1 < unnamed).unwrap_or(parts.len());
+            parts.insert(at, (larp_core::i18n::text("perf.unnamed_vram"), unnamed, UNNAMED));
+        }
+        let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
+        parts.retain(|p| p.1 >= ROW_LEAST);
+        if small > 0 {
+            parts.push((larp_core::i18n::text("perf.smaller_pools"), small, OTHER));
+        }
+        let pools = parts.into_iter().map(|(name, bytes, c)| (name.to_owned(), size(bytes), c)).collect();
+        let shared = (shared_raw[1] >= 1 << 29)
+            .then(|| (gb(shared_raw[1]), gb(shared_raw[0]), shared_raw[1] > shared_raw[0]));
+        VramData {
+            used_gb: gb(used),
+            target_gb: target.map(gb),
+            budget_gb: gb(budget),
+            over_budget: used > budget,
+            bar_parts,
+            budget_mark: share(budget),
+            pools,
+            shared,
+        }
+    }
+
     impl Sampler {
+        /// Structured Cask Reserve telemetry snapshot for compact (Small) or full (Medium) F9 HUD.
+        fn perf_data(&self, compact: bool) -> PerfData {
+            let (mut n, mut sum) = (0u32, 0.0f32);
+            for &ms in self.times.iter().rev() {
+                if sum >= RATE_OVER_MS {
+                    break;
+                }
+                (n, sum) = (n + 1, sum + ms);
+            }
+            let (each, _, _, streamline) = super::generation();
+            let cfg_mult = super::configured_fg_mult();
+            let eff_mult = each.max(cfg_mult);
+            let shown = if streamline || (each <= 1 && cfg_mult > 1) {
+                (eff_mult > 1 && n > 0).then(|| (f64::from(n) * 1000.0 / f64::from(sum) * f64::from(eff_mult)) as f32)
+            } else {
+                match (self.presents.front(), self.presents.back()) {
+                    (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
+                        Some(((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64()) as f32)
+                    }
+                    _ => (cfg_mult > 1 && n > 0)
+                        .then(|| (f64::from(n) * 1000.0 / f64::from(sum) * f64::from(cfg_mult)) as f32),
+                }
+            };
+            let (fps, frame_ms) = if n > 0 {
+                (Some(n as f32 * 1000.0 / sum), Some(sum / n as f32))
+            } else {
+                (None, None)
+            };
+            let (ow, oh) = std::env::var("LARP_RESOLUTION")
+                .ok()
+                .and_then(|v| {
+                    let mut it = v.trim().split('x');
+                    Some((it.next()?.parse::<u32>().ok()?, it.next()?.parse::<u32>().ok()?))
+                })
+                .unwrap_or((1920, 1080));
+            let scale = std::env::var("LARP_UPSCALER_SCALE")
+                .ok()
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .filter(|&s| s > 0.1 && s <= 1.0)
+                .unwrap_or(1.0);
+            let round16 = |v: f32| (((v / 16.0).round() as u32) * 16).max(16);
+            let (rw, rh) = (round16(ow as f32 * scale), round16(oh as f32 * scale));
+            let render = Some([rw, rh, ow, oh]);
+
+            let lows = super::frame_lows(self.minute.iter().copied());
+            let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
+            let gpu = (!busy.is_nan()).then_some((busy, if copied.is_nan() { 0.0 } else { copied }));
+            let vram = crate::host::host().and_then(|h| h.video_memory_groups()).map(|g| {
+                let target = crate::cardmem::figures().map(|f| f.target());
+                vram_snapshot(g[0][0], g[0][1], target, [g[1][0], g[1][1]])
+            });
+            let limiter = if let Some(v) = vram.as_ref().filter(|v| v.over_budget) {
+                Some((
+                    format!("VRAM {:.1}/{:.1} GB", v.used_gb, v.budget_gb),
+                    Some("lower Texture detail or DLSS".to_owned()),
+                    true,
+                ))
+            } else if !compact && gpu.is_some_and(|(b, _)| b >= 95.0) {
+                Some(("GPU bound".to_owned(), None, false))
+            } else {
+                None
+            };
+
+            if compact {
+                return PerfData {
+                    compact: true,
+                    fps,
+                    fg_fps: shown,
+                    frame_ms,
+                    render,
+                    bars: Vec::new(),
+                    low1_ms: lows.map(|l| l[0]),
+                    low01_ms: None,
+                    longest_ms: None,
+                    limiter,
+                    gpu,
+                    cpu: None,
+                    ram_gb: 0.0,
+                    vram,
+                    framewarp: Vec::new(),
+                    pipelines_total: 0,
+                    compiling: None,
+                };
+            }
+
+            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
+            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
+            sorted.sort_by(f32::total_cmp);
+            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+            let top = longest.max(1000.0 / 30.0);
+            let bars = self
+                .times
+                .iter()
+                .map(|&ms| (((ms / top * 255.0).clamp(0.0, 255.0) as u8), ms > 1.5 * median))
+                .collect();
+            let ram_gb = gb(crate::host::private_bytes());
+            let mut framewarp = Vec::new();
+            if let Some(fw) = crate::framewarp::overlay_stats() {
+                use crate::framewarp::WarpState;
+                let (val, tone) = match fw.state {
+                    WarpState::MissingDll => ("no latewarp DLL".to_owned(), Tone::Fixed),
+                    WarpState::NgxFailed => ("NGX failed".to_owned(), Tone::Fixed),
+                    WarpState::BlockedByFg => ("paused (FG)".to_owned(), Tone::Dim),
+                    WarpState::FieldRefused => ("field refused".to_owned(), Tone::Fixed),
+                    WarpState::Stretched => ("paused (stretch)".to_owned(), Tone::Dim),
+                    WarpState::CalibratingMouse => ("calibrating".to_owned(), Tone::Dim),
+                    WarpState::Ready => ("ready (BETA)".to_owned(), Tone::Dim),
+                    WarpState::Active => {
+                        if fw.gpu_us > 0 {
+                            (format!("{:.2} deg · {} us", fw.warp_deg, fw.gpu_us), Tone::Value)
+                        } else {
+                            ("active (BETA)".to_owned(), Tone::Value)
+                        }
+                    }
+                };
+                framewarp.push(("Frame Warp".to_owned(), val, tone));
+            }
+            let [made, loaded, making, waiting] = crate::pipeline::host_counts();
+            let compiling = (waiting > 0).then(|| (making, waiting.saturating_sub(making)));
+            PerfData {
+                compact: false,
+                fps,
+                fg_fps: shown,
+                frame_ms,
+                render,
+                bars,
+                low1_ms: lows.map(|l| l[0]),
+                low01_ms: lows.map(|l| l[1]),
+                longest_ms: lows.map(|l| l[2]),
+                limiter,
+                gpu,
+                cpu: None,
+                ram_gb,
+                vram,
+                framewarp,
+                pipelines_total: made + loaded,
+                compiling,
+            }
+        }
+
         /// Ultra-compact 3-row Whiskey F9 HUD using the exact bitmap monospace font:
         /// Row 1: <FPS> (<FG>) fps       <ms> ms
         /// Row 2: Render    <rw>x<rh> > <ow>x<oh>
         /// Row 3: 1% low       <1%> fps   <1%ms> ms
+        #[allow(dead_code)]
         fn small_panel(&self) -> Panel {
             let (mut n, mut sum) = (0u32, 0.0f32);
             for &ms in self.times.iter().rev() {
@@ -522,6 +695,7 @@ mod sampler {
             Panel { columns: COLUMNS, rows }
         }
 
+        #[allow(dead_code)]
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
