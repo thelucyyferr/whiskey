@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey <span class="edition-pill" id="edition-pill">NVIDIA</span></div>
-          <div class="brand-ver" id="brand-ver">v0.7.0</div>
+          <div class="brand-ver" id="brand-ver">v0.7.1</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -895,7 +895,10 @@
                   <label class="switch"><input type="checkbox" id="cfg-ui-half" /><span class="slider"></span></label>
                 </div>
                 <div class="form-row">
-                  <label class="field-label">Shader &amp; RT Profile <button type="button" class="info-btn" data-info="shader_rt_profile">i</button></label>
+                  <div>
+                    <label class="field-label">Shader &amp; RT Profile <button type="button" class="info-btn" data-info="shader_rt_profile">i</button></label>
+                    <small>Balanced is recommended for 6 GB GPUs. Extreme may cause GI, LOD, or foliage shimmer.</small>
+                  </div>
                   <div class="seg-group" data-bind="shader_rt_profile">
                     <button type="button" class="seg-btn" data-val="stock">Stock</button>
                     <button type="button" class="seg-btn" data-val="balanced">Balanced</button>
@@ -971,6 +974,7 @@
                   <label class="field-label">UI Asset Cache (Phone / Pause Fix) <button type="button" class="info-btn" data-info="inflate_cache_mb">i</button></label>
                   <select id="cfg-inflate-mb" class="select-input">
                     <option value="0">0 MB (Disabled)</option>
+                    <option value="64">64 MB (12 GB RAM Slim)</option>
                     <option value="96">96 MB (Light)</option>
                     <option value="128">128 MB (Recommended for 12 GB RAM)</option>
                     <option value="192">192 MB (Fastest UI)</option>
@@ -1017,6 +1021,13 @@
                     <option value="2">2 Workers (Ultra-Low RAM)</option>
                     <option value="4">4 Workers (Recommended w/ Pagefile)</option>
                     <option value="6">6 Workers (16 GB+ RAM)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label class="field-label">XMA Audio Buffer <button type="button" class="info-btn" data-info="xma_audio_buffer_ms">i</button></label>
+                  <select id="cfg-xma-buffer" class="select-input">
+                    <option value="60">60 ms (Recommended · P-Core Pro Audio)</option>
+                    <option value="100">100 ms (4-6 Core Anti-Crackle)</option>
                   </select>
                 </div>
                 <div class="action-row">
@@ -1379,7 +1390,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.7.0</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.7.1</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

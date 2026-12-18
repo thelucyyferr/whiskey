@@ -1,5 +1,27 @@
 # Whiskey Changelog
 
+## v0.7.1 - P-Core Pro Audio, Anti-Flicker Shaders, Proactive 6 GB VRAM & Full LTO
+
+### Audio Hardening & Configurable Buffer
+- **5-Layer XMA Audio Pipeline (`placement.rs`, `audio.rs`):** Moved XMA audio workers from efficiency cores onto fast performance cores (`audio_thread`), opted out of Windows EcoQoS power throttling, elevated threads to `TIME_CRITICAL` with Windows MMCSS `"Pro Audio"` scheduling, scaled to 2 parallel XMA decoders (`XMA_WORKERS = 2`), and added a 60 ms speculative decode-ahead window with non-blocking mixer ring refills.
+- **XMA Audio Buffer Control (`Whiskey Tuning`):** Exposed `60 ms` (Recommended · P-Core Pro Audio) and `100 ms` (4-6 Core Anti-Crackle) via `LARP_AUDIO_BUFFER_MS`.
+- **Tree Tessellation Safety (`settings.rs`):** Marked `tree_tessellation_enabled` as restart-only (`When::Start`) so toggling it mid-session cannot crash the renderer.
+
+### Anti-Flicker Rendering & Profile Clarity
+- **Replaced Pixel Shader `quad_mask` Fallback (`pipeline.rs`):** `quad_translated()` now translates the original shader container with `quad_mask = true` whenever a replaced pixel shader is drawn with a quad sample mask, eliminating alpha-dither/LOD fade flicker on foliage, decals, and clouds.
+- **Profile Guidance:** Added explicit UI notes under **Shader & RT Profile** that `Balanced` is recommended for 6 GB GPUs and `Extreme` may cause GI/LOD/foliage shimmer.
+
+### Proactive 6 GB VRAM & Memory Efficiency
+- **Proactive Guard Threshold (`cardmem.rs`):** When **Streamline VRAM Guard** is active on `< 7 GiB` GPUs, Level 3 streaming pressure now steps in proactively at `budget - 64 MiB` (`90` frames) before hitting the WDDM allocation cliff.
+- **Tighter Small-Tile Packing & 1 Hz Heap Trim (`heaps.rs`):** Shrunk `TINY_TILE_HEAP` from `16 MiB` to `8 MiB` to reduce stranded tile-heap space (~30-60 MB saved on 6 GB cards), and added 1 Hz trimming of idle empty `CardRtTiles` and `CardSlabs`.
+- **Auto-Linked Guard & Safer Defaults:** Enabling `6 GB VRAM Optimization` automatically arms the anti-spill VRAM Guard, and selecting `Full` texture detail on a `<= 6.5 GB` GPU displays an advisory toast.
+- **Slimmer `<=12 GB RAM` Preset:** Tuned default `UI Asset Cache` to `64 MB` and `LARP_DSTORAGE_STAGING_MB` to `48 MB` when `<=12 GB RAM Mode` is active.
+
+### Launcher Diagnostics, Updater & Build Performance
+- **NVIDIA Vertical Sync Check (`System` tab):** Detects driver-forced `Vertical Sync = Force ON` conflicts (`vsyncState.cpp` / `DRS VSync`) in recent `logs\play.log` when Streamline Frame Generation is used.
+- **Clean Auto-Updater (`apply_app_update`):** Syncs `shader-replace\` cleanly (removing orphaned `.dxil`/metadata files from older releases) and updates `SDL3.dll` alongside `larp.exe` and `D3D12\`.
+- **Full LTO Release Build (`Cargo.toml`):** Switched `[profile.release]` to `lto = "fat"` and `codegen-units = 1` for higher hot-path throughput across command prep, DirectStorage, barriers, and audio.
+
 ## v0.7.0 - Cask Reserve HUD, Zero-Freeze Pacing, Water Fix & 6 GB VRAM Anti-Spill
 
 ### Cask Reserve F9 Performance Overlay

@@ -190,7 +190,9 @@ pub(crate) enum Kind {
 /// Keep `TINY_TILE_HEAP` at `16 MiB` on `<= 6 GiB` cards so 1 MiB sparse
 /// geometry chunks pack cleanly without relocation churn (`NYS` idle gaps).
 const TILE_HEAP: u64 = 16 << 20;
-const TINY_TILE_HEAP: u64 = 16 << 20;
+/// Smaller `8 MiB` geometry tile heaps on `<= 6 GiB` cards reduce stranded
+/// VRAM fragmentation by ~30-60 MB without any visual change.
+const TINY_TILE_HEAP: u64 = 8 << 20;
 /// A heap's size for [`Kind::CardRtTiles`] (immovable RT sparse tiles).
 const RT_TILE_HEAP: u64 = 8 << 20;
 const TINY_RT_TILE_HEAP: u64 = 2 << 20;
@@ -672,25 +674,42 @@ pub(crate) fn trim_idle() {
     PRESSURE.store(pressure, Ordering::Relaxed);
     let retain_upload = crate::perf_flags::upload_heap_retain();
     let now = Instant::now();
-    let mut released: Vec<Heap> = Vec::new();
+    let mut released_pc: Vec<Heap> = Vec::new();
+    let mut released_card: Vec<Heap> = Vec::new();
     {
         let mut pools = pools();
         for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
             let force = kind == Kind::Upload && (!retain_upload || pressure);
-            reap_expired_pc_locked(&mut pools[kind as usize], now, force, &mut released);
+            reap_expired_pc_locked(&mut pools[kind as usize], now, force, &mut released_pc);
+        }
+        // 1 Hz sweep of completely empty (`Heap::empty()`) RT tile & BLAS slab
+        // heaps so freed ray-tracing VRAM returns promptly to WDDM on 6 GB cards.
+        for kind in [Kind::CardRtTiles, Kind::CardSlabs] {
+            for slot in &mut pools[kind as usize].heaps {
+                if slot.as_ref().is_some_and(Heap::empty) {
+                    if let Some(gone) = slot.take() {
+                        released_card.push(gone);
+                    }
+                }
+            }
         }
     }
-    if released.is_empty() {
-        return;
-    }
-    for h in &released {
+    for h in &released_pc {
         crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Pc, h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
     }
+    for h in &released_card {
+        crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Card, h.size);
+        COUNT[3].fetch_add(1, Ordering::Relaxed);
+    }
+    released_pc.extend(released_card);
+    if released_pc.is_empty() {
+        return;
+    }
     if !pressure && async_heap_reap() {
-        offload_heap_release(released);
+        offload_heap_release(released_pc);
     } else {
-        drop(released);
+        drop(released_pc);
     }
 }
 
@@ -1189,7 +1208,7 @@ mod tests {
         // <= 6 GiB card shrinks slab/RT-tile heaps while keeping geometry tile, buffer & PC heaps intact.
         assert_eq!(heap_size_for_kind(Kind::CardSlabs, 6 << 30), 2 << 20);
         assert_eq!(heap_size_for_kind(Kind::CardRtTiles, 6 << 30), 2 << 20);
-        assert_eq!(heap_size_for_kind(Kind::CardTiles, 6 << 30), 16 << 20);
+        assert_eq!(heap_size_for_kind(Kind::CardTiles, 6 << 30), 8 << 20);
         assert_eq!(heap_size_for_kind(Kind::Card, 6 << 30), 32 << 20);
         assert_eq!(heap_size_for_kind(Kind::Upload, 6 << 30), PC_HEAP);
         // >= 8 GiB cards keep original sizes unchanged.

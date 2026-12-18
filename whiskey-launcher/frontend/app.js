@@ -333,7 +333,7 @@ const INFO_DOCS = {
   },
   shader_rt_profile: {
     title: "Shader & RT Profile",
-    body: "Stock uses vanilla RT; Balanced enables safe Tier-A trims; Extreme aggressively halves RT cost for maximum FPS.",
+    body: "Stock uses vanilla RT; Balanced enables safe Tier-A trims without LOD/GI compromises; Extreme aggressively cuts RT & GI cadence for maximum FPS (may cause GI, LOD, foliage, or specular shimmer).",
     rec: "Recommended: Balanced for 6 GB VRAM.",
   },
   vol_raymarch_low: {
@@ -353,18 +353,23 @@ const INFO_DOCS = {
   },
   whiskey_low_ram_12gb: {
     title: "Whiskey ≤12 GB RAM Mode",
-    body: "Caps pipeline compile workers to 2, quietly trims NVIDIA DXCache, and bounds dstorage staging to protect 12 GB RAM systems.",
+    body: "Caps pipeline compile workers, quietly trims NVIDIA DXCache, and caps dstorage staging to 48 MB to protect 12 GB RAM systems.",
     rec: "Recommended: On for ≤12 GB RAM.",
   },
   inflate_cache_mb: {
     title: "UI Asset Cache (Phone / Pause Fix)",
     body: "Keeps decoded zlib UI assets in RAM so opening the Phone and Pause Menu doesn't stall reading from SSD.",
-    rec: "Recommended: 128 MB on 12 GB RAM.",
+    rec: "Recommended: 64 MB on 12 GB RAM.",
   },
   kept_mips_mb: {
     title: "Kept Mips VRAM Cap",
     body: "Limits how much VRAM is used by kept texture mips so the GPU stays under budget.",
     rec: "Recommended: 128 MB on 6 GB VRAM.",
+  },
+  xma_audio_buffer_ms: {
+    title: "XMA Audio Buffer",
+    body: "Controls XMA audio decode-ahead ring buffer latency. 60 ms runs on P-cores with Windows Pro Audio (MMCSS); raise to 100 ms only on older 4-6 core CPUs if NPC/radio audio crackles.",
+    rec: "Recommended: 60 ms.",
   },
   stream_budget: {
     title: "Stream Pool Budget",
@@ -524,6 +529,7 @@ function populateForm() {
   setVal("cfg-stream-budget", cfg.stream_budget || "Auto");
   setVal("cfg-dstorage-cache", cfg.dstorage_cache_gb || "Auto");
   setVal("cfg-pipeline-workers", cfg.pipeline_workers || "Auto");
+  setVal("cfg-xma-buffer", cfg.xma_audio_buffer_ms || "60");
 
   // Advanced
   setChk("cfg-no-tearing", cfg.no_tearing);
@@ -1086,7 +1092,7 @@ const INFO_DOCS_ID = {
   },
   shader_rt_profile: {
     title: "Profil Shader & RT",
-    body: "Stock memakai RT bawaan; Balanced memakai optimasi Tier-A aman; Extreme memangkas beban RT maksimal untuk FPS tertinggi.",
+    body: "Stock memakai RT bawaan; Balanced memakai optimasi Tier-A aman tanpa memangkas GI/LOD; Extreme memangkas beban RT & GI maksimal untuk FPS tertinggi (bisa memicu shimmer/kedip GI, daun, atau specular).",
     rec: "Rekomendasi: Balanced untuk 6 GB VRAM.",
   },
   vol_raymarch_low: {
@@ -1106,18 +1112,23 @@ const INFO_DOCS_ID = {
   },
   whiskey_low_ram_12gb: {
     title: "Mode Whiskey ≤12 GB RAM",
-    body: "Membatasi worker compile, memangkas DXCache NVIDIA, dan menyeimbangkan DirectStorage untuk laptop RAM 12 GB.",
+    body: "Membatasi worker compile, memangkas DXCache NVIDIA, dan membatasi DirectStorage staging ke 48 MB untuk laptop RAM 12 GB.",
     rec: "Rekomendasi: On untuk RAM ≤12 GB.",
   },
   inflate_cache_mb: {
     title: "Cache Aset UI (Fix Lag HP / Pause)",
     body: "Menyimpan aset UI zlib di RAM agar buka HP, Map, dan Pause Menu tidak lemot baca SSD.",
-    rec: "Rekomendasi: 128 MB pada RAM 12 GB.",
+    rec: "Rekomendasi: 64 MB pada RAM 12 GB.",
   },
   kept_mips_mb: {
     title: "Batas VRAM Kept Mips",
     body: "Membatasi porsi VRAM untuk cache mip tekstur agar GPU tetap lega.",
     rec: "Rekomendasi: 128 MB pada 6 GB VRAM.",
+  },
+  xma_audio_buffer_ms: {
+    title: "Buffer Audio XMA",
+    body: "Mengatur jendela decode-ahead audio XMA. Default 60 ms berjalan di P-core dengan Windows Pro Audio (MMCSS); naikkan ke 100 ms di CPU 4-6 core lawas jika suara NPC/radio masih brebet.",
+    rec: "Rekomendasi: 60 ms.",
   },
   stream_budget: {
     title: "Batas Stream Pool",
@@ -1858,11 +1869,12 @@ function computeRecommendedProfile(info) {
         streamline_vram_guard: true,
         async_heap_reap: true,
         dstorage_burst: true,
-        inflate_cache_mb: isLowRam ? "128" : "192",
+        inflate_cache_mb: isLowRam ? "64" : "192",
         kept_mips_mb: "128",
         stream_budget: "Auto",
         dstorage_cache_gb: dsCache,
         pipeline_workers: pipeWorkers,
+        xma_audio_buffer_ms: "60",
         controls_mode: "auto",
         prompts: "auto",
       },
@@ -2217,8 +2229,10 @@ async function runSystemFix(action) {
     cfg.vol_raymarch_low = true;
     cfg.alpha_trans_low = true;
     cfg.rt_fast_trace = true;
-    cfg.inflate_cache_mb = "128";
+    cfg.inflate_cache_mb = "64";
     cfg.kept_mips_mb = "128";
+    cfg.streamline_vram_guard = true;
+    cfg.xma_audio_buffer_ms = "60";
     populateForm();
     await persistConfig();
     showToast("Applied Whiskey 6 GB VRAM & 12 GB RAM recommended settings");
@@ -2935,6 +2949,17 @@ async function init() {
               : "Input & Button Prompts set to Auto (switches live between KB, Xbox & PS)"
           );
         }
+        if (key === "texture_detail" && btn.dataset.val === "full") {
+          const vramGb = Number(lastSysInfo?.gpu_vram_gb || 0);
+          if (vramGb > 0 && vramGb <= 6.5) {
+            showToast(
+              cfg.ui_lang === "id"
+                ? "GPU 6 GB terdeteksi: '1 level down' disarankan agar VRAM tidak bocor & tekstur tidak flicker"
+                : "6 GB GPU detected: '1 level down' is recommended to avoid VRAM spill & texture flicker",
+              4200
+            );
+          }
+        }
         syncSegGroups();
         applyAppearance();
         await persistConfig();
@@ -2982,6 +3007,15 @@ async function init() {
   bindVal("cfg-resolution", "resolution", "play-res");
   bindChk("play-6gb", "optimize_6gb_vram", "cfg-6gb");
   bindChk("cfg-6gb", "optimize_6gb_vram", "play-6gb");
+  for (const id6gb of ["play-6gb", "cfg-6gb"]) {
+    document.getElementById(id6gb)?.addEventListener("change", async (e) => {
+      if (e.target.checked && !cfg.streamline_vram_guard) {
+        cfg.streamline_vram_guard = true;
+        setChk("cfg-sl-vram-guard", true);
+        await persistConfig();
+      }
+    });
+  }
   bindChk("play-12gb", "whiskey_low_ram_12gb", "cfg-12gb");
   bindChk("cfg-12gb", "whiskey_low_ram_12gb", "play-12gb");
   bindChk("play-skip-intro", "skip_intro", "cfg-skip-intro");
@@ -3100,6 +3134,7 @@ async function init() {
   bindVal("cfg-stream-budget", "stream_budget");
   bindVal("cfg-dstorage-cache", "dstorage_cache_gb");
   bindVal("cfg-pipeline-workers", "pipeline_workers");
+  bindVal("cfg-xma-buffer", "xma_audio_buffer_ms");
 
   bindChk("cfg-no-tearing", "no_tearing");
   bindVal("cfg-extra", "extra_switches");

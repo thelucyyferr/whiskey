@@ -277,6 +277,8 @@ struct WhiskeyConfig {
     dstorage_cache_gb: String,
     #[serde(default = "default_pipeline_workers")]
     pipeline_workers: String,
+    #[serde(default = "default_xma_audio_buffer")]
+    xma_audio_buffer_ms: String,
     #[serde(default)]
     keep_drawn_pipelines: bool,
     #[serde(default)]
@@ -319,6 +321,7 @@ struct WhiskeyConfig {
 
 fn default_dstorage_cache() -> String { "Auto".into() }
 fn default_pipeline_workers() -> String { "Auto".into() }
+fn default_xma_audio_buffer() -> String { "60".into() }
 fn default_frame_warp_reach() -> String { "1.9".into() }
 fn default_frame_warp_edge_pad() -> String { "auto".into() }
 fn default_density_100() -> String { "100%".into() }
@@ -402,6 +405,7 @@ impl Default for WhiskeyConfig {
             submit_ahead: false,
             dstorage_cache_gb: "Auto".into(),
             pipeline_workers: "Auto".into(),
+            xma_audio_buffer_ms: "60".into(),
             keep_drawn_pipelines: false,
             rt_efficiency: false,
             anti_freeze_wait: false,
@@ -991,6 +995,25 @@ if (Test-Path '{larp_esc}') {{
             Some("Set 1024 MiB (Admin)".into())
         },
     });
+
+    if EDITION == "nvidia" {
+        let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
+        let vsync_forced = fs::read_to_string(&log_path)
+            .map(|s| s.contains("vsyncState.cpp") || s.contains("DRS VSync"))
+            .unwrap_or(false);
+        checks.push(SystemCheckItem {
+            id: "nv_vsync".into(),
+            title: "NVIDIA Vertical Sync (Streamline FG)".into(),
+            status: if vsync_forced { "warn" } else { "ok" }.into(),
+            detail: if vsync_forced {
+                "Detected NVIDIA Control Panel Vertical Sync = Force ON in recent play.log (causes vsyncState.cpp spam & Reflex stutter with Streamline FG). Set Vertical Sync to 'Use the 3D application setting' in NVIDIA Control Panel -> Manage 3D Settings for larp.exe.".into()
+            } else {
+                "No driver-forced VSync conflict detected in recent logs (keep NVIDIA Control Panel Vertical Sync on 'Use the 3D application setting' for Frame Generation).".into()
+            },
+            fix_action: None,
+            fix_label: None,
+        });
+    }
 
     checks.push(SystemCheckItem {
         id: "dev_mode".into(),
@@ -1809,7 +1832,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.anti_freeze_wait {
         cmd.env("LARP_PIPELINE_WAIT_MS", "16");
     }
-    if cfg.streamline_vram_guard {
+    if cfg.streamline_vram_guard || cfg.optimize_6gb_vram {
         cmd.env("LARP_STREAMLINE_VRAM_GUARD", "1");
     }
     if cfg.async_heap_reap {
@@ -1841,6 +1864,9 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         }
     }
     cmd.env("LARP_XMA_PRIORITY", "1");
+    if matches!(cfg.xma_audio_buffer_ms.trim(), "60" | "100") {
+        cmd.env("LARP_AUDIO_BUFFER_MS", cfg.xma_audio_buffer_ms.trim());
+    }
     cmd.env("LARP_TITLE_WATCHDOG", "0");
     cmd.env("LARP_SEND_AS_PREPARED", "0");
     cmd.env("LARP_HOST_FLOAT", "1");
@@ -1880,7 +1906,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.whiskey_low_ram_12gb {
         cmd.env("LARP_WHISKEY_LOW_RAM", "1");
         cmd.env("LARP_DRIVER_CACHE_QUIET", "1");
-        cmd.env("LARP_DSTORAGE_STAGING_MB", "64");
+        cmd.env("LARP_DSTORAGE_STAGING_MB", "48");
         cmd.env("LARP_DSTORAGE_WORKERS", "4");
         if cfg.dstorage_cache_gb == "Auto" {
             cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
@@ -4180,14 +4206,33 @@ try {{
         }}
       }}
     }}
+    $newSdl = Get-ChildItem -Path $tmpDir -Recurse -Filter 'SDL3.dll' | Select-Object -First 1
+    if ($newSdl -and '{exe_dir}') {{
+      $rootSdl = Join-Path '{exe_dir}' 'SDL3.dll'
+      for ($i = 0; $i -lt 6; $i++) {{
+        try {{ Copy-Item -Force $newSdl.FullName $rootSdl; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+      }}
+      $legacyLarpBinForSdl = Join-Path (Join-Path '{exe_dir}' 'bin') 'larp.exe'
+      if (Test-Path $legacyLarpBinForSdl) {{
+        $legacySdl = Join-Path (Join-Path '{exe_dir}' 'bin') 'SDL3.dll'
+        for ($i = 0; $i -lt 6; $i++) {{
+          try {{ Copy-Item -Force $newSdl.FullName $legacySdl; break }} catch {{ Start-Sleep -Milliseconds 600 }}
+        }}
+      }}
+    }}
     $newSr = Get-ChildItem -Path $tmpDir -Recurse -Directory -Filter 'shader-replace' | Select-Object -First 1
     if ($newSr -and '{exe_dir}') {{
-      $dstSr = Join-Path '{exe_dir}' 'shader-replace'
-      New-Item -ItemType Directory -Force -Path $dstSr | Out-Null
-      Copy-Item -Path (Join-Path $newSr.FullName '*') -Destination $dstSr -Recurse -Force -ErrorAction SilentlyContinue
-      $legacySr = Join-Path (Join-Path '{exe_dir}' 'bin') 'shader-replace'
-      if (Test-Path $legacySr) {{
-        Copy-Item -Path (Join-Path $newSr.FullName '*') -Destination $legacySr -Recurse -Force -ErrorAction SilentlyContinue
+      $srExts = @('.dxil', '.interface', '.views', '.cbvs', '.srvs', '.tsrvs', '.tuavs')
+      foreach ($srTarget in @((Join-Path '{exe_dir}' 'shader-replace'), (Join-Path (Join-Path '{exe_dir}' 'bin') 'shader-replace'))) {{
+        if ($srTarget -like '*\bin\shader-replace' -and -not (Test-Path $srTarget)) {{ continue }}
+        New-Item -ItemType Directory -Force -Path $srTarget | Out-Null
+        Get-ChildItem -Path $srTarget -Recurse -File -ErrorAction SilentlyContinue | Where-Object {{ $srExts -contains $_.Extension.ToLowerInvariant() }} | ForEach-Object {{
+          $rel = $_.FullName.Substring($srTarget.Length).TrimStart('\')
+          if (-not (Test-Path (Join-Path $newSr.FullName $rel))) {{
+            Remove-Item -Force $_.FullName -ErrorAction SilentlyContinue
+          }}
+        }}
+        Copy-Item -Path (Join-Path $newSr.FullName '*') -Destination $srTarget -Recurse -Force -ErrorAction SilentlyContinue
       }}
     }}
     $newD3d = Get-ChildItem -Path $tmpDir -Recurse -Directory -Filter 'D3D12' | Select-Object -First 1

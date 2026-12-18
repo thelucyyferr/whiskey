@@ -425,23 +425,24 @@ impl Shader {
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
-    /// (`larp_shader::emit::translate_quad_masked`). None for other stages, for
-    /// a program that does not translate, and for one whose code is a
-    /// replacement's (a replacement has no variant): its draws with a quad
-    /// sample mask are drawn whole. Each is said once.
+    /// (`larp_shader::emit::translate_quad_masked`). If the base shader came
+    /// from `shader-replace`, we still translate the original title container
+    /// with `quad_mask = true` for quad-masked draws so dithered LOD fades,
+    /// foliage, clouds, and decals never flicker from being drawn whole while
+    /// non-masked draws continue using the fast replacement `.dxil`.
     pub(crate) fn quad_translated(&self) -> Option<&Translated> {
         timed(
             &self.quad,
             || {
-                if self.stage != "pixel" || self.translated()?.replaced {
-                    if self.stage == "pixel" {
-                        tracing::warn!(
-                            hash = %self.hash,
-                            "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
-                             mask are drawn whole"
-                        );
-                    }
+                if self.stage != "pixel" {
                     return None;
+                }
+                let replaced = self.translated()?.replaced;
+                if replaced {
+                    tracing::debug!(
+                        hash = %self.hash,
+                        "quad mask variant: translating original container for replaced pixel program"
+                    );
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
                 let done = translate(&self.container, true, false);

@@ -348,6 +348,12 @@ const CARD_OVER_MOST: u32 = 2;
 /// level 4 stays strictly refusal-only).
 const CARD_HARD_OVER_MOST: u32 = 3;
 const HARD_OVER_ESCALATE_FRAMES: u32 = 300;
+/// Faster proactive Level 3 escalation (~3-4 s) on `< 7 GiB` cards when
+/// `LARP_STREAMLINE_VRAM_GUARD=1` is active so VRAM brakes before WDDM paging.
+const HARD_OVER_ESCALATE_FRAMES_GUARD: u32 = 90;
+/// Proactive guard trigger headroom below budget (`64 MiB`, i.e. ~`5088 MB` on
+/// a `5152 MB` 6 GB card) so Level 3 engages before hitting the WDDM cliff.
+const PROACTIVE_GUARD_MARGIN: u64 = 64 << 20;
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 450;
 /// Fast recovery from emergency levels (`> CARD_OVER_MOST`) once refusals
@@ -395,6 +401,10 @@ impl Pressure {
 
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
+        self.step_with(s, HARD_OVER_ESCALATE_FRAMES)
+    }
+
+    pub(crate) fn step_with(&mut self, s: Sample, hard_over_frames: u32) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
         // The card past its target raises only to CARD_OVER_MOST and holds
         // there: much of its use is no streamed texture's (the runtime's,
@@ -424,7 +434,7 @@ impl Pressure {
         if self.level == CARD_OVER_MOST && s.card_hard_over {
             self.calm = 0;
             self.hard_over += 1;
-            if self.hard_over >= HARD_OVER_ESCALATE_FRAMES {
+            if self.hard_over >= hard_over_frames {
                 self.hard_over = 0;
                 self.level = CARD_HARD_OVER_MOST;
                 self.card_escalated = true;
@@ -492,16 +502,26 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let (card_over, card_hard_over) = figures().map_or((false, false), |f| {
+    let (card_over, card_hard_over, hard_over_frames) = figures().map_or((false, false, HARD_OVER_ESCALATE_FRAMES), |f| {
         let over = effective_used(f) > f.target();
-        let hard = f.budget < SHARE_UNDER && fg_active() && f.used > f.budget.saturating_add(HARD_GUARD);
-        (over, hard)
+        let proactive_6gb = streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER;
+        let hard = if proactive_6gb {
+            f.used > f.budget.saturating_sub(PROACTIVE_GUARD_MARGIN)
+        } else {
+            f.budget < SHARE_UNDER && fg_active() && f.used > f.budget.saturating_add(HARD_GUARD)
+        };
+        let frames = if proactive_6gb {
+            HARD_OVER_ESCALATE_FRAMES_GUARD
+        } else {
+            HARD_OVER_ESCALATE_FRAMES
+        };
+        (over, hard, frames)
     });
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
-    if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_hard_over }) {
+    if let Some(level) = p.step_with(Sample { refused, pool_milli, card_over, card_hard_over }, hard_over_frames) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
