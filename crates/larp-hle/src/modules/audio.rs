@@ -20,7 +20,7 @@ use std::alloc::Layout;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::c_void;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
@@ -973,7 +973,7 @@ impl Xma {
         });
         slot.state.store(SLOT_ACTIVE, Ordering::Release);
         drop(voice);
-        wake_decoder();
+        wake_decoder_slot(index);
     }
 
     fn disable(&self, index: u32) {
@@ -1015,35 +1015,56 @@ impl Xma {
         };
         // Only short context snapshots/updates share this lock. The
         // decoder never holds it over decoding or copying output samples.
-        let mut taken = lock(&self.slots[index as usize].ring);
+        let slot = &self.slots[index as usize];
+        let mut taken = lock(&slot.ring);
         let size = context.field(0, 22, 5).max(1);
         // The count is the title's: reduced first, so the sum stays small.
         let read = (context.field(9, 0, 5) + blocks % size) % size;
         context.set_field(9, 0, 5, read);
         if blocks > 0 {
             context.set_field(1, 31, 1, 1);
+            // Opportunistic non-blocking refill: if the XMA worker already
+            // decoded PCM lead ahead, publish freed ring blocks immediately
+            // without waiting for a worker wake-up.
+            if xma_lead_ms() != 0
+                && let Ok(mut voice) = slot.voice.try_lock()
+                && let Some(voice) = &mut *voice
+            {
+                let channels = context.snapshot(&taken).channels();
+                while context.field(1, 31, 1) != 0 && publish_buffered_locked(context, size, channels, voice) {}
+            }
         }
         taken.blocks += blocks as usize;
         taken.takes += 1;
         taken.partial_takes += u32::from(blocks < size);
         drop(taken);
-        wake_decoder();
+        wake_decoder_slot(index);
     }
 
-    /// Fill enabled contexts one block per round, releasing the voice's
-    /// lock between blocks. Reuse the worker's list between passes.
+    #[cfg(test)]
     fn pump(&self, busy: &mut Vec<u32>) {
+        self.pump_partition(busy, 0, 1);
+    }
+
+    /// Fill this worker's enabled contexts one block per round (partitioned by
+    /// `index % workers`), releasing the voice lock between blocks. Returns
+    /// how many contexts were active in this partition.
+    fn pump_partition(&self, busy: &mut Vec<u32>, worker: usize, workers: usize) -> u32 {
         if self.array == 0 {
-            return;
+            return 0;
         }
         let start = Instant::now();
         busy.clear();
         busy.extend((0..self.slots.len() as u32).filter(|&i| {
-            self.slots[i as usize].state.load(Ordering::Acquire) != SLOT_INACTIVE
+            (i as usize % workers == worker)
+                && self.slots[i as usize].state.load(Ordering::Acquire) != SLOT_INACTIVE
         }));
-        let mut active = 0;
+        let lead_ms = xma_lead_ms();
+        let mut active = 0u32;
         let mut first = true;
-        while !busy.is_empty() {
+        let mut rounds = 0u32;
+        while !busy.is_empty() && (lead_ms == 0 || rounds < 64) {
+            rounds += 1;
             busy.retain(|&index| {
                 let Some(context) = self.context(index) else {
                     return false;
@@ -1078,23 +1099,97 @@ impl Xma {
         }
         let took = start.elapsed();
         if took.as_millis() >= 4 {
-            tracing::debug!(active, ms = took.as_millis(), "slow XMA decoding pass");
+            tracing::debug!(worker, active, ms = took.as_millis(), "slow XMA decoding pass");
         }
+        active
     }
 }
 
-/// Decode and publish at most one output block. The mixer can advance its
-/// read position throughout decoding; shared words are read from a snapshot.
+/// Decode-ahead PCM buffer lead in milliseconds (`LARP_AUDIO_BUFFER_MS`,
+/// default `60 ms`, `0` disables). Keeps buffered PCM ready for instant
+/// mixer refills so transient CPU/DirectStorage spikes never crackle voices.
+fn xma_lead_ms() -> u32 {
+    static LEAD: OnceLock<u32> = OnceLock::new();
+    *LEAD.get_or_init(|| {
+        std::env::var("LARP_AUDIO_BUFFER_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(60, |ms| ms.min(500))
+    })
+}
+
+/// Copies one complete (or ended-tail) block from `voice.pcm` into the output
+/// ring and advances the write pointer while the caller already holds `ring`.
+fn publish_buffered_locked(context: Context, size: u32, channels: usize, voice: &mut Voice) -> bool {
+    if voice.pcm.is_empty() || (voice.pcm.len() < SAMPLES_PER_BLOCK && !voice.ended) {
+        return false;
+    }
+    let write = context.field(0, 27, 5) % size;
+    let address = context.get(7) as usize + write as usize * BLOCK_BYTES;
+    let Some(out) = heap_bytes(address as u32, BLOCK_BYTES) else {
+        return false;
+    };
+    let take = voice.pcm.len().min(SAMPLES_PER_BLOCK);
+    let (s0, s1) = voice.pcm.as_slices();
+    let n0 = take.min(s0.len());
+    let n1 = take - n0;
+    let dst = out.as_chunks_mut::<2>().0;
+    let mut peak = voice.trace.peak;
+    for (dst_pair, &sample) in dst[..n0].iter_mut().zip(&s0[..n0]) {
+        peak = peak.max(sample.saturating_abs());
+        *dst_pair = sample.to_le_bytes();
+    }
+    for (dst_pair, &sample) in dst[n0..n0 + n1].iter_mut().zip(&s1[..n1]) {
+        peak = peak.max(sample.saturating_abs());
+        *dst_pair = sample.to_le_bytes();
+    }
+    if take < SAMPLES_PER_BLOCK {
+        dst[take..].fill([0, 0]);
+    }
+    voice.trace.peak = peak;
+    voice.pcm.drain(..take);
+    voice.trace.produced += SAMPLES_PER_BLOCK / channels;
+    let next_write = (write + 1) % size;
+    context.set_field(0, 27, 5, next_write);
+    if next_write == context.field(9, 0, 5) % size {
+        context.set_field(1, 31, 1, 0);
+    }
+    true
+}
+
+/// Decode and publish at most one output block (plus bounded decode-ahead
+/// lead into `voice.pcm` when the ring is already full). The mixer can advance
+/// its read position throughout decoding; shared words are read from a snapshot.
 fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
     let mut decoding = DecoderContext::new(context, ring);
     let size = decoding.field(0, 22, 5);
-    if size == 0 || decoding.field(1, 31, 1) == 0 {
+    if size == 0 {
         return false;
+    }
+    let writable = decoding.field(1, 31, 1) != 0;
+    if !writable {
+        let lead_ms = xma_lead_ms();
+        if lead_ms == 0 {
+            return false;
+        }
+        // Output ring is full: pre-decode up to 2 frames ahead toward `lead_ms`
+        // (using 48 kHz upper bound) so the mixer can refill instantly on read.
+        // Speculative decode-ahead never marks `voice.ended` / `INPUT_INVALID`
+        // early so the title has the full ring+lead window to refill inputs.
+        let want = 48_000usize * lead_ms as usize / 1000 * decoding.channels();
+        let mut decoded_any = false;
+        for _ in 0..2 {
+            if voice.pcm.len() >= want || !decode(&mut decoding, voice, true) {
+                break;
+            }
+            decoded_any = true;
+        }
+        return decoded_any;
     }
     // Preserve complete-block publication and the bounded empty-step guard
     // for skipped frames, input boundaries and malformed looping streams.
     for _ in 0..8 {
-        if voice.pcm.len() >= SAMPLES_PER_BLOCK || !decode(&mut decoding, voice) {
+        if voice.pcm.len() >= SAMPLES_PER_BLOCK || !decode(&mut decoding, voice, false) {
             break;
         }
     }
@@ -1145,8 +1240,10 @@ fn publish(context: Context, size: u32, write: u32, ring: &Mutex<Taken>) {
 }
 
 /// Decodes the next frame of the current input into `voice.pcm`; false
-/// when there is nothing left to decode.
-fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
+/// when there is nothing left to decode. When `speculative` is true (ring is
+/// full, building decode-ahead lead), running out of input simply stops
+/// early without prematurely flushing or setting `INPUT_INVALID`.
+fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice, speculative: bool) -> bool {
     let valid = context.field(0, 20, 2);
     if voice.ended {
         // The title can refill either input while the context stays enabled.
@@ -1164,6 +1261,9 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
     let mut current = context.field(4, 31, 1);
     if valid & (1 << current) == 0 {
         if valid & (1 << (1 - current)) == 0 {
+            if speculative {
+                return false;
+            }
             // Out of input: what the decoder carries goes to the overlap
             // buffer for the context after this one (the decoder keeps it
             // too, should the title refill this one); without a buffer, the
@@ -1338,59 +1438,64 @@ fn voice_log(xma: &Xma) {
     }
 }
 
-/// Starts the decoding thread on the first enabled voice, and has it fill
-/// rings now: a voice just enabled or read from. The thread runs at
-/// `LARP_XMA_PRIORITY=<-2..2>` (not given: above normal). The GPU's
-/// helper and submission threads run above normal too
-/// (`LARP_HELPER_PRIORITY=1`), and on a CPU of 8 cores their ten-odd
-/// threads starved the decoder: a voice's output ring ran dry under a
-/// submission's load and the audio lagged and stuttered (#1970). At the
-/// helpers' level it takes its turn again; a user of many cores who
-/// rather keeps the decoder out of the way of everything sets 0. If the
-/// thread does not start, the log says so and there is nothing to wake.
-fn wake_decoder() {
-    static DECODER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
-    static PARKED: AtomicBool = AtomicBool::new(false);
-    static DIRTY: AtomicBool = AtomicBool::new(false);
-    let Some(thread) = DECODER.get_or_init(|| {
-        let priority = std::env::var("LARP_XMA_PRIORITY")
-            .ok()
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .map_or(1, |p| p.clamp(-2, 2));
-        tracing::info!(priority, "XMA decoder: thread (LARP_XMA_PRIORITY)");
-        decoder_thread(std::thread::Builder::new()
-            .name("larp XMA decoder".into())
-            .spawn(move || {
-                crate::modules::placement::slow_thread();
-                #[cfg(windows)]
-                if priority != 0 {
-                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-                    // SAFETY: this thread's own priority.
-                    unsafe { SetThreadPriority(GetCurrentThread(), priority) };
-                }
-                let mut busy = Vec::new();
-                loop {
-                    DIRTY.store(false, Ordering::SeqCst);
-                    #[cfg(feature = "diagnostics")]
-                    voice_log(&xma());
-                    xma().pump(&mut busy);
-                    if DIRTY.load(Ordering::Acquire) {
-                        continue;
-                    }
-                    PARKED.store(true, Ordering::SeqCst);
-                    if !DIRTY.load(Ordering::SeqCst) {
-                        // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
-                        std::thread::park_timeout(std::time::Duration::from_millis(2));
-                    }
-                    PARKED.store(false, Ordering::Release);
-                }
-            }))
-    }) else {
-        return;
-    };
-    DIRTY.store(true, Ordering::SeqCst);
-    if PARKED.load(Ordering::SeqCst) && PARKED.swap(false, Ordering::AcqRel) {
-        thread.unpark();
+const XMA_WORKERS: usize = 2;
+
+/// Starts 2 parallel XMA decoding workers on the first enabled voice and
+/// wakes the worker owning `index` (`index % workers`). Each worker runs on
+/// the fast/P-core pool with EcoQoS power throttling disabled,
+/// `THREAD_PRIORITY_TIME_CRITICAL` (unless opted out via `LARP_XMA_PRIORITY=0`),
+/// and Windows MMCSS `"Pro Audio"` scheduling so dense city DirectStorage
+/// bursts on E-cores can never starve NPC voices.
+fn wake_decoder_slot(index: u32) {
+    static DECODERS: OnceLock<Vec<std::thread::Thread>> = OnceLock::new();
+    let threads = DECODERS.get_or_init(|| {
+        let raw_prio = std::env::var("LARP_XMA_PRIORITY").ok();
+        let opt_out = raw_prio
+            .as_deref()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        #[cfg(windows)]
+        let priority = if opt_out {
+            None
+        } else {
+            Some(windows_sys::Win32::System::Threading::THREAD_PRIORITY_TIME_CRITICAL)
+        };
+        #[cfg(not(windows))]
+        let priority = None;
+        let mmcss = !opt_out;
+        tracing::info!(
+            workers = XMA_WORKERS,
+            lead_ms = xma_lead_ms(),
+            time_critical = priority.is_some(),
+            mmcss,
+            "XMA decoder: starting parallel P-core workers (LARP_XMA_PRIORITY, LARP_AUDIO_BUFFER_MS)"
+        );
+        let mut spawned_threads = Vec::with_capacity(XMA_WORKERS);
+        for _ in 0..XMA_WORKERS {
+            let worker = spawned_threads.len();
+            let handle = decoder_thread(
+                std::thread::Builder::new()
+                    .name(format!("larp XMA decoder {worker}"))
+                    .spawn(move || {
+                        let workers = DECODERS.wait().len();
+                        let _audio = crate::modules::placement::audio_thread(priority, "XMA", mmcss);
+                        let mut busy = Vec::new();
+                        loop {
+                            let active = xma().pump_partition(&mut busy, worker, workers);
+                            // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
+                            // Idle workers rest longer (20 ms) when no voice is active.
+                            let rest_ms = if active == 0 { 20 } else { 2 };
+                            std::thread::park_timeout(std::time::Duration::from_millis(rest_ms));
+                        }
+                    }),
+            );
+            if let Some(t) = handle {
+                spawned_threads.push(t);
+            }
+        }
+        spawned_threads
+    });
+    if !threads.is_empty() {
+        threads[index as usize % threads.len()].unpark();
     }
 }
 
@@ -2371,7 +2476,7 @@ mod tests {
         let ring = Mutex::new(Taken::default());
         let mut decoding = DecoderContext::new(context, &ring);
         for _ in 0..32 {
-            if !decode(&mut decoding, &mut voice) || voice.ended {
+            if !decode(&mut decoding, &mut voice, false) || voice.ended {
                 break;
             }
         }
@@ -2531,7 +2636,7 @@ mod tests {
         let mut decoding = DecoderContext::new(context, &ring);
         let mut step = |expect_next: u32| {
             let before = voice.pcm.len();
-            assert!(decode(&mut decoding, &mut voice));
+            assert!(decode(&mut decoding, &mut voice, false));
             assert_eq!(context.field(2, 0, 26), expect_next);
             voice.pcm.len() - before
         };

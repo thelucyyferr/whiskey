@@ -293,8 +293,8 @@ fn slow_to() -> Option<usize> {
         }
         tracing::info!(
             slow = listed(slow as u64),
-            "thread placement: background workers (dstorage, XMA, texture/mip/reaper/pipeline helpers) \
-             are steered to efficiency cores so P-core recording threads run uncontended"
+            "thread placement: background workers (dstorage, texture/mip/reaper/pipeline helpers) \
+             are steered to efficiency cores so P-core recording & audio threads run uncontended"
         );
         Some(slow)
     })
@@ -389,6 +389,99 @@ pub fn slow_thread() {
     let Some(mask) = slow_to() else { return };
     let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     let _ = set(current_thread(), mask);
+}
+
+#[cfg(windows)]
+fn disable_thread_power_throttling(thread: *mut c_void) -> bool {
+    use windows_sys::Win32::System::Threading::{
+        SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
+    };
+    let keep = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: the host borrows the thread handle and typed state only for this call.
+    unsafe {
+        SetThreadInformation(
+            thread,
+            ThreadPowerThrottling,
+            (&raw const keep).cast(),
+            std::mem::size_of_val(&keep) as u32,
+        ) != 0
+    }
+}
+
+/// RAII guard for a Windows MMCSS `"Pro Audio"` thread registration.
+pub(crate) struct ProAudio {
+    handle: *mut c_void,
+    revert: unsafe extern "system" fn(*mut c_void) -> i32,
+}
+
+impl Drop for ProAudio {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns one successful registration on this thread.
+        unsafe { (self.revert)(self.handle) };
+    }
+}
+
+#[cfg(windows)]
+fn register_pro_audio() -> Option<ProAudio> {
+    type Set = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
+    type Revert = unsafe extern "system" fn(*mut c_void) -> i32;
+    static AVRT: OnceLock<Option<(Set, Revert)>> = OnceLock::new();
+    let &(set, revert) = AVRT
+        .get_or_init(|| {
+            let set = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW")?;
+            let revert = crate::host::function("avrt.dll", "AvRevertMmThreadCharacteristics")?;
+            // SAFETY: documented signatures of System32 avrt.dll exports.
+            Some(unsafe {
+                (
+                    std::mem::transmute::<usize, Set>(set),
+                    std::mem::transmute::<usize, Revert>(revert),
+                )
+            })
+        })
+        .as_ref()?;
+    let mut index = 0u32;
+    // SAFETY: NUL-terminated UTF-16 task name and writable task index.
+    let handle = unsafe { set(windows_sys::w!("Pro Audio"), &mut index) };
+    if handle.is_null() {
+        None
+    } else {
+        Some(ProAudio { handle, revert })
+    }
+}
+
+#[cfg(not(windows))]
+fn register_pro_audio() -> Option<ProAudio> {
+    None
+}
+
+/// Configures a real-time audio decoder worker: binds it to the fast/P-core
+/// pool (never E-cores where DirectStorage & pipeline workers compete),
+/// disables EcoQoS power throttling, raises thread priority, and optionally
+/// registers Windows MMCSS `"Pro Audio"` scheduling. Keep the returned guard
+/// alive for the full worker loop.
+#[must_use]
+pub(crate) fn audio_thread(priority: Option<i32>, role: &'static str, mmcss: bool) -> Option<ProAudio> {
+    let thread = current_thread();
+    bind(thread, Side::Layer);
+    let priority = priority?;
+    #[cfg(windows)]
+    let high_qos = disable_thread_power_throttling(thread);
+    #[cfg(not(windows))]
+    let high_qos = false;
+    #[cfg(windows)]
+    let raised = unsafe {
+        windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) != 0
+    };
+    #[cfg(not(windows))]
+    let raised = false;
+    let guard = if mmcss { register_pro_audio() } else { None };
+    tracing::info!(role, priority, raised, high_qos, mmcss = guard.is_some(), "audio: worker scheduling");
+    guard
 }
 
 /// The report's line, when threads were bound since the last one.
