@@ -93,6 +93,12 @@ pub fn gate_patched() -> bool {
     GATE_PATCHED.load(Ordering::Acquire)
 }
 
+/// True when either an external MFG unlocker DLL or the built-in DLSS-G gate
+/// patch is resident in the process (used by DLSS 5 openNR conflict guardrail).
+pub(crate) fn unlocker_resident() -> bool {
+    external_loaded() || gate_patched()
+}
+
 pub(crate) fn classify_adapter_description(description: &str) -> Arch {
     let upper = description.to_ascii_uppercase();
     let has_ada = upper

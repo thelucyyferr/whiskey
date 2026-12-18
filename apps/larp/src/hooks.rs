@@ -1265,6 +1265,14 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
             f.rva
         ));
     }
+    if let Some(c) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.cutscene_stream) {
+        larp_hle::cutscene::install(larp_hle::cutscene::Title {
+            prestream_flags: base + c.prestream_flags,
+            active_shot: base + c.active_shot,
+            camera_cut_until: base + c.camera_cut_until,
+            loading_all_requested: base + c.loading_all_requested,
+        });
+    }
     let _ = PAGER_GLOBALS.set(PagerGlobals {
         window_a: base + p.window_a,
         window_size: base + p.window_size,

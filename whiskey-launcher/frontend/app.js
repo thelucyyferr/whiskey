@@ -161,6 +161,21 @@ const INFO_DOCS = {
     body: "Mirrored border padding (px) around the warped image. Auto picks 0 px on <=6 GB VRAM (~0.12 ms GPU, saves 25-45 MB VRAM), 48 px on 8 GB, and 96 px on 12 GB+.",
     rec: "Recommended: Auto (VRAM-Aware).",
   },
+  object_lod: {
+    title: "Object LOD Distance",
+    body: "Controls how far away detailed 3D meshes and props stay sharp (official object_detail_distance). Lowering to 75%-85% cuts draw calls & CPU preparing time in dense city streets; raising to 125%-150% extends sharpness on 12-24 GB GPUs.",
+    rec: "Recommended: 100% (Stock) or 75%-85% on 6 GB VRAM.",
+  },
+  neural_rendering: {
+    title: "DLSS 5 Neural Rendering (BETA)",
+    body: "Experimental NVIDIA DLSS 5 Neural Rendering (Feature 18) pass applied to the finished frame. Strictly opt-in with automatic VRAM headroom, driver (610.88+), and Authenticode/SHA-256 signature verification. Automatically pauses if VRAM runs tight.",
+    rec: "Recommended: Off on 6-8 GB GPUs; experimental opt-in on 12 GB+ RTX GPUs with verified nvngx_dlssnr.dll.",
+  },
+  neural_rendering_scale: {
+    title: "Neural Rendering Scale",
+    body: "Internal model resolution for DLSS 5 Neural Rendering relative to output size. Lowering to 75% or 50% reduces GPU frame time and VRAM footprint.",
+    rec: "Recommended: 100% on 16 GB+ GPUs, 75% on 12 GB GPUs.",
+  },
   amd_rt_min_preset: {
     title: "AMD RT Minimum Preset (Anti-Hang)",
     body: "Applies a safe minimum Ray Tracing profile on AMD Radeon GPUs to prevent driver TDR timeouts/hangs and boost dense-city FPS.",
@@ -381,6 +396,11 @@ const INFO_DOCS = {
     body: "Forces sharp angled road and ground textures across all samplers.",
     rec: "Recommended: 16× (virtually zero FPS cost).",
   },
+  game_locale: {
+    title: "Game Subtitle & UI Language",
+    body: "Overrides GetUserDefaultLocaleName & GetUserDefaultGeoName (LARP_GAME_LOCALE) for all 13 built-in languages. Selecting Bahasa Indonesia automatically downloads, verifies, and applies R709 (Sub by Arie Azhari) in the background; switching to any other language automatically restores original files.",
+    rec: "Recommended: Auto, any of the 13 built-in languages, or Bahasa Indonesia (100% automatic).",
+  },
   no_tearing: {
     title: "Disable DXGI Tearing",
     body: "Disables allow-tearing presentation if you experience brightness pulsing or stutter while focused.",
@@ -465,6 +485,7 @@ function populateForm() {
   setChk("cfg-stretch", cfg.stretch);
   setChk("cfg-hdr", cfg.hdr);
   setVal("cfg-hdr-pw", cfg.hdr_paper_white);
+  setVal("cfg-object-lod", cfg.object_lod || "default");
   setVal("cfg-crowd-density", cfg.crowd_density || "100%");
   setVal("cfg-traffic-density", cfg.traffic_density || "100%");
   setVal("cfg-exposure", cfg.exposure);
@@ -486,6 +507,8 @@ function populateForm() {
   setChk("cfg-frame-warp", !!cfg.frame_warp);
   setVal("cfg-frame-warp-reach", cfg.frame_warp_reach || "1.9");
   setVal("cfg-frame-warp-edge-pad", cfg.frame_warp_edge_pad || "auto");
+  setChk("cfg-neural-rendering", !!cfg.neural_rendering);
+  setVal("cfg-neural-rendering-scale", cfg.neural_rendering_scale || "100%");
 
   // Controls
   setVal("cfg-prompts", cfg.prompts);
@@ -532,6 +555,8 @@ function populateForm() {
   setVal("cfg-xma-buffer", cfg.xma_audio_buffer_ms || "60");
 
   // Advanced
+  prevGameLocale = cfg.game_locale || "auto";
+  setVal("cfg-game-locale", prevGameLocale);
   setChk("cfg-no-tearing", cfg.no_tearing);
   setVal("cfg-extra", cfg.extra_switches);
 
@@ -548,6 +573,7 @@ function populateForm() {
   syncCustomDropdowns();
   applyEditionAndLocks();
   applyAppearance();
+  refreshIndonesianPackStatus();
   applyUiLanguage();
   updateHeroPills();
 }
@@ -925,6 +951,21 @@ const INFO_DOCS_ID = {
     body: "Padding pinggir (px) untuk mengurangi smear tepi layar. Auto memakai 0 px di VRAM <=6 GB (~0.12 ms GPU, hemat 25-45 MB VRAM), 48 px di 8 GB, dan 96 px di 12 GB+.",
     rec: "Rekomendasi: Auto (VRAM-Aware).",
   },
+  object_lod: {
+    title: "Jarak Detail Objek (Object LOD)",
+    body: "Mengatur seberapa jauh mesh 3D & properti kota tetap detail (key resmi object_detail_distance). Menurunkan ke 75%-85% mengurangi beban draw call & CPU preparing di pusat kota; menaikkan ke 125%-150% memperjauh ketajaman untuk GPU 12-24 GB.",
+    rec: "Rekomendasi: 100% (Stock Default) atau 75%-85% di VRAM 6 GB.",
+  },
+  neural_rendering: {
+    title: "DLSS 5 Neural Rendering (BETA)",
+    body: "Pass eksperimental NVIDIA DLSS 5 Neural Rendering (Feature 18) pada frame akhir. Default MATI dengan pengaman VRAM otomatis, verifikasi driver (610.88+), dan verifikasi tanda tangan nvngx_dlssnr.dll. Otomatis pause kalau VRAM mepet.",
+    rec: "Rekomendasi: Off di GPU 6-8 GB; khusus eksperimen di RTX 12 GB+ yang punya runtime nvngx_dlssnr.dll.",
+  },
+  neural_rendering_scale: {
+    title: "Skala Resolusi Neural Rendering",
+    body: "Resolusi internal model DLSS 5 Neural Rendering relatif terhadap resolusi layar. Menurunkan ke 75% atau 50% mengurangi beban GPU dan pemakaian VRAM.",
+    rec: "Rekomendasi: 100% (16 GB+), 75% (12 GB).",
+  },
   controls_mode: {
     title: "Mode Kontrol",
     body: "Memilih deteksi otomatis, fokus Mouse & Keyboard, atau khusus Gamepad saja.",
@@ -1139,6 +1180,11 @@ const INFO_DOCS_ID = {
     title: "Paksa Anisotropic Filtering",
     body: "Membuat tekstur jalanan dan lantai dari sudut miring jauh lebih tajam.",
     rec: "Rekomendasi: 16× (hampir nol beban FPS).",
+  },
+  game_locale: {
+    title: "Bahasa Subtitle & UI Game",
+    body: "Mengganti GetUserDefaultLocaleName & GetUserDefaultGeoName (LARP_GAME_LOCALE) untuk 13 bahasa resmi. Memilih Bahasa Indonesia otomatis mengunduh, memverifikasi, dan memasang R709 (Sub by Arie Azhari) di background; mengganti ke bahasa lain otomatis memulihkan file asli.",
+    rec: "Rekomendasi: Auto, salah satu dari 13 bahasa resmi, atau Bahasa Indonesia (100% otomatis).",
   },
   no_tearing: {
     title: "Matikan DXGI Tearing",
@@ -3024,6 +3070,7 @@ async function init() {
   bindChk("cfg-stretch", "stretch");
   bindChk("cfg-hdr", "hdr");
   bindVal("cfg-hdr-pw", "hdr_paper_white");
+  bindVal("cfg-object-lod", "object_lod");
   bindVal("cfg-crowd-density", "crowd_density");
   bindVal("cfg-traffic-density", "traffic_density");
   bindVal("cfg-exposure", "exposure");
@@ -3064,6 +3111,8 @@ async function init() {
   bindChk("cfg-frame-warp", "frame_warp");
   bindVal("cfg-frame-warp-reach", "frame_warp_reach");
   bindVal("cfg-frame-warp-edge-pad", "frame_warp_edge_pad");
+  bindChk("cfg-neural-rendering", "neural_rendering");
+  bindVal("cfg-neural-rendering-scale", "neural_rendering_scale");
   document.getElementById("btn-install-latewarp")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-install-latewarp");
     if (btn.disabled || btn.classList.contains("loading")) return;
@@ -3136,6 +3185,66 @@ async function init() {
   bindVal("cfg-pipeline-workers", "pipeline_workers");
   bindVal("cfg-xma-buffer", "xma_audio_buffer_ms");
 
+  const gameLocaleEl = document.getElementById("cfg-game-locale");
+  if (gameLocaleEl) {
+    gameLocaleEl.addEventListener("change", async () => {
+      const newLocale = gameLocaleEl.value;
+      const oldLocale = prevGameLocale || "auto";
+      const statusEl = document.getElementById("id-auto-status");
+      if (!invoke) {
+        cfg.game_locale = newLocale;
+        prevGameLocale = newLocale;
+        return;
+      }
+      const needsSync =
+        newLocale.toLowerCase() === "id-id" || oldLocale.toLowerCase() === "id-id";
+      if (!needsSync) {
+        cfg.game_locale = newLocale;
+        prevGameLocale = newLocale;
+        await persistConfig();
+        await refreshIndonesianPackStatus();
+        return;
+      }
+      gameLocaleEl.disabled = true;
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent =
+          newLocale.toLowerCase() === "id-id"
+            ? (cfg.ui_lang === "id"
+                ? "Mengunduh & memasang Subtitle Indonesia R709 otomatis (Sub by Arie Azhari)…"
+                : "Downloading & applying Bahasa Indonesia R709 automatically (Sub by Arie Azhari)…")
+            : (cfg.ui_lang === "id"
+                ? "Memulihkan file subtitle asli otomatis…"
+                : "Restoring original subtitles automatically…");
+      }
+      try {
+        const res = await invoke("sync_game_locale_pack", {
+          runtimeRoot: cfg.runtime_root,
+          gameDir: cfg.game_dir,
+          locale: newLocale,
+        });
+        if (res.ok) {
+          cfg.game_locale = newLocale;
+          prevGameLocale = newLocale;
+          await persistConfig();
+          showToast(res.message, 4500);
+        } else {
+          cfg.game_locale = oldLocale;
+          setVal("cfg-game-locale", oldLocale);
+          syncCustomDropdowns();
+          showToast(res.message, 5500);
+        }
+      } catch (e) {
+        cfg.game_locale = oldLocale;
+        setVal("cfg-game-locale", oldLocale);
+        syncCustomDropdowns();
+        showToast(`Language switch failed: ${e}`, 5000);
+      } finally {
+        gameLocaleEl.disabled = false;
+        await refreshIndonesianPackStatus();
+      }
+    });
+  }
   bindChk("cfg-no-tearing", "no_tearing");
   bindVal("cfg-extra", "extra_switches");
   bindChk("cfg-glass", "glass_ui");
@@ -3539,6 +3648,34 @@ async function init() {
   document.getElementById("btn-github").addEventListener("click", async () => {
     await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey" });
   });
+}
+
+let prevGameLocale = "auto";
+
+async function refreshIndonesianPackStatus() {
+  const el = document.getElementById("id-auto-status");
+  if (!el || !invoke) return;
+  const isId = (cfg.game_locale || "auto").toLowerCase() === "id-id";
+  if (!isId) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  try {
+    const installed = await invoke("get_indonesian_pack_status", {
+      gameDir: cfg.game_dir,
+    });
+    el.hidden = false;
+    el.textContent = installed
+      ? (cfg.ui_lang === "id"
+          ? "✓ Subtitle Bahasa Indonesia R709 aktif (Sub by Arie Azhari)"
+          : "✓ Bahasa Indonesia R709 active (Sub by Arie Azhari)")
+      : (cfg.ui_lang === "id"
+          ? "Akan otomatis diunduh & dipasang saat Play atau saat dipilih ulang"
+          : "Will download & apply automatically on Play or re-select");
+  } catch {
+    el.hidden = true;
+  }
 }
 
 window.addEventListener("DOMContentLoaded", init);

@@ -110,8 +110,9 @@ fn switch(value: Option<&str>, default: bool) -> bool {
 }
 
 /// Tunables (initialized once from `LARP_FRAME_WARP_*`, live-updatable).
-/// On unless `LARP_FRAME_WARP_WITH_FG` disables it: with DLSS-G running and this
-/// off, no warp is ever recorded.
+/// On by default once the user explicitly enables Frame Warp (`Mode::On`),
+/// so toggling Reflex 2 Frame Warp ON in the Launcher/F10 actually runs
+/// alongside Streamline / DLSS-G (`LARP_FRAME_WARP_WITH_FG=0` opts out).
 static WITH_FG: AtomicBool = AtomicBool::new(true);
 /// Default 1.9 deg keeps `nvngx_latewarp.dll` on its clean single-pass gather kernel (<2.0 deg).
 const DEFAULT_REACH_DEG: f32 = 1.9;

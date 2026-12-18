@@ -543,12 +543,34 @@ pub(crate) struct Wanted<'a> {
     file: &'a FileId,
 }
 
+/// Minimum decoded size for persisting plain-ZLIB file requests in the NVMe
+/// decoded-result store (`LARP_DSTORAGE_ZLIB_CAP_MB`, default 4096 MiB; 0 disables).
+const ZLIB_MIN_BYTES: u32 = 64 << 10;
+const ZLIB_DEFAULT_CAP_MB: u64 = 4096;
+
+fn zlib_cap_bytes() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("LARP_DSTORAGE_ZLIB_CAP_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(ZLIB_DEFAULT_CAP_MB)
+            .saturating_mul(1 << 20)
+    })
+}
+
 /// The store's interest in a request: a BCPack request (with or without
-/// zlib) from a file the store can tell apart, while the store is open.
-/// zlib alone is not stored: its inflate is a small part of the requests'
-/// time, and a hit would read more bytes than the source it saves.
+/// zlib) or a large plain-zlib request (`>= 64 KiB`, bounded by
+/// `LARP_DSTORAGE_ZLIB_CAP_MB`) from a file the store can tell apart,
+/// while the store is open.
 pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
-    if request.options & BCPACK == 0 {
+    let is_bcpack = request.options & BCPACK != 0;
+    let is_large_zlib = !is_bcpack
+        && request.options & ZLIB != 0
+        && request.destination_size >= ZLIB_MIN_BYTES
+        && zlib_cap_bytes() > 0
+        && DATA_END.load(Relaxed) < zlib_cap_bytes();
+    if !is_bcpack && !is_large_zlib {
         return None;
     }
     match STATE.load(Acquire) {

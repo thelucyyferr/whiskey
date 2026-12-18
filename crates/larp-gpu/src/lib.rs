@@ -70,6 +70,7 @@ mod mvfg;
 pub mod capture;
 pub mod console;
 pub mod copyback;
+pub mod cutscene;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
 #[cfg(feature = "diagnostics")]

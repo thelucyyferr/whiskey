@@ -346,14 +346,31 @@ pub(crate) fn compaction_cool_down() {
 }
 
 fn compaction_step(active: bool, heaps: u64, taken: u64, block: u64, over_target: bool) -> bool {
+    compaction_step_with(active, heaps, taken, block, over_target, || {
+        crate::cardmem::figures().is_some_and(|f| f.used > f.budget)
+    })
+}
+
+fn compaction_step_with(
+    active: bool,
+    heaps: u64,
+    taken: u64,
+    block: u64,
+    over_target: bool,
+    over_budget: impl FnOnce() -> bool,
+) -> bool {
     if block == 0 || heaps == 0 {
         return false;
     }
     let free = heaps.saturating_sub(taken);
     if active {
         free >= block * COMPACT_STOP_BLOCKS && (over_target || free * 8 >= heaps)
+    } else if free >= block * COMPACT_SLACK_BLOCKS {
+        over_target || free * 5 >= heaps
     } else {
-        free >= block * COMPACT_SLACK_BLOCKS && (over_target || free * 5 >= heaps)
+        // Past WDDM budget, accept 2 blocks of slack so a full block is
+        // reclaimed sooner without waiting for 3 blocks to strand.
+        over_target && free >= block * COMPACT_STOP_BLOCKS && over_budget()
     }
 }
 

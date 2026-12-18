@@ -365,6 +365,10 @@ fn bind(thread: *mut c_void, side: Side) {
         return;
     }
     BOUND_THREADS[side as usize].fetch_add(1, Relaxed);
+    #[cfg(windows)]
+    if matches!(side, Side::Title) {
+        let _ = disable_thread_power_throttling(thread);
+    }
 }
 
 fn current_thread() -> *mut c_void {
@@ -413,75 +417,42 @@ fn disable_thread_power_throttling(thread: *mut c_void) -> bool {
     }
 }
 
-/// RAII guard for a Windows MMCSS `"Pro Audio"` thread registration.
-pub(crate) struct ProAudio {
-    handle: *mut c_void,
-    revert: unsafe extern "system" fn(*mut c_void) -> i32,
-}
-
-impl Drop for ProAudio {
-    fn drop(&mut self) {
-        // SAFETY: this guard owns one successful registration on this thread.
-        unsafe { (self.revert)(self.handle) };
+/// Enables x86_64 MXCSR Flush-To-Zero (FTZ, bit 15) and Denormals-Are-Zero
+/// (DAZ, bit 6) on the current thread so decaying DSP reverb tails and Opus
+/// IIR filters never trigger 100x subnormal microcode traps.
+pub(crate) fn enable_ftz_daz() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        let mut mxcsr: u32 = 0;
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack));
+        mxcsr |= 0x8040;
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &mxcsr, options(nostack));
     }
 }
 
-#[cfg(windows)]
-fn register_pro_audio() -> Option<ProAudio> {
-    type Set = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
-    type Revert = unsafe extern "system" fn(*mut c_void) -> i32;
-    static AVRT: OnceLock<Option<(Set, Revert)>> = OnceLock::new();
-    let &(set, revert) = AVRT
-        .get_or_init(|| {
-            let set = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW")?;
-            let revert = crate::host::function("avrt.dll", "AvRevertMmThreadCharacteristics")?;
-            // SAFETY: documented signatures of System32 avrt.dll exports.
-            Some(unsafe {
-                (
-                    std::mem::transmute::<usize, Set>(set),
-                    std::mem::transmute::<usize, Revert>(revert),
-                )
-            })
-        })
-        .as_ref()?;
-    let mut index = 0u32;
-    // SAFETY: NUL-terminated UTF-16 task name and writable task index.
-    let handle = unsafe { set(windows_sys::w!("Pro Audio"), &mut index) };
-    if handle.is_null() {
-        None
-    } else {
-        Some(ProAudio { handle, revert })
-    }
-}
-
-#[cfg(not(windows))]
-fn register_pro_audio() -> Option<ProAudio> {
-    None
-}
-
-/// Configures a real-time audio decoder worker: binds it to the fast/P-core
+/// Configures an internal audio decoder worker: binds it to the fast/P-core
 /// pool (never E-cores where DirectStorage & pipeline workers compete),
-/// disables EcoQoS power throttling, raises thread priority, and optionally
-/// registers Windows MMCSS `"Pro Audio"` scheduling. Keep the returned guard
-/// alive for the full worker loop.
-#[must_use]
-pub(crate) fn audio_thread(priority: Option<i32>, role: &'static str, mmcss: bool) -> Option<ProAudio> {
+/// disables EcoQoS power throttling, enables FTZ/DAZ, and applies a bounded
+/// priority so render/translator threads never starve real-time audio.
+pub(crate) fn audio_thread(priority: Option<i32>, role: &'static str) {
     let thread = current_thread();
     bind(thread, Side::Layer);
-    let priority = priority?;
+    enable_ftz_daz();
     #[cfg(windows)]
     let high_qos = disable_thread_power_throttling(thread);
     #[cfg(not(windows))]
     let high_qos = false;
+    let Some(priority) = priority else {
+        tracing::info!(role, priority = 0, raised = false, high_qos, "audio: worker scheduling");
+        return;
+    };
     #[cfg(windows)]
     let raised = unsafe {
         windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) != 0
     };
     #[cfg(not(windows))]
     let raised = false;
-    let guard = if mmcss { register_pro_audio() } else { None };
-    tracing::info!(role, priority, raised, high_qos, mmcss = guard.is_some(), "audio: worker scheduling");
-    guard
+    tracing::info!(role, priority, raised, high_qos, "audio: worker scheduling");
 }
 
 /// The report's line, when threads were bound since the last one.

@@ -1,5 +1,36 @@
 # Whiskey Changelog
 
+## v0.7.2 - Translation Overhaul, Object LOD, DLSS 5 NR, AVX2 Audio & 13+1 Languages
+
+### D3D12 Translation & Command Pipeline Optimizations
+- **Skip Redundant Draw-State Clears (`draw.rs`, `list.rs`):** Added `fresh_state` + `State::reset_clean()` so recycled command lists whose draw state was already cleared on retirement skip a second full `State::clear()` on every reset.
+- **Cutscene Prestream & Camera-Cut Alignment (`cutscene.rs`, `hooks.rs`, `dlss.rs`, `dlssfg.rs`, `mips.rs`, `sparse.rs`, `shadow.rs`, `host.rs`):** Read-only observation of cutscene Prestream, `>300m` camera jumps, and `LoadAllRequestedObjects` resets DLSS & FG temporal history cleanly on shot cuts (removing cut ghosting/smear) and tightens idle VRAM/RAM eviction during scene transitions while keeping normal gameplay untouched.
+- **4 KiB Striped Dirty-Tracked Sub-Range `OwnedSend` (`shadow.rs`, `host.rs`):** Large CPU-written buffer objects (`Shadow::uploaded`) now track 128-bit content hashes per 4 KiB stripe (`LARP_OBJECT_STRIPED`, default on), skipping unchanged stripes completely and uploading only coalesced dirty runs at `base_offset + at`.
+- **64 MiB Whole-Committed Geometry Buffers & 1 Hz Reclaim (`pieces.rs`, `sparse.rs`, `host.rs`):** Whole-committed mode (`LARP_RT_WHOLE` / non-sparse GPUs) now allocates in `64 MiB` slots (`LARP_PIECES_WHOLE_MB`) and reclaims empty buffers at 1 Hz via `pieces::trim_idle()`, leaving native sparse 6 GB mode unchanged.
+- **512-Way Lock-Striped Direct Heap Retained (`heapfeed.rs`):** Preserved Whiskey's 512-way cache-line-isolated 4 KiB stripe locks for parallel direct heap writes.
+
+### Anti-Freeze Driving, Shader Pacing & Streaming
+- **Dynamic P-Core Shader Compile Boost (`pipeline/make.rs`):** Background compile workers idle on efficiency cores, then automatically promote to `THREAD_PRIORITY_NORMAL`, disable EcoQoS, and unpin to all cores (including P-cores) whenever a draw blocks on a pending compile.
+- **Hybrid-Aware Thin Command List Translators (`list/thin.rs`):** Scales `larp-list-*` translators (`6` on `<=16T`, `8` on `>16T`), raises `Rewriting` to `ABOVE_NORMAL`, boosts copy/compute queues, and skips empty state-only lists.
+- **Lock-Free `mips::sent` & Paced Compaction (`mips.rs`):** Deferred `PENDING_SENT` removes lock contention and paces compaction (`12` textures / `12 MiB` under budget, `2x` over budget) to prevent driving hitches.
+- **DirectStorage Off-Lock Eviction & Persistent ZLIB NVMe Cache (`dstorage.rs`, `inflate_cache.rs`, `store.rs`):** Evicts `inflate_cache` outside locks and caches decompressed `>=64 KiB` plain-ZLIB assets on NVMe (`LARP_DSTORAGE_ZLIB_CAP_MB`, default `4096 MB`).
+
+### 6 GB VRAM Anti-Spill & Pool Efficiency (Zero Downgrade on >=8 GB GPUs)
+- **Pre-Prime L3 + SLRU 64 MiB Hot-Mip Floor (`cardmem.rs`, `mips.rs`):** Holds pre-prime L3 cleanly until `world_live`, preserves a 64 MiB SLRU working set below budget, and keeps `pager.rs` 100% stock (`refused = 0`).
+- **Producer-Segregated 4 MiB Copy Slabs & Trim (`ownedslab.rs`, `shadow.rs`, `host.rs`, `sparse.rs`, `texheap.rs`, `heaps.rs`):** Separated `UPLOADED_SLABS` from `OWNED_SLABS` (`4 MiB` slab / `16 MiB` slack on `<=6 GiB`), added 1 Hz `sweep_empty()` & `trim_bind_spares()`, tuned `500 ms` sparse unmap and 2-block over-budget compaction entry, and restored `TINY_TILE_HEAP` to `16 MiB` for clean sparse compaction.
+
+### Audio Anti-Crackle & AVX2+FMA Acceleration
+- **Async P-Core Opus & DSP Workers (`apu.rs`, `dsp.rs`, `placement.rs`):** Dedicated P-core worker pools (`larp-apu-0..2`, `larp-dsp-0`) at `THREAD_PRIORITY_HIGHEST`, EcoQoS disabled for title threads, and MXCSR `FTZ/DAZ` enabled.
+- **AVX2+FMA DSP FFT & 4-Way Batched Reverb Convolver (`fft.rs`, `convolution.rs`):** Runtime-dispatched AVX2+FMA kernels with silent-partition skipping for dense crowd/collision audio.
+- **XMA Decoder Hardening (`xma.rs`, `audio.rs`):** Fixed quant-step accuracy, 64-bit bit reservoir, bit-exact SIMD `to_i16`, and returned `LARP_AUDIO_BUFFER_MS` default to `0` (pure on-demand, `rest_ms = 1 ms`) to eliminate desync crackle.
+
+### New Graphics Controls, Languages & Launcher Polish
+- **Object LOD Distance (`60%–150%`):** New Graphics tab selector synced two-way with `object_detail_distance` in `settings.ini` and F10 (default `100% Stock`).
+- **DLSS 5 Neural Rendering (`dlss/nr/`, Experimental):** Opt-in toggle (default **OFF**, 0% overhead when disabled) + resolution scale (`100% / 75% / 50% / 25%`) in **Upscaling & FG** (NVIDIA Edition) with automatic VRAM, driver `610.88+`, offline Authenticode/SHA-256 verification, and crash-recovery session lock guardrails.
+- **Reflex 2 Frame Warp (`framewarp.rs`):** Restored `WITH_FG = true` so enabling the Reflex 2 Frame Warp switch in the Launcher works with both FG ON and FG OFF.
+- **Game Subtitle & UI Language (`LARP_GAME_LOCALE`):** 13 official game languages via clean Win32/Xbox locale hooks (`xpackage.rs`, `kernel.rs`, `files.rs`) plus 1-click isolated Indonesian R709 subtitle pack installer in **Advanced**.
+- **Clean Fresh-Install Defaults & Diagnostics:** All Whiskey Tuning toggles, Frame Generation, Reflex 2 Frame Warp, and DLSS 5 start clean OFF/Default for fresh installs so users choose their own setup; quieter `indirect execution` logs (`debug!`) and live `Free RAM` / `Avail Commit` Console parsing.
+
 ## v0.7.1 - P-Core Pro Audio, Anti-Flicker Shaders, Proactive 6 GB VRAM & Full LTO
 
 ### Audio Hardening & Configurable Buffer

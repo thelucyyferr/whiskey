@@ -74,7 +74,7 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| {
         let asked = std::env::var("LARP_DEFER_LISTS").ok().map(|v| v.trim().to_ascii_lowercase());
         let auto = asked.as_deref() == Some("auto");
-        // Default ON in VODKA (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
+        // Default ON (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`.
         let enabled = match asked.as_deref() {
             Some("0" | "off" | "false" | "no") => false,
             _ => true,
@@ -174,6 +174,13 @@ fn release_refs(refs: Vec<usize>) {
     }
 }
 
+static EMPTY_LISTS_ELIDED: AtomicU64 = AtomicU64::new(0);
+
+#[allow(dead_code)] // Available to host telemetry.
+pub(crate) fn empty_lists_elided() -> u64 {
+    EMPTY_LISTS_ELIDED.load(Relaxed)
+}
+
 /// What a title list keeps: the recording being written and its words not
 /// handed over yet.
 #[derive(Default)]
@@ -187,6 +194,10 @@ pub(super) struct Front {
     /// Last object retained for this recording (avoids redundant atomics on
     /// repeated binds of the same PSO/heap).
     last_ref: usize,
+    /// Any command whose translation could be observed outside this list.
+    has_work: bool,
+    /// Even a state-only prefix can have external work recorded on its back.
+    handed_any: bool,
     closed: bool,
     submitted: bool,
     /// Blocks [`allocate_upload`] handed out while nothing was recorded (the
@@ -241,6 +252,8 @@ impl Front {
         let recording = Arc::new(Recording::new(kind));
         self.recording = Some(recording);
         self.unrecorded.clear();
+        self.has_work = false;
+        self.handed_any = false;
         self.closed = false;
         self.submitted = false;
         self.retain(pipeline);
@@ -252,6 +265,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        self.has_work |= !is_pure_state_op(op);
         self.words.push(op | (args.len() as u64) << 16);
         self.words.extend_from_slice(args);
         if self.words.len() >= chunk() {
@@ -264,6 +278,7 @@ impl Front {
         if self.closed || self.recording.is_none() {
             return;
         }
+        self.has_work |= !is_pure_state_op(op);
         let at = self.words.len();
         self.words.push(0);
         self.words.extend_from_slice(args);
@@ -287,8 +302,12 @@ impl Front {
         if self.words.is_empty() {
             return;
         }
-        let fresh = take_word_buf();
-        let words = std::mem::replace(&mut self.words, fresh);
+        let words = if self.closed {
+            std::mem::take(&mut self.words)
+        } else {
+            self.handed_any = true;
+            std::mem::replace(&mut self.words, take_word_buf())
+        };
         let refs = std::mem::take(&mut self.refs);
         recording.handed.fetch_add(1, Release);
         let schedule = {
@@ -311,7 +330,16 @@ impl Front {
             recording.clone().run_guarded();
             return;
         }
-        held(&READY).push_back(recording.clone());
+        {
+            let mut ready = held(&READY);
+            // Copy and compute lists (kind != 0) can unblock cross-queue fences:
+            // prioritize them ahead of graphics lists.
+            if recording.kind != 0 {
+                ready.push_front(recording.clone());
+            } else {
+                ready.push_back(recording.clone());
+            }
+        }
         WORK.notify_one();
     }
 
@@ -319,8 +347,25 @@ impl Front {
         if self.closed {
             return;
         }
-        self.put(CLOSE, &[]);
         self.closed = true;
+        let Some(recording) = &self.recording else { return };
+        // Short-circuit empty state-only command lists before appending CLOSE:
+        // skips worker wakeup and host D3D12 Reset/Close completely.
+        if !self.has_work && !self.handed_any && !larp_tracy::ON && !crate::cardzones::times() {
+            recording.mark_empty_done();
+            self.last_ref = 0;
+            let words = std::mem::take(&mut self.words);
+            if words.capacity() > 0 {
+                give_back(vec![words]);
+            }
+            let refs = std::mem::take(&mut self.refs);
+            if !refs.is_empty() {
+                release_refs(refs);
+            }
+            EMPTY_LISTS_ELIDED.fetch_add(1, Relaxed);
+            return;
+        }
+        self.words.push(CLOSE);
         self.hand_over();
     }
 }
@@ -542,6 +587,18 @@ impl Recording {
         }
     }
 
+    fn mark_empty_done(&self) {
+        let mut inner = held(&self.inner);
+        debug_assert!(!inner.scheduled && inner.back == 0 && inner.chunks.is_empty());
+        inner.closed = true;
+        self.done.store(true, Release);
+        let wake = self.waiters.load(Acquire) != 0;
+        drop(inner);
+        if wake {
+            self.moved.notify_all();
+        }
+    }
+
     fn run_guarded(self: &Arc<Self>) {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run())).is_err() {
             crate::host::fail(format_args!("a thread that translates lists panicked"));
@@ -676,12 +733,18 @@ fn threads() -> usize {
         return n.min(MOST_THREADS);
     }
     let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
-    // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
-    // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
-    // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores
-    // alongside the Xbox title threads. Half logical cores (6 on 12T, 8 on 16T+)
-    // keeps both title and translator threads off each other's cores.
-    (cpus / 2).clamp(2, 8)
+    // Cap at 6 translators on <=16 logical-thread CPUs (covers 6C/12T, 6P+4E=16T,
+    // and 8C/16T) so translator threads do not oversubscribe P-cores alongside
+    // title subrender, DirectStorage, and audio threads during high-speed driving.
+    if cpus <= 6 {
+        2
+    } else if cpus <= 8 {
+        3
+    } else if cpus <= 16 {
+        (cpus / 2).clamp(2, 6)
+    } else {
+        (cpus / 2).clamp(2, 8)
+    }
 }
 
 fn start() {
@@ -760,7 +823,7 @@ pub(crate) fn submitted_as(this: This) -> This {
 /// The lists of ours for the title lists of a submission, in order, each
 /// translated to its end (lists not written down as they are).
 ///
-/// Batch-aware submission drain (VODKA Wave 8): closes and marks every front
+/// Batch-aware submission drain: closes and marks every front
 /// list in the batch upfront, promotes still-queued recordings of this
 /// blocking submission to the front of [`READY`] ahead of next-frame lists,
 /// and lets the submitting thread steal & translate any queued recording in
@@ -911,13 +974,40 @@ thread_local! {
 }
 
 /// A rewrite of a global table under way on this thread (not `Send`: the locks
-/// it takes are the thread's).
-pub(crate) struct Rewriting(std::marker::PhantomData<*const ()>);
+/// it takes are the thread's). Temporarily elevates the rewriting thread's
+/// priority so translator threads cannot preempt a writer holding table locks.
+pub(crate) struct Rewriting {
+    _not_send: std::marker::PhantomData<*const ()>,
+    #[cfg(windows)]
+    prev_priority: Option<i32>,
+}
 
 impl Rewriting {
     fn begin() -> Self {
         REWRITING.set(true);
-        Rewriting(std::marker::PhantomData)
+        #[cfg(windows)]
+        let prev_priority = unsafe {
+            use windows_sys::Win32::System::Threading::{
+                GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+            };
+            const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
+            let h = GetCurrentThread();
+            let prev = GetThreadPriority(h);
+            if prev != THREAD_PRIORITY_ERROR_RETURN && prev < THREAD_PRIORITY_ABOVE_NORMAL {
+                if SetThreadPriority(h, THREAD_PRIORITY_ABOVE_NORMAL) != 0 {
+                    Some(prev)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        Rewriting {
+            _not_send: std::marker::PhantomData,
+            #[cfg(windows)]
+            prev_priority,
+        }
     }
 }
 
@@ -926,6 +1016,13 @@ impl Drop for Rewriting {
         REWRITING.set(false);
         LOCKED.set(0);
         HELD.with_borrow_mut(Vec::clear);
+        #[cfg(windows)]
+        if let Some(prev) = self.prev_priority {
+            unsafe {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                let _ = SetThreadPriority(GetCurrentThread(), prev);
+            }
+        }
     }
 }
 
@@ -1093,6 +1190,26 @@ const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
 // after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
 // its list table leaves those methods unimplemented, so they are not written down).
+
+/// Only translation that can be discarded with a fresh, unshared back.
+/// RESET's initial pipeline is just stored. SET_PIPELINE logs first use,
+/// TOPOLOGY can warn once, TABLE can populate persistent layouts and TARGETS
+/// can publish G-buffer bindings. Keep all of those and unknown opcodes.
+#[inline]
+const fn is_pure_state_op(op: u64) -> bool {
+    matches!(
+        op,
+        RESET | CLOSE | VIEWPORTS | SCISSORS | BLEND_FACTOR | HEAPS | COMPUTE_CONSTANTS
+            | GRAPHICS_CONSTANTS | INDEX_BUFFER | VERTEX_BUFFERS | ROOT_VIEW
+    ) || op == Plain::COMPUTE_CONSTANT as u64
+        || op == Plain::GRAPHICS_CONSTANT as u64
+        || (!cfg!(feature = "diagnostics")
+            && (op == Plain::STENCIL_REF as u64
+                || op == Plain::DEPTH_BOUNDS as u64
+                || op == Plain::QUAD_MASK as u64
+                || op == Plain::COMPUTE_VIEW as u64
+                || op == Plain::GRAPHICS_VIEW as u64))
+}
 
 /// The bytes of `count` things at `items` (none if null).
 fn bytes_of<'a, T>(items: *const T, count: usize) -> &'a [u8] {
@@ -1802,6 +1919,7 @@ mod upload_tests {
             taken: std::sync::atomic::AtomicBool::new(false),
             worked: std::sync::atomic::AtomicBool::new(false),
             syncs: std::sync::atomic::AtomicU32::new(0),
+            fresh_state: std::sync::atomic::AtomicBool::new(false),
             open_events: std::sync::Mutex::new(OpenEvents::default()),
             thin: thin::Front::default(),
         });

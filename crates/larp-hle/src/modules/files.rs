@@ -184,6 +184,46 @@ fn rewrite_with_root(root: &[u16], is_verbatim: bool, tail: &[u16]) -> Vec<u16> 
     out
 }
 
+/// True when `tail` names the root `data.rpf` file (with optional leading slash).
+fn is_overlay_rpf_tail(tail: &[u16]) -> bool {
+    let mut s = tail;
+    while let Some((&first, rest)) = s.split_first() {
+        if SEPARATORS.contains(&first) {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    const TARGET: &[u8] = b"data.rpf";
+    if s.len() != TARGET.len() {
+        return false;
+    }
+    s.iter()
+        .zip(TARGET.iter())
+        .all(|(&w, &b)| u8::try_from(w).is_ok_and(|c| c.eq_ignore_ascii_case(&b)))
+}
+
+/// Optional isolated directory (`LARP_LANG_OVERLAY_DIR`) holding a patched
+/// `data.rpf` for community subtitle packs so original title files stay untouched.
+fn lang_overlay_root() -> Option<&'static [u16]> {
+    static OVERLAY: std::sync::OnceLock<Option<Vec<u16>>> = std::sync::OnceLock::new();
+    OVERLAY
+        .get_or_init(|| {
+            let raw = std::env::var_os("LARP_LANG_OVERLAY_DIR")?;
+            if raw.is_empty() {
+                return None;
+            }
+            let dir = Path::new(&raw);
+            if !dir.join("data.rpf").is_file() {
+                tracing::warn!(dir = %dir.display(), "virtual drive: LARP_LANG_OVERLAY_DIR set but data.rpf not found");
+                return None;
+            }
+            tracing::info!(dir = %dir.display(), "virtual drive: language overlay active for G:\\data.rpf");
+            Some(root_wide(dir))
+        })
+        .as_deref()
+}
+
 /// The host path, NUL-terminated, for `path` (without its NUL) if it is on
 /// a virtual drive.
 pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
@@ -201,9 +241,15 @@ pub(crate) fn translate(path: &[u16]) -> Option<Vec<u16>> {
     if !is_mounted(index) {
         return None;
     }
+    let tail = &rest[2..];
+    if index == usize::from(b'G' - b'A')
+        && is_overlay_rpf_tail(tail)
+        && let Some(overlay) = lang_overlay_root()
+    {
+        return Some(rewrite_with_root(overlay, is_verbatim, tail));
+    }
     let drives = drives_read();
     let root = drives[index].as_deref()?;
-    let tail = &rest[2..];
     Some(rewrite_with_root(root, is_verbatim, tail))
 }
 
@@ -1059,5 +1105,15 @@ mod tests {
             new_unmounted_a.as_secs_f64() * 1e3,
             old_unmounted_a.as_secs_f64() / new_unmounted_a.as_secs_f64(),
         );
+    }
+
+    #[test]
+    fn overlay_tail_matches_root_data_rpf_only() {
+        let w = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+        assert!(is_overlay_rpf_tail(&w("\\data.rpf")));
+        assert!(is_overlay_rpf_tail(&w("/DATA.RPF")));
+        assert!(is_overlay_rpf_tail(&w("data.rpf")));
+        assert!(!is_overlay_rpf_tail(&w("\\sub\\data.rpf")));
+        assert!(!is_overlay_rpf_tail(&w("\\appdata0.rpf")));
     }
 }

@@ -220,6 +220,8 @@ struct WhiskeyConfig {
     panel_color: String,
     advisor: bool,
     texture_detail: String,
+    #[serde(default = "default_object_lod")]
+    object_lod: String,
     #[serde(default = "default_density_100")]
     crowd_density: String,
     #[serde(default = "default_density_100")]
@@ -244,6 +246,10 @@ struct WhiskeyConfig {
     frame_warp_reach: String,
     #[serde(default = "default_frame_warp_edge_pad")]
     frame_warp_edge_pad: String,
+    #[serde(default)]
+    neural_rendering: bool,
+    #[serde(default = "default_neural_rendering_scale")]
+    neural_rendering_scale: String,
     #[serde(default)]
     amd_rt_min_preset: bool,
 
@@ -301,6 +307,8 @@ struct WhiskeyConfig {
     // Advanced
     no_tearing: bool,
     force_af: String,
+    #[serde(default = "default_game_locale")]
+    game_locale: String,
     after_launch: String,
     extra_switches: String,
 
@@ -322,8 +330,11 @@ struct WhiskeyConfig {
 fn default_dstorage_cache() -> String { "Auto".into() }
 fn default_pipeline_workers() -> String { "Auto".into() }
 fn default_xma_audio_buffer() -> String { "60".into() }
+fn default_game_locale() -> String { "auto".into() }
 fn default_frame_warp_reach() -> String { "1.9".into() }
 fn default_frame_warp_edge_pad() -> String { "auto".into() }
+fn default_object_lod() -> String { "default".into() }
+fn default_neural_rendering_scale() -> String { "100%".into() }
 fn default_density_100() -> String { "100%".into() }
 
 impl Default for WhiskeyConfig {
@@ -358,6 +369,7 @@ impl Default for WhiskeyConfig {
             panel_color: "whiskey".into(),
             advisor: true,
             texture_detail: "full".into(),
+            object_lod: "default".into(),
             crowd_density: "100%".into(),
             traffic_density: "100%".into(),
             motion_blur: "default".into(),
@@ -368,7 +380,7 @@ impl Default for WhiskeyConfig {
             upscaler_scale: "0.58".into(),
             dlss_preset: "K".into(),
             sharpening: "0.3".into(),
-            frame_gen: if is_amd { "off".into() } else { "2x".into() },
+            frame_gen: "off".into(),
             frame_generator: if is_amd { "fsr".into() } else { "dlss".into() },
             fg_backend: "ngx".into(),
             reflex: if is_amd { "off".into() } else { "on".into() },
@@ -376,6 +388,8 @@ impl Default for WhiskeyConfig {
             frame_warp: false,
             frame_warp_reach: "1.9".into(),
             frame_warp_edge_pad: "auto".into(),
+            neural_rendering: false,
+            neural_rendering_scale: "100%".into(),
             amd_rt_min_preset: false,
 
             controls_mode: "auto".into(),
@@ -405,7 +419,7 @@ impl Default for WhiskeyConfig {
             submit_ahead: false,
             dstorage_cache_gb: "Auto".into(),
             pipeline_workers: "Auto".into(),
-            xma_audio_buffer_ms: "60".into(),
+            xma_audio_buffer_ms: "0".into(),
             keep_drawn_pipelines: false,
             rt_efficiency: false,
             anti_freeze_wait: false,
@@ -418,6 +432,7 @@ impl Default for WhiskeyConfig {
 
             no_tearing: false,
             force_af: "16".into(),
+            game_locale: "auto".into(),
             after_launch: "minimize".into(),
             extra_switches: String::new(),
 
@@ -1788,6 +1803,15 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         }
     }
 
+    // DLSS 5 Neural Rendering (opt-in, default OFF; 0% overhead when disabled)
+    if EDITION != "amd" && cfg.neural_rendering {
+        cmd.env("LARP_DLSS_NR", "1");
+        let nrs = cfg.neural_rendering_scale.trim();
+        if matches!(nrs, "100%" | "75%" | "50%" | "25%") {
+            cmd.env("LARP_DLSS_NR_SCALE", nrs);
+        }
+    }
+
     // AMD Edition: Ray Tracing Minimum Preset (prevents Radeon GPU TDR hangs)
     if EDITION == "amd" && cfg.amd_rt_min_preset {
         cmd.env("LARP_TIER_A_TUNE", "1");
@@ -1864,9 +1888,6 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         }
     }
     cmd.env("LARP_XMA_PRIORITY", "1");
-    if matches!(cfg.xma_audio_buffer_ms.trim(), "60" | "100") {
-        cmd.env("LARP_AUDIO_BUFFER_MS", cfg.xma_audio_buffer_ms.trim());
-    }
     cmd.env("LARP_TITLE_WATCHDOG", "0");
     cmd.env("LARP_SEND_AS_PREPARED", "0");
     cmd.env("LARP_HOST_FLOAT", "1");
@@ -1947,6 +1968,23 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     }
     if cfg.no_tearing {
         cmd.env("LARP_NO_TEARING", "1");
+    }
+    let gl = cfg.game_locale.trim();
+    let want_id = gl.eq_ignore_ascii_case("id-id") || gl.eq_ignore_ascii_case("id");
+    let backup_present = Path::new(&cfg.game_dir).join(R709_BACKUP_NAME).is_file();
+    if want_id && !backup_present {
+        let res = sync_r709_for_locale(&root.to_string_lossy(), &cfg.game_dir, gl);
+        if !res.ok {
+            return res;
+        }
+    } else if !want_id && backup_present {
+        let res = sync_r709_for_locale(&root.to_string_lossy(), &cfg.game_dir, gl);
+        if !res.ok {
+            return res;
+        }
+    }
+    if !gl.is_empty() && !gl.eq_ignore_ascii_case("auto") {
+        cmd.env("LARP_GAME_LOCALE", gl);
     }
 
     // Custom switches
@@ -3760,12 +3798,16 @@ fn parse_console_telemetry(raw_text: &str, load_all: bool) -> ConsoleTelemetry {
             if let Some(refused) = extract_kv_u64(line, "refused=") {
                 health.total_refusals = health.total_refusals.max(refused);
             }
-            if let Some(pf) = extract_kv_u64(line, "phys_free_mb=") {
+            if let Some(pf) = extract_kv_u64(line, "phys_free_mb=")
+                .or_else(|| extract_kv_u64(line, "ram_free_mb="))
+            {
                 if pf > 0 {
                     health.phys_free_mb = Some(pf);
                 }
             }
-            if let Some(ca) = extract_kv_u64(line, "commit_avail_mb=") {
+            if let Some(ca) = extract_kv_u64(line, "commit_avail_mb=")
+                .or_else(|| extract_kv_u64(line, "commit_free_mb="))
+            {
                 if ca > 0 {
                     health.commit_avail_mb = Some(ca);
                 }
@@ -4419,12 +4461,20 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         _ => "default".into(),
     };
 
+    let nr_on = EDITION != "amd" && cfg.neural_rendering;
+    let nr_scale_ini = match cfg.neural_rendering_scale.trim() {
+        "100%" | "75%" | "50%" | "25%" => cfg.neural_rendering_scale.trim().to_string(),
+        _ => "100%".into(),
+    };
+
     vec![
         ("language", lang_ini),
         ("frame_rate", fps_ini),
         ("upscaler", cfg.upscaler.clone()),
         ("upscaler_mode", upscaler_mode_ini),
         ("upscaler_sharpening", sharpening_to_ini(&cfg.sharpening)),
+        ("neural_rendering", if nr_on { "on" } else { "off" }.into()),
+        ("neural_rendering_scale", nr_scale_ini),
         ("hud_placement", hud_place_ini),
         ("hud_scale", hud_scale_ini),
         ("exposure", exposure_ini),
@@ -4452,8 +4502,6 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
         "hdr_paper_white",
         "panel_scale",
         "perf_alerts",
-        "neural_rendering",
-        "neural_rendering_scale",
         "first_person_fov",
         "rain_fix",
         "draw_scale",
@@ -4465,7 +4513,14 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
     let mut out_lines: Vec<String> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut in_picture = false;
+    let mut in_untested = false;
     let mut had_picture = false;
+    let mut had_untested = false;
+    let mut wrote_object_lod = false;
+    let desired_object_lod: Option<&str> = match cfg.object_lod.trim() {
+        v @ ("0.25" | "0.5" | "0.6" | "0.75" | "0.85" | "1" | "1.25" | "1.5" | "2" | "4") => Some(v),
+        _ => None,
+    };
 
     for raw_line in existing.lines() {
         let trimmed = raw_line.trim();
@@ -4478,9 +4533,21 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
                     }
                 }
             }
+            if in_untested {
+                if let Some(lod) = desired_object_lod {
+                    if !wrote_object_lod {
+                        out_lines.push(format!("object_detail_distance = {lod}"));
+                        wrote_object_lod = true;
+                    }
+                }
+            }
             in_picture = trimmed.eq_ignore_ascii_case("[picture]");
+            in_untested = trimmed.eq_ignore_ascii_case("[untested]");
             if in_picture {
                 had_picture = true;
+            }
+            if in_untested {
+                had_untested = true;
             }
             out_lines.push(raw_line.to_string());
             continue;
@@ -4498,6 +4565,19 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
                         seen.insert(canon_key);
                     }
                     continue;
+                }
+            }
+        }
+        if in_untested && !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim() == "object_detail_distance" {
+                    if let Some(lod) = desired_object_lod {
+                        if !wrote_object_lod {
+                            out_lines.push(format!("object_detail_distance = {lod}"));
+                            wrote_object_lod = true;
+                        }
+                        continue;
+                    }
                 }
             }
         }
@@ -4521,6 +4601,17 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
         }
         out_lines = pic_lines;
     }
+    if let Some(lod) = desired_object_lod {
+        if !wrote_object_lod {
+            if !had_untested {
+                if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.is_empty()) {
+                    out_lines.push(String::new());
+                }
+                out_lines.push("[untested]".to_string());
+            }
+            out_lines.push(format!("object_detail_distance = {lod}"));
+        }
+    }
 
     let content = out_lines.join("\r\n") + "\r\n";
     let tmp = path.with_extension("ini.tmp");
@@ -4540,6 +4631,7 @@ fn sync_picture_to_settings_ini(cfg: &WhiskeyConfig) -> Result<(), String> {
 
 fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
     let mut in_picture = false;
+    let mut in_untested = false;
     let mut changed = false;
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -4548,6 +4640,21 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
         }
         if line.starts_with('[') && line.ends_with(']') {
             in_picture = line.eq_ignore_ascii_case("[picture]");
+            in_untested = line.eq_ignore_ascii_case("[untested]");
+            continue;
+        }
+        if in_untested {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "object_detail_distance" {
+                    let val = v.trim();
+                    if matches!(val, "0.25" | "0.5" | "0.6" | "0.75" | "0.85" | "1" | "1.25" | "1.5" | "2" | "4")
+                        && cfg.object_lod != val
+                    {
+                        cfg.object_lod = val.to_string();
+                        changed = true;
+                    }
+                }
+            }
             continue;
         }
         if !in_picture {
@@ -4591,6 +4698,17 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
                     cfg.sharpening = sh;
                     changed = true;
                 }
+            }
+            "neural_rendering" if matches!(val, "on" | "off") => {
+                let b = val == "on";
+                if cfg.neural_rendering != b {
+                    cfg.neural_rendering = b;
+                    changed = true;
+                }
+            }
+            "neural_rendering_scale" if matches!(val, "100%" | "75%" | "50%" | "25%") && cfg.neural_rendering_scale != val => {
+                cfg.neural_rendering_scale = val.to_string();
+                changed = true;
             }
             "hud_placement" if matches!(val, "centered" | "screen edges") && cfg.hud_placement != val => {
                 cfg.hud_placement = val.to_string();
@@ -4856,6 +4974,269 @@ fn save_untested_ini(
     }
 }
 
+const R709_MEDIAFIRE_URL: &str = "https://www.mediafire.com/file/t5rl3x62tpmil39/";
+const R709_ZIP_SHA256: &str = "0f817915a303d8cb4d06d5b4f240677c62ab032308b4b1c40e8c60bccf004ef0";
+const R709_BACKUP_NAME: &str = "Subtitle-ID-a28d4e425a6423f9.cadangan.zip";
+
+fn is_larp_running() -> bool {
+    Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq larp.exe", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains("larp.exe")
+        })
+        .unwrap_or(false)
+}
+
+fn ensure_r709_runner(runtime_root: &Path) -> Result<PathBuf, String> {
+    let base = runtime_root.join("cache").join("lang-id-r709");
+    let runner = base.join("runner");
+    if runner.join("python.exe").is_file()
+        && runner.join("subtitle.py").is_file()
+        && runner.join("Dialog-ID.zip").is_file()
+    {
+        return Ok(runner);
+    }
+    fs::create_dir_all(&base).map_err(|e| format!("Failed to create R709 cache folder: {e}"))?;
+
+    let base_esc = base.to_string_lossy().replace('\'', "''");
+    let root_esc = runtime_root.to_string_lossy().replace('\'', "''");
+    let outer_dir = base.join("outer");
+    let outer_esc = outer_dir.to_string_lossy().replace('\'', "''");
+    let zip_path = base.join("r709.zip");
+    let zip_esc = zip_path.to_string_lossy().replace('\'', "''");
+
+    let fetch_ps = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$wantHash = '{R709_ZIP_SHA256}'
+$dstZip = '{zip_esc}'
+$outerDir = '{outer_esc}'
+$found = $null
+
+$candidates = @()
+if (Test-Path $dstZip) {{ $candidates += Get-Item $dstZip }}
+foreach ($dir in @((Join-Path $env:USERPROFILE 'Downloads'), (Join-Path $env:USERPROFILE 'Desktop'), '{root_esc}')) {{
+  if (Test-Path $dir) {{
+    $candidates += Get-ChildItem -Path $dir -Filter '*R709*.zip' -File -ErrorAction SilentlyContinue
+  }}
+}}
+foreach ($c in $candidates) {{
+  try {{
+    $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $c.FullName).Hash.ToLowerInvariant()
+    if ($h -eq $wantHash) {{ $found = $c.FullName; break }}
+  }} catch {{}}
+}}
+
+if ($found) {{
+  if ($found -ne $dstZip) {{ Copy-Item -Force -LiteralPath $found -Destination $dstZip }}
+}} else {{
+  $resp = Invoke-WebRequest -Uri '{R709_MEDIAFIRE_URL}' -UseBasicParsing -Headers @{{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }} -TimeoutSec 30
+  $m = [regex]::Match($resp.Content, 'https?://download[0-9]+\.mediafire\.com/[^"''\s<>]+')
+  if (-not $m.Success) {{ throw 'Could not resolve R709 direct download link from MediaFire.' }}
+  $part = $dstZip + '.part'
+  if (Test-Path $part) {{ Remove-Item -Force $part -ErrorAction SilentlyContinue }}
+  $wc = New-Object System.Net.WebClient
+  $wc.Headers.Add('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
+  $wc.DownloadFile($m.Value, $part)
+  $wc.Dispose()
+  $dlHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLowerInvariant()
+  if ($dlHash -ne $wantHash) {{
+    Remove-Item -Force $part -ErrorAction SilentlyContinue
+    throw "Downloaded R709 archive SHA-256 mismatch ($dlHash)."
+  }}
+  Move-Item -Force -LiteralPath $part -Destination $dstZip
+}}
+
+if (Test-Path $outerDir) {{ Remove-Item -Recurse -Force $outerDir -ErrorAction SilentlyContinue }}
+Expand-Archive -LiteralPath $dstZip -DestinationPath $outerDir -Force
+"#
+    );
+
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &fetch_ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to fetch R709 subtitle pack: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Failed to download or verify R709 subtitle pack.".into()
+        } else {
+            format!("R709 download failed: {err}")
+        });
+    }
+
+    let exe_path = fs::read_dir(&outer_dir)
+        .ok()
+        .and_then(|it| {
+            it.flatten().map(|e| e.path()).find(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            })
+        })
+        .ok_or_else(|| "R709 installer executable not found inside archive.".to_string())?;
+
+    let exe_bytes = fs::read(&exe_path)
+        .map_err(|e| format!("Failed to read R709 runner archive: {e}"))?;
+    let pk_off = exe_bytes
+        .windows(4)
+        .position(|w| w == b"PK\x03\x04")
+        .ok_or_else(|| "Embedded R709 runner archive header not found.".to_string())?;
+
+    let inner_zip = base.join("inner.zip");
+    fs::write(&inner_zip, &exe_bytes[pk_off..])
+        .map_err(|e| format!("Failed to stage R709 runner ZIP: {e}"))?;
+
+    if runner.exists() {
+        let _ = fs::remove_dir_all(&runner);
+    }
+    let inner_esc = inner_zip.to_string_lossy().replace('\'', "''");
+    let runner_esc = runner.to_string_lossy().replace('\'', "''");
+    let unpack_ps = format!(
+        "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath '{inner_esc}' -DestinationPath '{runner_esc}' -Force"
+    );
+    let unpack = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &unpack_ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to unpack R709 runner: {e}"))?;
+    let _ = fs::remove_dir_all(&outer_dir);
+    let _ = fs::remove_file(&inner_zip);
+    let _ = fs::remove_file(&zip_path);
+    if !unpack.status.success() {
+        let err = String::from_utf8_lossy(&unpack.stderr).trim().to_string();
+        return Err(format!("Failed to unpack R709 runner: {err}"));
+    }
+
+    if !runner.join("python.exe").is_file()
+        || !runner.join("subtitle.py").is_file()
+        || !runner.join("Dialog-ID.zip").is_file()
+    {
+        return Err("R709 runner files incomplete after extraction.".into());
+    }
+    let _ = base_esc;
+    Ok(runner)
+}
+
+fn sync_r709_for_locale(runtime_root: &str, game_dir: &str, locale: &str) -> ActionResult {
+    let rt_path = Path::new(runtime_root);
+    let stale_overlay = rt_path.join("mods").join("lang-id");
+    if stale_overlay.exists() {
+        let _ = fs::remove_dir_all(&stale_overlay);
+    }
+
+    let trimmed = locale.trim();
+    let want_id = trimmed.eq_ignore_ascii_case("id-id") || trimmed.eq_ignore_ascii_case("id");
+    let game_path = Path::new(game_dir);
+    let backup_exists = game_path.join(R709_BACKUP_NAME).is_file();
+
+    if !want_id && !backup_exists {
+        let label = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+            "Auto (Windows Default)"
+        } else {
+            trimmed
+        };
+        return ActionResult {
+            ok: true,
+            message: format!("Game language set to {label}"),
+        };
+    }
+
+    if is_larp_running() {
+        return ActionResult {
+            ok: false,
+            message: "Close the running game first before switching Bahasa Indonesia.".into(),
+        };
+    }
+    if !game_path.join("data.rpf").is_file() {
+        return ActionResult {
+            ok: false,
+            message: format!("data.rpf not found in Game Folder ({game_dir}). Set Game Folder first."),
+        };
+    }
+
+    let runner = match ensure_r709_runner(rt_path) {
+        Ok(r) => r,
+        Err(e) => return ActionResult { ok: false, message: e },
+    };
+
+    let mode = if want_id { "pasang" } else { "pulihkan" };
+    let out = match Command::new(runner.join("python.exe"))
+        .args(["subtitle.py", mode, game_dir])
+        .current_dir(&runner)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        Ok(o) => o,
+        Err(e) => {
+            return ActionResult {
+                ok: false,
+                message: format!("Failed to run R709 subtitle runner: {e}"),
+            };
+        }
+    };
+
+    if out.status.success() {
+        let msg = if want_id {
+            "Bahasa Indonesia R709 active (Sub by Arie Azhari)".into()
+        } else {
+            let label = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                "Auto (Windows Default)"
+            } else {
+                trimmed
+            };
+            format!("Original subtitles restored · Game language set to {label}")
+        };
+        ActionResult {
+            ok: true,
+            message: msg,
+        }
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !err.is_empty() { err } else { stdout };
+        ActionResult {
+            ok: false,
+            message: if detail.is_empty() {
+                format!("R709 {mode} failed.")
+            } else {
+                detail
+            },
+        }
+    }
+}
+
+#[tauri::command]
+fn get_indonesian_pack_status(game_dir: String) -> bool {
+    Path::new(&game_dir).join(R709_BACKUP_NAME).is_file()
+}
+
+#[tauri::command]
+async fn sync_game_locale_pack(
+    runtime_root: String,
+    game_dir: String,
+    locale: String,
+) -> ActionResult {
+    match tauri::async_runtime::spawn_blocking(move || {
+        sync_r709_for_locale(&runtime_root, &game_dir, &locale)
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => ActionResult {
+            ok: false,
+            message: format!("Subtitle sync task failed: {e}"),
+        },
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState {
@@ -4906,7 +5287,9 @@ fn main() {
             check_app_update,
             apply_app_update,
             load_untested_ini,
-            save_untested_ini
+            save_untested_ini,
+            get_indonesian_pack_status,
+            sync_game_locale_pack
         ])
         .run(tauri::generate_context!())
         .expect("error while running Whiskey");
@@ -5002,7 +5385,7 @@ mod whiskey_launcher_tests {
             "whiskey-settings-sync-test-{}.ini",
             std::process::id()
         ));
-        let seed = "[picture]\r\ngamma = 30\r\nmotion_blur_scale = 0.25\r\nneural_rendering = on\r\n\r\n[untested]\r\nobject_detail_distance = 0.75\r\n";
+        let seed = "[picture]\r\ngamma = 30\r\nmotion_blur_scale = 0.25\r\ndraw_scale = 100%\r\n\r\n[untested]\r\nobject_detail_distance = 0.75\r\n";
         fs::write(&tmp, seed).unwrap();
 
         let mut cfg = WhiskeyConfig::default();
@@ -5023,7 +5406,9 @@ mod whiskey_launcher_tests {
         assert!(written.contains("gamma = 30"), "{written}");
         assert!(written.contains("motion_blur_scale = 0.25"), "{written}");
         assert!(written.contains("object_detail_distance = 0.75"), "{written}");
-        assert!(!written.contains("neural_rendering"), "stale key must be stripped: {written}");
+        assert!(!written.contains("draw_scale"), "stale key must be stripped: {written}");
+        assert!(written.contains("neural_rendering = off"), "{written}");
+        assert!(written.contains("neural_rendering_scale = 100%"), "{written}");
         assert!(written.contains("upscaler_mode = balanced"), "{written}");
         assert!(written.contains("hud_placement = screen edges"), "{written}");
         assert!(written.contains("hud_scale = 75%"), "{written}");

@@ -1257,19 +1257,22 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
     }
-    if let Some(result) = inflate_cache::serve(request) {
-        let data = result?;
-        stats::timed(Phase::Write, || {
-            into_destination(request, into, size, |out| {
-                out[..data.len()].copy_from_slice(&data);
-                Ok(data.len())
-            })
-        })?;
-        return Ok(Served::Decoded);
-    }
+    let miss = match inflate_cache::lookup(request) {
+        inflate_cache::Lookup::Hit(data) => {
+            stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    out[..data.len()].copy_from_slice(&data);
+                    Ok(data.len())
+                })
+            })?;
+            return Ok(Served::Decoded);
+        }
+        inflate_cache::Lookup::Miss(miss) => Some(miss),
+        inflate_cache::Lookup::Direct => None,
+    };
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
-    // The store: a BCPack request from a file it holds is written from
-    // there, through the same destination path as a decode.
+    // The store: a BCPack or large plain-zlib request from a file it holds is
+    // written from there, through the same destination path as a decode.
     let wanted = store::wanted(request, file_id(request));
     let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
     if let (Some(wanted), Some(stored)) = (&wanted, stored) {
@@ -1288,13 +1291,20 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 Ok(n)
             })
         })?;
+        if let Some(miss) = miss {
+            miss.remember(&bytes[..n]);
+        }
         return Ok(Served::Stored);
     }
     let source = unpacked_source(request, bc)?;
     let mut kept = None;
+    let mut ram_miss = miss;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
             let n = unpack(request, bc, tables, &source, out)?;
+            if let Some(miss) = ram_miss.take() {
+                miss.remember(&out[..n]);
+            }
             if let Some(wanted) = &wanted {
                 kept = stats::timed(Phase::Store, || wanted.keep(&out[..n]));
             }

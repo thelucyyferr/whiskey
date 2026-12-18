@@ -1374,6 +1374,7 @@ pub struct Hooks {
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
     pub population: Option<Population>,
+    pub cutscene_stream: Option<CutsceneStream>,
     /// From SAS CNF LARP LAUNCHER 1.4.2 (SASKOMANDO, GPL-3.0, its `sas` branch, 3c3ed03):
     /// the jump to where the title turns the last frame's camera towards
     /// this one when the turn between them is above a rate (about 330
@@ -2163,7 +2164,33 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[4],
         },
     }),
+    cutscene_stream: Some(CutsceneStream {
+        // `g_prestream_flags` (0x14AB44324), `g_prestream_active_shot` (0x14AB44328),
+        // `g_camera_cut_until_frame` (0x147455B30), `g_loading_all_requested` (0x14AB731E0).
+        prestream_flags: 0xAB4_4324,
+        active_shot: 0xAB4_4328,
+        camera_cut_until: 0x745_5B30,
+        loading_all_requested: 0xAB7_31E0,
+    }),
 }];
+
+/// Read-only title globals exposing the Cutscene Prestream engine and `>300m`
+/// single-frame camera-cut window (`larp_gpu::cutscene`).
+#[derive(Debug, Clone, Copy)]
+pub struct CutsceneStream {
+    /// `g_prestream_flags` (`u32`): bits `6 | 7 | 8` (`0x1C0`) set while
+    /// cutscene Prestream overrides entity scoring and streaming priority.
+    pub prestream_flags: usize,
+    /// `g_prestream_active_shot` (`u64` pointer): updated on every cutscene
+    /// shot enter/exit.
+    pub active_shot: usize,
+    /// `g_camera_cut_until_frame` (`i32`): set to `frame + 3` whenever the
+    /// camera jumps `>300.0m` in a single frame.
+    pub camera_cut_until: usize,
+    /// `g_loading_all_requested` (`u8`): set to `1` in `CStreaming::LoadAllRequestedObjects`
+    /// during blocking scene/mission/respawn/teleport loads and cleared on exit.
+    pub loading_all_requested: usize,
+}
 
 /// The title's first-person view, which no control of its reaches
 /// (`larp_hle::firstperson`). Seen working in this build on foot and in a
@@ -2286,5 +2313,20 @@ mod tests {
             .expect("1.0.2.1 turn_limit entry");
         assert_eq!(l.rva, 0x87_52D4);
         assert_eq!(l.old, [0x0F, 0x87, 0x26, 0x03, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn cutscene_stream_globals_match_retail_layout() {
+        let c = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.cutscene_stream)
+            .expect("1.0.2.1 cutscene_stream entry");
+        assert_eq!(c.prestream_flags, 0xAB4_4324);
+        assert_eq!(c.active_shot, 0xAB4_4328);
+        assert_eq!(c.camera_cut_until, 0x745_5B30);
+        assert_eq!(c.loading_all_requested, 0xAB7_31E0);
+        assert_eq!(c.active_shot, c.prestream_flags + 4);
+        assert!(c.prestream_flags.is_multiple_of(4));
+        assert!(c.active_shot.is_multiple_of(8));
+        assert!(c.camera_cut_until.is_multiple_of(4));
     }
 }

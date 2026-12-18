@@ -37,21 +37,30 @@ use windows::Win32::Graphics::Direct3D12::{
 /// The bytes of a heap on `>= 8 GiB` cards.
 const HEAP: u64 = 16 << 20;
 /// Smaller heap on `<= 6 GiB` cards (`dedicated < 7 GiB`) so pinned copies keep
-/// half as much dead slab memory.
-const TINY_CARD_HEAP: u64 = 8 << 20;
+/// a quarter as much dead slab memory (`4 MiB` producer-segregated slabs).
+const TINY_CARD_HEAP: u64 = 4 << 20;
 const TINY_CARD: u64 = 7 << 30;
-/// The largest copy placed: one heap holds 16 of them on >=8 GiB (8 on <=6 GiB).
+/// The largest copy placed: one heap holds 16 of them on >=8 GiB (4 on <=6 GiB).
 const LARGEST: u64 = 1 << 20;
 /// A buffer's placement alignment.
 const ALIGN: u64 = 1 << 16;
 /// What the heaps kept may hold past twice the copies alive.
 const SLACK: u64 = 64 << 20;
+const TINY_CARD_SLACK: u64 = 16 << 20;
 
 fn heap_size_for(dedicated: u64) -> u64 {
     if dedicated != 0 && dedicated < TINY_CARD {
         TINY_CARD_HEAP
     } else {
         HEAP
+    }
+}
+
+fn slack_for(heap_bytes: u64) -> u64 {
+    if heap_bytes <= TINY_CARD_HEAP {
+        TINY_CARD_SLACK
+    } else {
+        SLACK
     }
 }
 
@@ -73,6 +82,11 @@ struct Counts {
 }
 
 static DEFAULT_COUNTS: Counts = Counts {
+    live: AtomicU64::new(0),
+    kept: AtomicU64::new(0),
+};
+
+static UPLOADED_COUNTS: Counts = Counts {
     live: AtomicU64::new(0),
     kept: AtomicU64::new(0),
 };
@@ -129,7 +143,7 @@ fn may_grow(live: u64, kept: u64, size: u64, heap_bytes: u64) -> bool {
         <= live
             .saturating_add(size)
             .saturating_mul(2)
-            .saturating_add(SLACK)
+            .saturating_add(slack_for(heap_bytes))
 }
 
 /// The heap placed in now, and its next free offset.
@@ -300,16 +314,40 @@ static DEFAULT_SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
     now: None,
 });
 
+/// Producer-segregated slab pool for CPU-uploaded buffer copies so short-lived
+/// uploads never pin long-lived GPU-owned copy heaps.
+static UPLOADED_SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
+    counts: &UPLOADED_COUNTS,
+    now: None,
+});
+
 static SHARED_SLABS: Mutex<Slabs<ID3D12Heap>> = Mutex::new(Slabs {
     counts: &SHARED_COUNTS,
     now: None,
 });
 
-/// A device-local heap and an offset in it, never placed before, for a buffer of
-/// `size` bytes, and the place to keep with the copy; `None` for a copy to
-/// commit on its own.
+/// A device-local heap and an offset in it, never placed before, for a GPU-owned
+/// copy of `size` bytes, and the place to keep with the copy; `None` for a copy
+/// to commit on its own.
 pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
     place_unlocked(&DEFAULT_SLABS, size, heap_size(), make_default)
+}
+
+/// A device-local heap and an offset in it for an uploaded buffer copy of
+/// `size` bytes, segregated from GPU-owned slabs.
+pub(crate) fn place_uploaded(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
+    place_unlocked(&UPLOADED_SLABS, size, heap_size(), make_uploaded)
+}
+
+/// Releases any active slab heap whose placed copies have all been dropped.
+pub(crate) fn sweep_empty() {
+    for slabs in [&DEFAULT_SLABS, &UPLOADED_SLABS, &SHARED_SLABS] {
+        let retired = slabs
+            .try_lock()
+            .ok()
+            .and_then(|mut g| g.take_empty_now());
+        drop(retired);
+    }
 }
 
 /// A CPU-visible `WRITE_BACK` L0 heap and offset in it, never placed before,
@@ -319,6 +357,7 @@ pub(crate) fn place_shared(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
 }
 
 static DEFAULT_SAID: std::sync::Once = std::sync::Once::new();
+static UPLOADED_SAID: std::sync::Once = std::sync::Once::new();
 static SHARED_SAID: std::sync::Once = std::sync::Once::new();
 
 fn make_default(heap_bytes: u64) -> Option<ID3D12Heap> {
@@ -332,6 +371,20 @@ fn make_default(heap_bytes: u64) -> Option<ID3D12Heap> {
         &DEFAULT_COUNTS,
         &DEFAULT_SAID,
         "host copies of memory the GPU owns",
+    )
+}
+
+fn make_uploaded(heap_bytes: u64) -> Option<ID3D12Heap> {
+    make_heap(
+        heap_bytes,
+        D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        },
+        crate::residency::Priority::Critical,
+        &UPLOADED_COUNTS,
+        &UPLOADED_SAID,
+        "host copies of uploaded buffers",
     )
 }
 
@@ -513,23 +566,23 @@ mod tests {
     }
 
     #[test]
-    fn tiny_cards_use_8_mib_owned_slab_heaps() {
+    fn tiny_cards_use_4_mib_owned_slab_heaps() {
         assert_eq!(heap_size_for(6 << 30), TINY_CARD_HEAP);
-        assert_eq!(TINY_CARD_HEAP, 8 << 20);
+        assert_eq!(TINY_CARD_HEAP, 4 << 20);
         assert_eq!(heap_size_for(8 << 30), HEAP);
         assert_eq!(heap_size_for(0), HEAP);
         let c = counts();
         let mut slabs = Slabs::<u32> { counts: c, now: None };
         let mut holds = Vec::new();
-        for i in 0..9u32 {
+        for i in 0..5u32 {
             holds.push(slabs.place_in(LARGEST, TINY_CARD_HEAP, |bytes| {
                 assert_eq!(bytes, TINY_CARD_HEAP);
                 Some(i)
             }).unwrap());
         }
-        // 8 slabs fit in the first 8 MiB heap; 9th opens a second 8 MiB heap.
-        assert_eq!(holds[7].0, 0);
-        assert_eq!(holds[8].0, 8);
+        // 4 slabs fit in the first 4 MiB heap; 5th opens a second 4 MiB heap.
+        assert_eq!(holds[3].0, 0);
+        assert_eq!(holds[4].0, 4);
         assert_eq!(c.kept.load(Relaxed), 2 * TINY_CARD_HEAP);
         drop(holds);
         slabs.now = None;

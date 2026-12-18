@@ -2704,6 +2704,15 @@ impl State {
         self.pipeline = pipeline as usize;
     }
 
+    /// Resets a freshly constructed or already-cleared `State` (e.g. swapped
+    /// in from `SPARE_STATES` at submission detach), avoiding a redundant full
+    /// `clear()` on every command-list reset.
+    pub(crate) fn reset_clean(&mut self, pipeline: This) {
+        debug_assert!(self.dynamic.is_empty());
+        debug_assert!(self.held.is_empty());
+        self.pipeline = pipeline as usize;
+    }
+
     /// What dropping it and taking `State::default()` did, keeping the
     /// containers' capacity (`crate::host::Reuse`): the dynamic slots given
     /// back first, as [`Drop`] does, then each field in the order of its

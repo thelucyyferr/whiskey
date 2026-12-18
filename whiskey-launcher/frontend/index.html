@@ -36,7 +36,7 @@
         </div>
         <div class="brand-text">
           <div class="brand-name">Whiskey <span class="edition-pill" id="edition-pill">NVIDIA</span></div>
-          <div class="brand-ver" id="brand-ver">v0.7.1</div>
+          <div class="brand-ver" id="brand-ver">v0.7.2</div>
         </div>
         <div class="lang-pill" id="lang-pill" title="Switch UI Language (EN / ID)">
           <button type="button" class="lang-btn active" data-lang="en">EN</button>
@@ -376,6 +376,18 @@
                   </div>
                 </div>
                 <div class="form-row">
+                  <label class="field-label">Object LOD Distance <button type="button" class="info-btn" data-info="object_lod">i</button></label>
+                  <select id="cfg-object-lod" class="select-input">
+                    <option value="default">100% (Stock Default)</option>
+                    <option value="0.6">60% (Ultra-Light · Max FPS)</option>
+                    <option value="0.75">75% (Performance · 6–8 GB)</option>
+                    <option value="0.85">85% (Balanced)</option>
+                    <option value="1">100% (Stock)</option>
+                    <option value="1.25">125% (High · 12 GB+)</option>
+                    <option value="1.5">150% (Ultra · 16 GB+)</option>
+                  </select>
+                </div>
+                <div class="form-row">
                   <label class="field-label">Crowd Density (NPCs) <button type="button" class="info-btn" data-info="crowd_density">i</button></label>
                   <select id="cfg-crowd-density" class="select-input">
                     <option value="0%">0% (Empty)</option>
@@ -646,6 +658,22 @@
                     <option value="32">32 px (Light Mirror)</option>
                     <option value="48">48 px (Balanced · 8 GB)</option>
                     <option value="96">96 px (Full Mirror · 12 GB+)</option>
+                  </select>
+                </div>
+                <div class="toggle-row" data-edition="nvidia">
+                  <div>
+                    <span class="field-label">DLSS 5 Neural Rendering <span class="badge-beta">DLSS 5 · BETA</span> <button type="button" class="info-btn" data-info="neural_rendering">i</button></span>
+                    <small id="dlss-nr-status-hint">Experimental neural rendering pass (12 GB+ VRAM recommended; requires verified nvngx_dlssnr.dll &amp; driver 610.88+). Off by default.</small>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="cfg-neural-rendering" /><span class="slider"></span></label>
+                </div>
+                <div class="form-row" data-edition="nvidia" id="row-neural-rendering-scale">
+                  <label class="field-label">Neural Rendering Scale <span class="badge-beta">DLSS 5</span> <button type="button" class="info-btn" data-info="neural_rendering_scale">i</button></label>
+                  <select id="cfg-neural-rendering-scale" class="select-input">
+                    <option value="100%">100% (Full · Default)</option>
+                    <option value="75%">75% (Balanced)</option>
+                    <option value="50%">50% (Performance)</option>
+                    <option value="25%">25% (Ultra-Light)</option>
                   </select>
                 </div>
               </div>
@@ -1023,13 +1051,6 @@
                     <option value="6">6 Workers (16 GB+ RAM)</option>
                   </select>
                 </div>
-                <div class="form-row">
-                  <label class="field-label">XMA Audio Buffer <button type="button" class="info-btn" data-info="xma_audio_buffer_ms">i</button></label>
-                  <select id="cfg-xma-buffer" class="select-input">
-                    <option value="60">60 ms (Recommended · P-Core Pro Audio)</option>
-                    <option value="100">100 ms (4-6 Core Anti-Crackle)</option>
-                  </select>
-                </div>
                 <div class="action-row">
                   <button class="btn btn-soft" id="btn-heap-1024" data-edition="nvidia">NVIDIA Shader Heap 1024 MiB</button>
                   <button class="btn btn-soft" id="btn-gpu-pref">Pin High-Perf GPU</button>
@@ -1047,6 +1068,30 @@
               </div>
             </div>
             <div class="card">
+              <div class="form-row">
+                <div>
+                  <label class="field-label">Game Subtitle &amp; UI Language <button type="button" class="info-btn" data-info="game_locale">i</button></label>
+                  <small>Switches in-game subtitle &amp; menu language automatically. Choosing Bahasa Indonesia auto-downloads &amp; applies R709 (Sub by Arie Azhari); switching away auto-restores original files.</small>
+                  <small id="id-auto-status" style="display:block;margin-top:4px;color:var(--accent)" hidden></small>
+                </div>
+                <select id="cfg-game-locale" class="select-input">
+                  <option value="auto">Auto (Windows Default)</option>
+                  <option value="en-US">English (en-US)</option>
+                  <option value="id-ID">Bahasa Indonesia (Auto R709 · Sub by Arie Azhari)</option>
+                  <option value="fr-FR">Français (fr-FR)</option>
+                  <option value="de-DE">Deutsch (de-DE)</option>
+                  <option value="it-IT">Italiano (it-IT)</option>
+                  <option value="es-ES">Español — España (es-ES)</option>
+                  <option value="es-MX">Español — Latinoamérica (es-MX)</option>
+                  <option value="pt-BR">Português — Brasil (pt-BR)</option>
+                  <option value="pl-PL">Polski (pl-PL)</option>
+                  <option value="ru-RU">Русский (ru-RU)</option>
+                  <option value="ko-KR">한국어 (ko-KR)</option>
+                  <option value="zh-CN">简体中文 (zh-CN)</option>
+                  <option value="zh-TW">繁體中文 (zh-TW)</option>
+                  <option value="ja-JP">日本語 (ja-JP)</option>
+                </select>
+              </div>
               <div class="form-row">
                 <label class="field-label">Force Anisotropic Filtering <button type="button" class="info-btn" data-info="force_af">i</button></label>
                 <div class="seg-group" data-bind="force_af">
@@ -1390,7 +1435,7 @@
     </div>
     <div class="popup-hero-center">
       <div class="popup-logo-ring lg"><img src="whiskey-logo.png" alt="" class="popup-logo" /></div>
-      <span class="status-pill accent-pill" id="upd-badge">v0.7.1</span>
+      <span class="status-pill accent-pill" id="upd-badge">v0.7.2</span>
       <h2 id="upd-title">Checking for Updates…</h2>
       <p class="muted" id="upd-body" hidden></p>
     </div>

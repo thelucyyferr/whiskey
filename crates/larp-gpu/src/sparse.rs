@@ -79,14 +79,27 @@ const IDLE_US: u64 = 2_000_000;
 /// Shortened idle window on `<= 6 GiB` cards (1.0 s) so empty sparse chunks
 /// return promptly without thrashing dense-crowd geometry chunk reuse.
 const IDLE_TINY_CARD_US: u64 = 1_000_000;
-/// The same while the card's use is near/past its target (`crate::cardmem`): an empty chunk's
-/// memory is what the card lacks then, and a quarter of a second still spares the chunks a
-/// structure freed and built again a frame later.
-const IDLE_TIGHT_US: u64 = 250_000;
+/// The same while the card's use is past its target/budget (`crate::cardmem`):
+/// 0.5 s spares short-lived chunks and avoids 250 ms WDDM UpdateTileMappings churn.
+const IDLE_TIGHT_US: u64 = 500_000;
 /// Margin below `cardmem::Figures::target()` within which idle chunks unmap at [`IDLE_TIGHT_US`].
-const TIGHT_MARGIN: u64 = 128 << 20;
+const TIGHT_MARGIN: u64 = 0;
 /// Dedicated VRAM threshold for `<= 6 GiB` cards.
 const TINY_CARD: u64 = 7 << 30;
+
+/// True when reserved/sparse tiled buffers are disabled on this host
+/// (`LARP_RT_WHOLE`, `LARP_WINE_NO_SPARSE`, or no hardware tiled-resource tier),
+/// so streamed geometry buffers are committed whole instead.
+pub(crate) fn whole_mode() -> bool {
+    let Some(host) = crate::host::host_if_initialized() else {
+        return larp_core::switch::on("LARP_RT_WHOLE")
+            || match std::env::var("LARP_WINE_NO_SPARSE") {
+                Ok(v) => v != "0",
+                Err(_) => crate::host::on_wine(),
+            };
+    };
+    tier(&host.device) < D3D12_TILED_RESOURCES_TIER_1.0
+}
 
 /// Whether `used` is within [`TIGHT_MARGIN`] of (or past) `target`.
 fn is_tight(used: u64, target: u64) -> bool {
@@ -527,7 +540,16 @@ pub(crate) fn send(host: &crate::host::Host) {
         return;
     }
     let now = crate::host::now_us();
-    let tight = crate::cardmem::figures().is_some_and(|f| is_tight(f.used, f.target()));
+    let now_ms = crate::host::now_ms();
+    let figs = crate::cardmem::figures();
+    let pressure = crate::cardmem::pressure_level();
+    let cutscene_cut = crate::cutscene::recent_camera_cut(now_ms)
+        || (crate::cutscene::active_or_recent_cut(now_ms)
+            && (pressure >= 1
+                || figs.is_some_and(|f| f.target().saturating_sub(f.used) < (1 << 30))));
+    let tight = pressure >= 3
+        || cutscene_cut
+        || figs.is_some_and(|f| is_tight(f.used, f.target()) || f.used > f.budget);
     let idle_for = idle_us_for(tight, host.adapter_memory());
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();

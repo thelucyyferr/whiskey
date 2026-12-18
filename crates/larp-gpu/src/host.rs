@@ -1739,7 +1739,9 @@ static COARSE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Moves [`COARSE_MS`] to the clock (never back, whichever thread moves it
 /// last).
 pub(crate) fn tick() {
-    COARSE_MS.fetch_max(now_ms(), Ordering::Relaxed);
+    let now = now_ms();
+    COARSE_MS.fetch_max(now, Ordering::Relaxed);
+    crate::cutscene::poll(now);
 }
 
 /// This moment, for telling later how long ago it was ([`long_ago`]): the
@@ -1825,6 +1827,23 @@ pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
         MODERATE_MS
     } else {
         NORMAL_MS
+    }
+}
+
+/// Idle timeout for loose/mapped shadow windows (`shadow::let_go_idle`),
+/// tightened during Cutscene Prestream (`<= 2 s`) and immediately after a
+/// `>300m` camera cut or cutscene shot switch (`<= 1 s`) so previous scenes'
+/// windows do not accumulate across rapid cuts. Normal gameplay is unchanged.
+pub(crate) fn shadow_idle_ms(avail_phys: Option<u64>, prestream: bool, recent_cut: bool) -> u64 {
+    const CUTSCENE_MS: u64 = 2_000;
+    const CUT_MS: u64 = 1_000;
+    let base = ram_idle_ms(avail_phys);
+    if recent_cut {
+        base.min(CUT_MS)
+    } else if prestream {
+        base.min(CUTSCENE_MS)
+    } else {
+        base
     }
 }
 
@@ -1935,6 +1954,9 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
+    crate::ownedslab::sweep_empty();
+    trim_bind_spares();
+    crate::pieces::trim_idle();
     crate::heaps::trim_idle();
 }
 
@@ -3272,7 +3294,7 @@ pub(crate) fn heap_early() {
             to: &send.copy.buffer,
             from: &send.upload,
             offset: send.offset,
-            at: send.copy.base_offset(),
+            at: send.copy.base_offset() + send.at,
             len: send.len,
         });
     }
@@ -5424,6 +5446,53 @@ impl<T> Spare<T> {
         self.bytes += size;
         self.kept.push((thing, size));
         None
+    }
+
+    /// Drains oldest (coldest) entries until `self.bytes <= target_bytes`,
+    /// returning them so the caller can drop them outside the lock.
+    fn trim_to(&mut self, target_bytes: u64) -> Vec<(T, u64)> {
+        let mut removed = Vec::new();
+        while self.bytes > target_bytes && !self.kept.is_empty() {
+            let (item, size) = self.kept.remove(0);
+            self.bytes = self.bytes.saturating_sub(size);
+            removed.push((item, size));
+        }
+        removed
+    }
+}
+
+/// Periodically trims cold `Pool::Bind` scratch and constant-buffer spares when
+/// card memory is over target or on tight (`<= 6 GiB`) cards.
+fn trim_bind_spares() {
+    let pressure = crate::cardmem::pressure_level() >= 2
+        || crate::cardmem::figures().is_some_and(|f| f.used > f.budget || f.used > f.target());
+    if !pressure && !is_small_card() {
+        return;
+    }
+    let scratch_target = if pressure {
+        8 << 20
+    } else {
+        16 << 20
+    };
+    let removed_chunks = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let drained = spare.trim_to(scratch_target);
+        for &(_, size) in &drained {
+            ALIVE[3].fetch_sub(1, Ordering::Relaxed);
+            ALIVE[4].fetch_sub(size, Ordering::Relaxed);
+            ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+            ALIVE[2].fetch_sub(size, Ordering::Relaxed);
+        }
+        drained
+    };
+    drop(removed_chunks);
+
+    if pressure {
+        let removed_consts = {
+            let mut spare = CARD_CONST_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+            spare.trim_to(1 << 20)
+        };
+        drop(removed_consts);
     }
 }
 
@@ -9353,7 +9422,7 @@ impl Host {
                     to: &send.copy.buffer,
                     from: &send.upload,
                     offset: send.offset,
-                    at: send.copy.base_offset(),
+                    at: send.copy.base_offset() + send.at,
                     len: send.len,
                 });
             }
@@ -9420,7 +9489,13 @@ impl Host {
                     owned.iter().map(|send| send.copy.as_ref()),
                 );
                 for send in &owned {
-                    list.CopyBufferRegion(&send.copy.buffer, send.copy.base_offset(), &send.upload, send.offset, send.len);
+                    list.CopyBufferRegion(
+                        &send.copy.buffer,
+                        send.copy.base_offset() + send.at,
+                        &send.upload,
+                        send.offset,
+                        send.len,
+                    );
                 }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -9466,7 +9541,7 @@ impl Host {
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
                     offset: send.offset,
-                    at: send.copy.base_offset(),
+                    at: send.copy.base_offset() + send.at,
                     len: send.len,
                 })
                 .collect();
@@ -9501,7 +9576,13 @@ impl Host {
                 );
                 // In the order they were made: a later one holds later bytes.
                 for send in &owned {
-                    list.CopyBufferRegion(&send.copy.buffer, send.copy.base_offset(), &send.upload, send.offset, send.len);
+                    list.CopyBufferRegion(
+                        &send.copy.buffer,
+                        send.copy.base_offset() + send.at,
+                        &send.upload,
+                        send.offset,
+                        send.len,
+                    );
                 }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
@@ -12304,10 +12385,31 @@ impl Host {
         }
     }
 
+    /// Runs an internal post-present graphics list (e.g. DLSS 5 Neural Rendering)
+    /// behind any in-flight compute input copies and signals `fence` with `value`.
+    pub(crate) fn run_own_over_picture(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+    ) -> windows::core::Result<()> {
+        self.order_frame_generation();
+        match self.run_own(list, fence, value) {
+            RunOwn::Signaled => Ok(()),
+            RunOwn::NotExecuted(e) | RunOwn::SignalFailed(e) => Err(e),
+        }
+    }
+
     /// The graphics queue (frame generation's lists when they cannot run
     /// on `crate::present_queue`'s: what its presents wait for).
     pub(crate) fn graphics_queue(&self) -> &ID3D12CommandQueue {
         &self.queues[crate::queues::GRAPHICS]
+    }
+
+    /// Adapter description for DLSS 5 Neural Rendering GPU eligibility checks.
+    pub(crate) fn nr_adapter(&self) -> Option<DXGI_ADAPTER_DESC1> {
+        // SAFETY: live DXGI adapter queried for immutable description.
+        self.adapter.as_ref().and_then(|a| unsafe { a.GetDesc1().ok() })
     }
 
     /// The graphics queue's next work waits until `fence` has reached
@@ -19271,6 +19373,11 @@ impl Host {
                 }
             }
         }
+        // Optional DLSS 5 Neural Rendering on the finished scene before frame
+        // generation, Frame Warp, or direct presentation (default OFF; 0% cost
+        // when disabled).
+        let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
+        let shown = enhanced.as_deref().unwrap_or(shown);
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);

@@ -28,9 +28,12 @@ fn ring_next(head: usize, len: usize) -> usize {
 
 pub(super) struct ConvolutionState {
     ir_partitions: Vec<Spectrum>,
+    ir_nonzero: Vec<bool>,
     num_partitions: usize,
     ring: Vec<Spectrum>,
+    ring_nonzero: Vec<bool>,
     ring_head: usize,
+    active: Vec<(usize, usize)>,
     fft_buf: Box<Spectrum>,
 }
 
@@ -62,20 +65,27 @@ impl ConvolutionState {
             return None;
         }
         let mut ir_partitions = Vec::with_capacity(num_partitions);
+        let mut ir_nonzero = Vec::with_capacity(num_partitions);
         for p in 0..num_partitions {
             let part = &ir_slice[p * FFT_SIZE..(p + 1) * FFT_SIZE];
             let mut spec = Spectrum::ZERO;
+            let mut nz = false;
             for b in 0..HALF_BINS {
                 spec.re[b] = part[2 * b];
                 spec.im[b] = part[2 * b + 1];
+                nz |= part[2 * b] != 0.0 || part[2 * b + 1] != 0.0;
             }
             ir_partitions.push(spec);
+            ir_nonzero.push(nz);
         }
         Some(Self {
             ir_partitions,
+            ir_nonzero,
             num_partitions,
             ring: vec![Spectrum::ZERO; num_partitions],
+            ring_nonzero: vec![false; num_partitions],
             ring_head: 0,
+            active: Vec::with_capacity(num_partitions),
             fft_buf: Box::new(Spectrum::ZERO),
         })
     }
@@ -85,27 +95,37 @@ impl ConvolutionState {
         let output: &mut [f32; BLOCK_SIZE] = (&mut output[..BLOCK_SIZE]).try_into().unwrap();
 
         let plan = fft_plan();
-        pack_zero_padded_input(input, &mut self.fft_buf, plan);
-        fft1024::<false, true>(&mut self.fft_buf, plan);
-        r2c_unpack(&self.fft_buf, &mut self.ring[self.ring_head], plan);
+        let input_nz = input.iter().any(|&s| s != 0.0);
+        if input_nz {
+            pack_zero_padded_input(input, &mut self.fft_buf, plan);
+            fft1024::<false, true>(&mut self.fft_buf, plan);
+            r2c_unpack(&self.fft_buf, &mut self.ring[self.ring_head], plan);
+            self.ring_nonzero[self.ring_head] = true;
+        } else {
+            self.ring_nonzero[self.ring_head] = false;
+        }
 
         let n = self.num_partitions;
         let head = self.ring_head;
-        {
-            let x0 = &self.ring[head];
-            let h0 = &self.ir_partitions[0];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] = x0.re[b] * h0.re[b] - x0.im[b] * h0.im[b];
-                self.fft_buf.im[b] = x0.re[b] * h0.im[b] + x0.im[b] * h0.re[b];
+        self.active.clear();
+        for k in 0..n {
+            let slot = ring_slot(head, n, k);
+            if self.ring_nonzero[slot] && self.ir_nonzero[k] {
+                self.active.push((slot, k));
             }
         }
-        for k in 1..n {
-            let x_part = &self.ring[ring_slot(head, n, k)];
-            let ir_part = &self.ir_partitions[k];
-            for b in 0..HALF_BINS {
-                self.fft_buf.re[b] += x_part.re[b] * ir_part.re[b] - x_part.im[b] * ir_part.im[b];
-                self.fft_buf.im[b] += x_part.re[b] * ir_part.im[b] + x_part.im[b] * ir_part.re[b];
+        self.fft_buf.re.fill(0.0);
+        self.fft_buf.im.fill(0.0);
+        if !self.active.is_empty() {
+            #[cfg(target_arch = "x86_64")]
+            if super::fft::dsp_avx2_fma() {
+                // SAFETY: `dsp_avx2_fma()` verified AVX2 and FMA at runtime.
+                unsafe { accumulate_avx2_fma(&mut self.fft_buf, &self.ring, &self.ir_partitions, &self.active) };
+            } else {
+                accumulate_scalar(&mut self.fft_buf, &self.ring, &self.ir_partitions, &self.active);
             }
+            #[cfg(not(target_arch = "x86_64"))]
+            accumulate_scalar(&mut self.fft_buf, &self.ring, &self.ir_partitions, &self.active);
         }
         self.ring_head = ring_next(head, n);
 
@@ -123,6 +143,68 @@ impl ConvolutionState {
             output[i0] = self.fft_buf.re[CFFT_HALF + j] * IFFT_SCALE * g0;
             output[i1] = self.fft_buf.im[CFFT_HALF + j] * IFFT_SCALE * g1;
         }
+    }
+}
+
+fn accumulate_scalar(
+    acc: &mut Spectrum,
+    ring: &[Spectrum],
+    ir: &[Spectrum],
+    active: &[(usize, usize)],
+) {
+    for &(slot, p) in active {
+        let x = &ring[slot];
+        let h = &ir[p];
+        for b in 0..HALF_BINS {
+            acc.re[b] += x.re[b] * h.re[b] - x.im[b] * h.im[b];
+            acc.im[b] += x.re[b] * h.im[b] + x.im[b] * h.re[b];
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn accumulate_group_avx2_fma<const P: usize>(
+    acc: &mut Spectrum,
+    pairs: [(&Spectrum, &Spectrum); P],
+) {
+    use std::arch::x86_64::*;
+    for b in (0..HALF_BINS).step_by(8) {
+        // SAFETY: HALF_BINS (1024) is a multiple of 8; every Spectrum plane has HALF_BINS floats.
+        unsafe {
+            let mut ar = _mm256_loadu_ps(acc.re.as_ptr().add(b));
+            let mut ai = _mm256_loadu_ps(acc.im.as_ptr().add(b));
+            for &(x, h) in &pairs {
+                let xr = _mm256_loadu_ps(x.re.as_ptr().add(b));
+                let xi = _mm256_loadu_ps(x.im.as_ptr().add(b));
+                let hr = _mm256_loadu_ps(h.re.as_ptr().add(b));
+                let hi = _mm256_loadu_ps(h.im.as_ptr().add(b));
+                ar = _mm256_fmadd_ps(xr, hr, ar);
+                ar = _mm256_fnmadd_ps(xi, hi, ar);
+                ai = _mm256_fmadd_ps(xr, hi, ai);
+                ai = _mm256_fmadd_ps(xi, hr, ai);
+            }
+            _mm256_storeu_ps(acc.re.as_mut_ptr().add(b), ar);
+            _mm256_storeu_ps(acc.im.as_mut_ptr().add(b), ai);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn accumulate_avx2_fma(
+    acc: &mut Spectrum,
+    ring: &[Spectrum],
+    ir: &[Spectrum],
+    active: &[(usize, usize)],
+) {
+    let (groups, tail) = active.as_chunks::<4>();
+    for &group in groups {
+        let pairs = group.map(|(r, p)| (&ring[r], &ir[p]));
+        unsafe { accumulate_group_avx2_fma(acc, pairs) };
+    }
+    for &(r, p) in tail {
+        unsafe { accumulate_group_avx2_fma(acc, [(&ring[r], &ir[p])]) };
     }
 }
 

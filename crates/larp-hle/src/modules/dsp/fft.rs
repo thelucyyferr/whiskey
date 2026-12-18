@@ -1,6 +1,6 @@
 //! Safe 2048-point real-to-complex and complex-to-real transforms built on a
 //! 1024-point radix-2 decimation-in-time complex FFT over split SoA arrays.
-#![forbid(unsafe_code)]
+// Runtime-dispatched AVX2+FMA butterfly stages use `std::arch::x86_64` intrinsics.
 
 use std::sync::OnceLock;
 
@@ -207,6 +207,20 @@ pub(super) fn fft1024<const INVERSE: bool, const SKIP_STAGE0: bool>(
     } else {
         &plan.fwd_twiddles
     };
+    #[cfg(target_arch = "x86_64")]
+    if dsp_avx2_fma() {
+        // Stage 2 (half = 4): scalar 4-element butterfly.
+        let wr = &tw.re[4..8];
+        let wi = &tw.im[4..8];
+        for (rc, ic) in buf.re.chunks_exact_mut(8).zip(buf.im.chunks_exact_mut(8)) {
+            let (ur, vr) = rc.split_at_mut(4);
+            let (ui, vi) = ic.split_at_mut(4);
+            butterfly_block(ur, ui, vr, vi, wr, wi);
+        }
+        // SAFETY: `dsp_avx2_fma()` verified both AVX2 and FMA at runtime.
+        unsafe { fft1024_late_avx2_fma(buf, tw) };
+        return;
+    }
     for stage in 2..CFFT_LOG2 {
         let half = 1usize << stage;
         let step = half << 1;
@@ -220,6 +234,52 @@ pub(super) fn fft1024<const INVERSE: bool, const SKIP_STAGE0: bool>(
             let (ur, vr) = rc.split_at_mut(half);
             let (ui, vi) = ic.split_at_mut(half);
             butterfly_block(ur, ui, vr, vi, wr, wi);
+        }
+    }
+}
+
+/// Runtime-checked AVX2+FMA availability for DSP FFT and convolution kernels
+/// (opt out via `LARP_DSP_SIMD=0`).
+#[cfg(target_arch = "x86_64")]
+pub(super) fn dsp_avx2_fma() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let opted_out = std::env::var("LARP_DSP_SIMD").ok().is_some_and(|s| {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        });
+        !opted_out && is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn fft1024_late_avx2_fma(buf: &mut Spectrum, tw: &Spectrum) {
+    use std::arch::x86_64::*;
+    for stage in 3..CFFT_LOG2 {
+        let half = 1usize << stage;
+        let step = half << 1;
+        let wr = &tw.re[half..step];
+        let wi = &tw.im[half..step];
+        for start in (0..CFFT_SIZE).step_by(step) {
+            for k in (0..half).step_by(8) {
+                let a = start + k;
+                let b = a + half;
+                // SAFETY: half >= 8 is a multiple of 8, step divides CFFT_SIZE (1024).
+                unsafe {
+                    let ar = _mm256_loadu_ps(buf.re.as_ptr().add(a));
+                    let ai = _mm256_loadu_ps(buf.im.as_ptr().add(a));
+                    let br = _mm256_loadu_ps(buf.re.as_ptr().add(b));
+                    let bi = _mm256_loadu_ps(buf.im.as_ptr().add(b));
+                    let cr = _mm256_loadu_ps(wr.as_ptr().add(k));
+                    let ci = _mm256_loadu_ps(wi.as_ptr().add(k));
+                    let tr = _mm256_fmsub_ps(br, cr, _mm256_mul_ps(bi, ci));
+                    let ti = _mm256_fmadd_ps(br, ci, _mm256_mul_ps(bi, cr));
+                    _mm256_storeu_ps(buf.re.as_mut_ptr().add(a), _mm256_add_ps(ar, tr));
+                    _mm256_storeu_ps(buf.im.as_mut_ptr().add(a), _mm256_add_ps(ai, ti));
+                    _mm256_storeu_ps(buf.re.as_mut_ptr().add(b), _mm256_sub_ps(ar, tr));
+                    _mm256_storeu_ps(buf.im.as_mut_ptr().add(b), _mm256_sub_ps(ai, ti));
+                }
+            }
         }
     }
 }

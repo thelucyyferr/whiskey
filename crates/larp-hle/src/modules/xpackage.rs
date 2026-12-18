@@ -74,6 +74,159 @@ extern "system" fn current_identifier(_: This, size: usize, buffer: *mut u8) -> 
     put_string(&identifier(), size, buffer, std::ptr::null_mut())
 }
 
+#[cfg(windows)]
+fn system_preferred_locale() -> String {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserPreferredUILanguages(
+            flags: u32,
+            count: *mut u32,
+            names: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    const MUI_LANGUAGE_NAME: u32 = 8;
+    let (mut count, mut size) = (0, 0);
+    // SAFETY: a null buffer queries the required count of UTF-16 units.
+    if unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut size)
+    } == 0
+    {
+        return "en-US".to_string();
+    }
+    let mut names = vec![0u16; size as usize];
+    // SAFETY: the UTF-16 output buffer contains size units.
+    if unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, names.as_mut_ptr(), &mut size)
+    } == 0
+    {
+        return "en-US".to_string();
+    }
+    names
+        .split(|&unit| unit == 0)
+        .find(|tag| !tag.is_empty())
+        .map(String::from_utf16_lossy)
+        .filter(|tag| !tag.trim().is_empty())
+        .unwrap_or_else(|| "en-US".to_string())
+}
+
+#[cfg(not(windows))]
+fn system_preferred_locale() -> String {
+    "en-US".to_string()
+}
+
+fn resolve_game_locale(env_val: Option<&str>) -> String {
+    let trimmed = env_val.map(str::trim).unwrap_or("");
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("system")
+    {
+        return system_preferred_locale();
+    }
+    // Community Indonesian subtitle packs patch the English string table; route
+    // id / id-ID to en-US so the title loads the patched table cleanly.
+    if trimmed.eq_ignore_ascii_case("id") || trimmed.eq_ignore_ascii_case("id-id") {
+        return "en-US".to_string();
+    }
+    trimmed.to_string()
+}
+
+pub(crate) fn configured_game_locale() -> &'static str {
+    static LOCALE: OnceLock<String> = OnceLock::new();
+    LOCALE.get_or_init(|| {
+        let env = std::env::var("LARP_GAME_LOCALE").ok();
+        let resolved = resolve_game_locale(env.as_deref());
+        if let Some(raw) = env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            tracing::info!(requested = raw, locale = %resolved, "packages: game locale configured");
+        }
+        resolved
+    })
+}
+
+/// Returns `Some(locale)` only when `LARP_GAME_LOCALE` explicitly overrides the
+/// host Windows locale (anything other than unset / empty / `"auto"` / `"system"`).
+pub(crate) fn explicit_game_locale_override() -> Option<&'static str> {
+    static OVERRIDE: OnceLock<Option<String>> = OnceLock::new();
+    OVERRIDE
+        .get_or_init(|| {
+            let raw = std::env::var("LARP_GAME_LOCALE").ok()?;
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("auto")
+                || trimmed.eq_ignore_ascii_case("system")
+            {
+                return None;
+            }
+            let resolved = resolve_game_locale(Some(trimmed));
+            tracing::info!(requested = trimmed, locale = %resolved, "locale: game locale override configured");
+            Some(resolved)
+        })
+        .as_deref()
+}
+
+/// Maps a BCP-47 locale tag to an ISO 3166-1 alpha-2 region code for
+/// `GetUserDefaultGeoName`.
+pub(crate) fn geo_for_locale(locale: &str) -> &'static str {
+    let trimmed = locale.trim();
+    if let Some((_, region)) = trimmed.split_once(['-', '_']) {
+        let r = region.split(['-', '_', '.']).next().unwrap_or(region);
+        if r.eq_ignore_ascii_case("JP") {
+            return "JP";
+        }
+        if r.eq_ignore_ascii_case("KR") {
+            return "KR";
+        }
+        if r.eq_ignore_ascii_case("CN") {
+            return "CN";
+        }
+        if r.eq_ignore_ascii_case("TW") || r.eq_ignore_ascii_case("HK") {
+            return "TW";
+        }
+        if r.eq_ignore_ascii_case("FR") {
+            return "FR";
+        }
+        if r.eq_ignore_ascii_case("DE") {
+            return "DE";
+        }
+        if r.eq_ignore_ascii_case("IT") {
+            return "IT";
+        }
+        if r.eq_ignore_ascii_case("MX") {
+            return "MX";
+        }
+        if r.eq_ignore_ascii_case("ES") {
+            return "ES";
+        }
+        if r.eq_ignore_ascii_case("BR") || r.eq_ignore_ascii_case("PT") {
+            return "BR";
+        }
+        if r.eq_ignore_ascii_case("PL") {
+            return "PL";
+        }
+        if r.eq_ignore_ascii_case("RU") {
+            return "RU";
+        }
+        if r.eq_ignore_ascii_case("GB") {
+            return "GB";
+        }
+    }
+    let lang = trimmed.split(['-', '_', '.']).next().unwrap_or("");
+    if lang.eq_ignore_ascii_case("ja") {
+        "JP"
+    } else if lang.eq_ignore_ascii_case("ko") {
+        "KR"
+    } else {
+        "US"
+    }
+}
+
+extern "system" fn user_locale(_: This, size: usize, buffer: *mut u8) -> HRESULT {
+    let locale = configured_game_locale();
+    tracing::debug!(locale, "packages: user locale");
+    put_string(locale, size, buffer, std::ptr::null_mut())
+}
+
 extern "system" fn is_packaged(_: This) -> bool {
     true
 }
@@ -280,7 +433,7 @@ static VTABLE: Methods<40> = Methods([
     missing::<8> as *const (),          // 0x40 update a monitor
     register_progress as *const (),     // 0x48
     missing::<10> as *const (),         // 0x50 unregister it
-    missing::<11> as *const (),         // 0x58 user locale
+    user_locale as *const (),           // 0x58 user locale
     find_availability as *const (),     // 0x60
     missing::<13> as *const (),         // 0x68 enumerate chunk availability
     change_order as *const (),          // 0x70
@@ -310,3 +463,37 @@ static VTABLE: Methods<40> = Methods([
     mount_result as *const (),          // 0x130
     enumerate as *const (),             // 0x138
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_game_locale;
+
+    #[test]
+    fn explicit_locale_is_preserved_and_trimmed() {
+        assert_eq!(resolve_game_locale(Some("ja-JP")), "ja-JP");
+        assert_eq!(resolve_game_locale(Some("  pt-BR  ")), "pt-BR");
+    }
+
+    #[test]
+    fn indonesian_routes_to_english_table() {
+        assert_eq!(resolve_game_locale(Some("id-ID")), "en-US");
+        assert_eq!(resolve_game_locale(Some("id")), "en-US");
+    }
+
+    #[test]
+    fn auto_returns_non_empty_locale() {
+        assert!(!resolve_game_locale(None).is_empty());
+        assert!(!resolve_game_locale(Some("auto")).is_empty());
+    }
+
+    #[test]
+    fn geo_maps_common_locales() {
+        assert_eq!(super::geo_for_locale("ja-JP"), "JP");
+        assert_eq!(super::geo_for_locale("ko-KR"), "KR");
+        assert_eq!(super::geo_for_locale("zh-CN"), "CN");
+        assert_eq!(super::geo_for_locale("zh-TW"), "TW");
+        assert_eq!(super::geo_for_locale("es-MX"), "MX");
+        assert_eq!(super::geo_for_locale("pt-BR"), "BR");
+        assert_eq!(super::geo_for_locale("en-US"), "US");
+    }
+}

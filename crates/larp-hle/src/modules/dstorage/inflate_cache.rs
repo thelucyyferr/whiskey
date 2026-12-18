@@ -42,14 +42,16 @@ impl Shard {
 
     // Second chance for frequently zoomed assets. A scan of unrelated world
     // data should evict cold entries first. One order entry per live key.
-    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) {
+    // Returns evicted buffers so the caller drops them outside the shard lock.
+    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) -> Vec<Arc<Vec<u8>>> {
+        let mut evicted = Vec::new();
         let cost = value.capacity();
         if cost > budget || self.data.contains_key(&key) {
-            return;
+            return evicted;
         }
         while self.used + cost > budget || self.order.len() >= MAX_ENTRIES {
             let Some(old) = self.order.pop_front() else {
-                return;
+                return evicted;
             };
             if let Some((_, referenced)) = self.data.get_mut(&old)
                 && std::mem::take(referenced)
@@ -59,11 +61,13 @@ impl Shard {
             }
             if let Some((old, _)) = self.data.remove(&old) {
                 self.used -= old.capacity();
+                evicted.push(old);
             }
         }
         self.order.push_back(key);
         self.used += cost;
         self.data.insert(key, (value, false));
+        evicted
     }
 }
 
@@ -130,9 +134,78 @@ fn count(hit: bool, size: usize, memory: bool) {
     }
 }
 
+pub(super) struct Miss {
+    key: Key,
+    limit: usize,
+}
+
+impl Miss {
+    /// Stores decoded bytes in the RAM working set, dropping any evicted
+    /// entries outside the shard mutex.
+    pub(super) fn remember(self, bytes: &[u8]) {
+        if bytes.len() > self.limit {
+            return;
+        }
+        let decoded = Arc::new(bytes.to_vec());
+        let evicted = shard(&self.key)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(self.key, decoded, self.limit);
+        drop(evicted);
+    }
+}
+
+pub(super) enum Lookup {
+    Hit(Arc<Vec<u8>>),
+    Miss(Miss),
+    Direct,
+}
+
+/// Probes the in-RAM decoded zlib working set before checking the persistent
+/// disk store or reading the compressed archive.
+pub(super) fn lookup(request: &Request) -> Lookup {
+    let limit = budget();
+    if request.options != ZLIB && request.options != (ZLIB | MEMORY_SOURCE) {
+        return Lookup::Direct;
+    }
+    let size = request.destination_size;
+    if !(4096..=4 * 1024 * 1024).contains(&size)
+        || size as usize > limit
+        || request.source_size == 0
+        || request.source.is_null()
+    {
+        return Lookup::Direct;
+    }
+    let memory = request.options & MEMORY_SOURCE != 0;
+    let source = if memory {
+        // SAFETY: request validation and lifetime are the same as read_source.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(request.source.cast::<u8>(), request.source_size as usize)
+        };
+        Source::Memory(*blake3::hash(bytes).as_bytes())
+    } else {
+        // SAFETY: file reference is held by this worker until completion.
+        let file = unsafe { &*request.source.cast::<super::Instance<super::File>>() };
+        Source::File {
+            generation: file.state.generation,
+            offset: request.offset,
+            bytes: request.source_size,
+        }
+    };
+    let key = Key { source, size };
+    let bucket = shard(&key);
+    let hit = bucket.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
+    count(hit.is_some(), size as usize, memory);
+    match hit {
+        Some(data) => Lookup::Hit(data),
+        None => Lookup::Miss(Miss { key, limit }),
+    }
+}
+
 /// File reads are stable for the life of the open, read-only, FILE_SHARE_READ
 /// handle. A new open always receives a fresh generation, even at the same
 /// path and object address. Memory sources can be overwritten between reads.
+#[allow(dead_code)]
 pub(super) fn serve(request: &Request) -> Option<Result<Arc<Vec<u8>>, HRESULT>> {
     serve_with_limit(request, budget())
 }
@@ -182,10 +255,11 @@ fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Arc<Vec<u8
         data.truncate(n);
 
         let decoded = Arc::new(data);
-        bucket
+        let evicted = bucket
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, decoded.clone(), limit);
+        drop(evicted);
         Ok(decoded)
     })())
 }

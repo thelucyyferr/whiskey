@@ -455,6 +455,50 @@ pub extern "C" fn _register_thread_local_exe_atexit_callback(_callback: usize) {
 const ERROR_MOD_NOT_FOUND: u32 = 126;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 
+/// Overrides `GetUserDefaultLocaleName` when `LARP_GAME_LOCALE` is explicitly set
+/// so the title picks up the requested subtitle/UI language without changing the
+/// host Windows OS language.
+pub extern "system" fn GetUserDefaultLocaleName(out: *mut u16, cch: i32) -> i32 {
+    if let Some(locale) = super::xpackage::explicit_game_locale_override() {
+        let wide: Vec<u16> = locale.encode_utf16().chain(std::iter::once(0)).collect();
+        let needed = wide.len() as i32;
+        if out.is_null() || cch < needed {
+            host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+            return 0;
+        }
+        // SAFETY: caller supplied a writable UTF-16 buffer of at least `needed` units.
+        unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), out, wide.len()) };
+        return needed;
+    }
+    super::files::host!(
+        "kernelbase.dll",
+        "GetUserDefaultLocaleName": extern "system" fn(*mut u16, i32) -> i32
+    )(out, cch)
+}
+
+/// Overrides `GetUserDefaultGeoName` when `LARP_GAME_LOCALE` is explicitly set.
+pub extern "system" fn GetUserDefaultGeoName(out: *mut u16, cch: i32) -> i32 {
+    if let Some(locale) = super::xpackage::explicit_game_locale_override() {
+        let geo = super::xpackage::geo_for_locale(locale);
+        let wide: Vec<u16> = geo.encode_utf16().chain(std::iter::once(0)).collect();
+        let needed = wide.len() as i32;
+        if cch == 0 {
+            return needed;
+        }
+        if out.is_null() || cch < needed {
+            host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+            return 0;
+        }
+        // SAFETY: caller supplied a writable UTF-16 buffer of at least `needed` units.
+        unsafe { std::ptr::copy_nonoverlapping(wide.as_ptr(), out, wide.len()) };
+        return needed;
+    }
+    super::files::host!(
+        "kernelbase.dll",
+        "GetUserDefaultGeoName": extern "system" fn(*mut u16, i32) -> i32
+    )(out, cch)
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -462,6 +506,7 @@ pub(crate) fn module() -> HleModule {
             "kernel32.dll",
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
+            "api-ms-win-core-localization-*",
             "api-ms-win-core-processthreads-*",
             "api-ms-win-core-debug-*",
             "api-ms-win-core-errorhandling-*",
@@ -472,6 +517,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(GetModuleHandleA),
             hle_export!(GetModuleFileNameW),
             hle_export!(GetModuleFileNameA),
+            hle_export!(GetUserDefaultLocaleName),
+            hle_export!(GetUserDefaultGeoName),
             hle_export!(LoadLibraryExA),
             hle_export!(LoadLibraryExW),
             hle_export!(LoadLibraryA),

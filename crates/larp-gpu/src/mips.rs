@@ -614,10 +614,39 @@ struct Mips {
 }
 
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
+static PENDING_SENT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static HAS_PENDING_SENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn apply_sent_handles(m: &mut Mips, handles: impl IntoIterator<Item = u64>) {
+    for handle in handles {
+        if let Ok(r) = record(m, handle)
+            && let Some(l) = r.loaded.as_mut()
+        {
+            l.unsent = None;
+            l.sent = true;
+        }
+    }
+}
+
+fn drain_sent(m: &mut Mips) {
+    if !HAS_PENDING_SENT.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let pending = {
+        let mut q = PENDING_SENT.lock().unwrap_or_else(|e| e.into_inner());
+        HAS_PENDING_SENT.store(false, std::sync::atomic::Ordering::Release);
+        std::mem::take(&mut *q)
+    };
+    if !pending.is_empty() {
+        apply_sent_handles(m, pending);
+    }
+}
 
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
     let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(Mips::default))
+    let m = g.get_or_insert_with(Mips::default);
+    drain_sent(m);
+    f(m)
 }
 
 /// Buffers registered and not landed: with none, a request's destination
@@ -1903,6 +1932,8 @@ struct Store {
     going: VecDeque<(u64, u64, u64)>,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: Option<u64>,
+    /// Last observed `>300m` camera-cut epoch (`crate::cutscene::camera_cut_epoch`).
+    last_camera_cut_epoch: u64,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
     /// `LARP_KEPT_AGAIN` (`crate::keptagain`): SLRU/2Q protected kept-mip eviction
@@ -2045,17 +2076,40 @@ impl Store {
             return;
         };
         let dedicated = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
-        self.limit = kept_limit_for(Some(f.target()), kept_cap(), dedicated);
+        let now_ms = crate::host::now_ms();
+        let cut_epoch = crate::cutscene::camera_cut_epoch();
+        // Gate the one-shot flush on `recent_camera_cut(now_ms)` so a cut that
+        // happened while `self.kept` was empty never triggers a delayed flush
+        // minutes later during normal gameplay.
+        let camera_cut =
+            cut_epoch != self.last_camera_cut_epoch && crate::cutscene::recent_camera_cut(now_ms);
+        self.last_camera_cut_epoch = cut_epoch;
+        let prestream_or_cut = crate::cutscene::active_or_recent_cut(now_ms);
+        let pressure = crate::cardmem::pressure_level();
+        self.limit = kept_limit_with_cutscene(
+            f.target(),
+            f.used,
+            pressure,
+            kept_cap(),
+            dedicated,
+            prestream_or_cut,
+            camera_cut,
+        );
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let eff_used = crate::cardmem::effective_used(f);
-        let asked = eff_used.saturating_add(f.reserve()).saturating_sub(f.target());
+        let target = f.target();
+        let asked = eff_used.saturating_add(f.mip_trim_reserve()).saturating_sub(target);
         if asked == 0 {
             return;
         }
+        let floor = kept_trim_floor(f.used, f.budget, target, self.limit);
         let Some([heaps, taken]) = crate::texheap::bytes() else { return };
         let mut free = heaps.saturating_sub(taken) + going;
         while free < asked {
+            if floor > 0 && self.kept_bytes <= floor {
+                break;
+            }
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
         }
@@ -2156,6 +2210,19 @@ const TINY_CARD: u64 = 7 << 30;
 const TINY_CARD_KEPT_LIMIT: u64 = 192 << 20;
 const WHISKEY_LOW_RAM_KEPT_LIMIT: u64 = 128 << 20;
 
+/// Minimum hot-working-set SLRU bytes preserved in [`Store::trim`] so
+/// normal driving under the WDDM cliff (`used <= budget - 64 MiB`) does not
+/// wipe `kept_mb` to 0 every frame and trigger constant drop/re-upload/compaction
+/// churn. Above `budget - 64 MiB`, drops to 0 so every kept byte can shed.
+fn kept_trim_floor(used: u64, budget: u64, target: u64, limit: u64) -> u64 {
+    let safe_ceiling = budget.saturating_sub(64 << 20).max(target);
+    if used <= safe_ceiling {
+        (64 << 20).min(limit / 2)
+    } else {
+        0
+    }
+}
+
 fn whiskey_low_ram_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| larp_core::switch::on("LARP_WHISKEY_LOW_RAM"))
@@ -2182,6 +2249,38 @@ fn kept_limit_for(target: Option<u64>, cap: Option<u64>, dedicated: u64) -> u64 
     }
 }
 
+/// Free VRAM headroom under `target` below which cutscene/camera-cut kept
+/// texture trimming activates (1 GiB).
+const CUTSCENE_TRIM_HEADROOM: u64 = 1 << 30;
+
+/// Effective kept-texture ceiling aligned with Cutscene Prestream and `>300m`
+/// camera cuts while keeping normal gameplay 100% identical to [`kept_limit_for`].
+fn kept_limit_with_cutscene(
+    target: u64,
+    used: u64,
+    pressure: u32,
+    cap: Option<u64>,
+    dedicated: u64,
+    prestream_or_shot: bool,
+    camera_cut: bool,
+) -> u64 {
+    if let Some(c) = cap {
+        return c;
+    }
+    let normal = kept_limit_for(Some(target), None, dedicated);
+    let tight = pressure >= 1 || target.saturating_sub(used) < CUTSCENE_TRIM_HEADROOM;
+    if !tight {
+        return if camera_cut { normal / 2 } else { normal };
+    }
+    if camera_cut {
+        return 0;
+    }
+    if prestream_or_shot {
+        return normal.min((target / 48).clamp(64 << 20, 128 << 20));
+    }
+    normal
+}
+
 #[cfg(test)]
 fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
     kept_limit_for(target, cap, 0)
@@ -2206,7 +2305,7 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{ContentIndex, Name, TINY_CARD_KEPT_LIMIT, kept_limit, kept_limit_for, parse_kept_cap};
+    use super::{ContentIndex, Name, TINY_CARD_KEPT_LIMIT, kept_limit, kept_limit_for, kept_trim_floor, parse_kept_cap};
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
@@ -2258,6 +2357,22 @@ mod kept_cap_tests {
     }
 
     #[test]
+    fn kept_trim_floor_holds_64_mib_below_wddm_margin_and_zeros_above() {
+        const MIB: u64 = 1 << 20;
+        let budget = 5152 * MIB;
+        let target = 4768 * MIB;
+        let limit = 128 * MIB;
+        // Safe zone (4980 MiB <= 5088 MiB): preserves 64 MiB hot SLRU floor.
+        assert_eq!(kept_trim_floor(4980 * MIB, budget, target, limit), 64 * MIB);
+        // Right at safe ceiling (5088 MiB): still preserves 64 MiB.
+        assert_eq!(kept_trim_floor(5088 * MIB, budget, target, limit), 64 * MIB);
+        // Above budget - 64 MiB (5100 MiB): drops to 0 so all kept bytes can shed.
+        assert_eq!(kept_trim_floor(5100 * MIB, budget, target, limit), 0);
+        // Respects half-limit bound when limit < 128 MiB.
+        assert_eq!(kept_trim_floor(4980 * MIB, budget, target, 64 * MIB), 32 * MIB);
+    }
+
+    #[test]
     fn the_cap_is_megabytes_and_unset_or_unreadable_is_no_cap() {
         assert_eq!(parse_kept_cap(None), None);
         assert_eq!(parse_kept_cap(Some("")), None);
@@ -2284,6 +2399,11 @@ pub(crate) fn kept_bytes() -> u64 {
 /// at times. Its exchanges are queued as a storage worker's are
 /// ([`exchange`]); a storage worker's keep looks too (`Store::keep`).
 pub(crate) fn submission() {
+    if HAS_PENDING_SENT.load(std::sync::atomic::Ordering::Acquire)
+        && let Ok(mut g) = MIPS.try_lock()
+    {
+        drain_sent(g.get_or_insert_with(Mips::default));
+    }
     let compaction = COMPACT_LOOKS.fetch_add(1, Relaxed) % COMPACT_EVERY == 0;
     {
         let mut due = COMPACT_DUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -2351,9 +2471,11 @@ fn compact_soon() {
 // (`object_asked`: the object has the texture itself) and its upload has
 // gone. Textures of several planes are left where they are.
 
-/// The most bytes and textures moved at one look.
-const COMPACT_MOST_BYTES: u64 = 32 << 20;
-const COMPACT_MOST_TEXTURES: usize = 48;
+/// The most bytes and textures moved at one look (paced smaller under budget
+/// so periodic mip relocation bursts do not spike frametimes into red hitches;
+/// doubles automatically when VRAM is over WDDM budget).
+const COMPACT_MOST_BYTES: u64 = 12 << 20;
+const COMPACT_MOST_TEXTURES: usize = 12;
 /// The most sparse heaps looked at, and what a heap holds at most to be one
 /// (thousandths of its size).
 const COMPACT_HEAPS: usize = 64;
@@ -2416,10 +2538,13 @@ fn compact_look() {
     let now = crate::host::started();
     let mut cooled = COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
     cooled.retain(|_, &mut until| until > now);
+    let over_budget = crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
+    let max_textures = if over_budget { COMPACT_MOST_TEXTURES * 2 } else { COMPACT_MOST_TEXTURES };
+    let max_bytes = if over_budget { COMPACT_MOST_BYTES * 2 } else { COMPACT_MOST_BYTES };
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     let mut placed = Vec::new();
     for g in order {
-        if moved >= COMPACT_MOST_TEXTURES || bytes >= COMPACT_MOST_BYTES || refused >= COMPACT_MOST_REFUSED {
+        if moved >= max_textures || bytes >= max_bytes || refused >= COMPACT_MOST_REFUSED {
             break;
         }
         let heap = g.hosted.heap();
@@ -3007,17 +3132,31 @@ thread_local! {
 /// handle's levels are read on the card from here on ([`level_image`]),
 /// and its upload memory goes.
 pub(crate) fn sent(handles: impl IntoIterator<Item = u64>) {
-    // (Under one taking of the handles' lock: a submission's exchanges.)
-    with_mips(|m| {
-        for handle in handles {
-            if let Ok(r) = record(m, handle)
-                && let Some(l) = r.loaded.as_mut()
-            {
-                l.unsent = None;
-                l.sent = true;
-            }
+    let mut iter = handles.into_iter().peekable();
+    if iter.peek().is_none() {
+        return;
+    }
+    // Avoid blocking the submission thread when a background mip compaction or
+    // detile worker holds `MIPS`: defer the handles to `PENDING_SENT`, which is
+    // always drained before the very next `with_mips` access.
+    match MIPS.try_lock() {
+        Ok(mut g) => {
+            let m = g.get_or_insert_with(Mips::default);
+            drain_sent(m);
+            apply_sent_handles(m, iter);
         }
-    });
+        Err(std::sync::TryLockError::Poisoned(e)) => {
+            let mut g = e.into_inner();
+            let m = g.get_or_insert_with(Mips::default);
+            drain_sent(m);
+            apply_sent_handles(m, iter);
+        }
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let mut q = PENDING_SENT.lock().unwrap_or_else(|e| e.into_inner());
+            q.extend(iter);
+            HAS_PENDING_SENT.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 /// A reader's plain image of title level `level` of loaded handle

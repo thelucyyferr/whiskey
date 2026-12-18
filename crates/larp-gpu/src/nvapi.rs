@@ -77,7 +77,7 @@ const NV_HEAP_PARAMS_VER1: u32 = (size_of::<NvHeapParams>() as u32) | (1 << 16);
 const _: () = assert!(size_of::<NvHeapParams>() == 8);
 const _: () = assert!(NV_HEAP_PARAMS_VER1 == 0x0001_0008);
 
-type QueryInterfaceFn = unsafe extern "C" fn(u32) -> *mut c_void;
+pub(crate) type QueryInterfaceFn = unsafe extern "C" fn(u32) -> *mut c_void;
 type InitializeFn = unsafe extern "C" fn() -> i32;
 type QueryCvvFn = unsafe extern "C" fn(*mut c_void, *mut u64, *mut u64) -> i32;
 type CreateHeap2Fn =
@@ -103,6 +103,26 @@ fn cvv_asked() -> bool {
         return parsed;
     }
     ASKED.load(Ordering::Relaxed)
+}
+
+/// Resolves `nvapi_QueryInterface` from `nvapi64.dll` in System32 and ensures
+/// `NvAPI_Initialize` has succeeded once per process.
+pub(crate) fn query_interface() -> Option<QueryInterfaceFn> {
+    static QI: OnceLock<Option<QueryInterfaceFn>> = OnceLock::new();
+    *QI.get_or_init(|| unsafe {
+        let dll = LoadLibraryExW(w!("nvapi64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let qi_raw = GetProcAddress(dll, PCSTR::from_raw(c"nvapi_QueryInterface".as_ptr().cast()))?;
+        let qi = std::mem::transmute::<unsafe extern "system" fn() -> isize, QueryInterfaceFn>(qi_raw);
+        let init_raw = qi(ID_INITIALIZE);
+        if init_raw.is_null() {
+            return None;
+        }
+        let init = std::mem::transmute::<*mut c_void, InitializeFn>(init_raw);
+        if init() != 0 {
+            return None;
+        }
+        Some(qi)
+    })
 }
 
 /// Dynamically load `nvapi64.dll` from `System32`, initialise NVAPI once, and resolve the CVV

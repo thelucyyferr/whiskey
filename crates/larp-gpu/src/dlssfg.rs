@@ -380,6 +380,11 @@ pub fn generated_each() -> u32 {
     GENERATED_EACH.load(Acquire)
 }
 
+/// True when DLSS frame generation (native NGX or Streamline) is asked for.
+pub(crate) fn dlss_wanted() -> bool {
+    asked() != 0 && chosen() == Generator::Dlss
+}
+
 /// The generator that generates now.
 pub fn running() -> Option<Generator> {
     let cur = RUNNING.load(Acquire);
@@ -954,6 +959,8 @@ struct Inputs {
     vectors_at_output: bool,
     camera: Option<Camera>,
     consumed: crate::framewarp::ConsumedInput,
+    serial: u64,
+    nr_epoch: u64,
 }
 
 static COPIES: Mutex<CopyPool> = Mutex::new(CopyPool { pairs: Vec::new() });
@@ -1177,8 +1184,13 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) and Reflex 2 Frame Warp tag the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::framewarp::wants_inputs() {
+    // Streamline's frame generation (`crate::slfg`), Reflex 2 Frame Warp, and DLSS 5 NR tag the same copies.
+    let nr_epoch = crate::dlss::nr::epoch();
+    if generated_each() == 0
+        && !(crate::slfg::live() && asked() != 0)
+        && !crate::framewarp::wants_inputs()
+        && nr_epoch == 0
+    {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1246,6 +1258,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // may still run: its own claim keeps the pair out of the ring until then.
     list.hold(Box::new(lease.clone()));
     COPIED.fetch_add(1, Relaxed);
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let serial = if nr_epoch == 0 { 0 } else { SERIAL.fetch_add(1, Relaxed) + 1 };
     let inputs = Inputs {
         copies: copies.clone(),
         lease,
@@ -1261,6 +1275,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
         consumed: crate::framewarp::snapshot_consumed(),
+        serial,
+        nr_epoch,
     };
     let key = crate::list::submitted_as(title_list) as usize;
     let mut pending = held(&PENDING);
@@ -1426,6 +1442,94 @@ impl View {
         let row = |i: usize, sign: f64| [0, 1, 2].map(|j| (self.to_world[i][j] * sign) as f32);
         [row(0, 1.0), row(1, 1.0), row(2, -1.0), row(3, 1.0)]
     }
+
+    fn position(&self) -> [f64; 3] {
+        [self.to_world[3][0], self.to_world[3][1], self.to_world[3][2]]
+    }
+
+    fn step_from(&self, earlier: &View) -> [f64; 3] {
+        let a = self.position();
+        let b = earlier.position();
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+
+    /// Detects discontinuous single-frame camera cuts (e.g., cutscene shot /
+    /// reverse-shot transitions where the title omitted FSR2's `reset` bit).
+    /// Smooth panning and high-speed car-chase cutscenes stay continuous via
+    /// velocity-continuity checks (`prev_step`).
+    fn is_camera_cut(&self, earlier: &View, prev_step: Option<[f64; 3]>, in_cutscene: bool) -> bool {
+        let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let row3 = |v: &View, i: usize| [v.to_world[i][0], v.to_world[i][1], v.to_world[i][2]];
+        let fwd_dot = dot3(row3(self, 2), row3(earlier, 2));
+        let up_dot = dot3(row3(self, 1), row3(earlier, 1));
+        let delta = self.step_from(earlier);
+        let dist_sq = dot3(delta, delta);
+        // Hard global thresholds (impossible without a cut/teleport in gameplay):
+        // >12 m/frame (~1,300 km/h @ 30 fps) or >60° instantaneous orientation/roll snap.
+        if dist_sq > 12.0 * 12.0 || fwd_dot < 0.5 || up_dot < 0.5 {
+            return true;
+        }
+        if !in_cutscene {
+            return false;
+        }
+        // Cutscene shot-cut thresholds: >31.8° angle cut, >4.6° instantaneous focal-length
+        // switch, or >1.5 m/frame acceleration jump (ignores constant-velocity car chases).
+        let fov_diff = (self.fov - earlier.fov).abs();
+        if fwd_dot < 0.85 || fov_diff > 0.08 {
+            return true;
+        }
+        match prev_step {
+            Some(prev) => {
+                let jump = [delta[0] - prev[0], delta[1] - prev[1], delta[2] - prev[2]];
+                dot3(jump, jump) > 1.5 * 1.5
+            }
+            None => dist_sq > 4.0 * 4.0,
+        }
+    }
+}
+
+/// Tracks camera continuity across consecutive frames so discontinuous cutscene
+/// shot cuts trigger temporal resets even when the title omits FSR2's reset bit.
+#[derive(Default)]
+struct CameraHistory {
+    earlier: Option<View>,
+    prev_step: Option<[f64; 3]>,
+}
+
+impl CameraHistory {
+    fn clear(&mut self) {
+        self.earlier = None;
+        self.prev_step = None;
+    }
+
+    fn is_cut(&self, view: &View, in_cutscene: bool) -> bool {
+        self.earlier.as_ref().is_some_and(|prev| view.is_camera_cut(prev, self.prev_step, in_cutscene))
+    }
+
+    fn record(&mut self, view: View, reset: bool) {
+        self.prev_step = (!reset).then(|| self.earlier.as_ref().map(|prev| view.step_from(prev))).flatten();
+        self.earlier = Some(view);
+    }
+}
+
+/// Called from `dlss::dispatch` before DLSS SR evaluation so unflagged cutscene
+/// camera cuts reset both the upscaler and frame generation.
+pub(crate) fn detect_upscaler_camera_cut(planes: [f32; 2], fov: f32, depth_inverted: bool, title_reset: bool) -> bool {
+    static TRACKER: Mutex<CameraHistory> = Mutex::new(CameraHistory { earlier: None, prev_step: None });
+    let camera = CAMERA_SOURCE.get().and_then(|read| read());
+    let view = camera.as_ref().and_then(|c| View::of_dispatch(c, planes, fov, depth_inverted));
+    let mut history = held(&TRACKER);
+    let Some(view) = view else {
+        if title_reset {
+            history.clear();
+        } else {
+            history.prev_step = None;
+        }
+        return false;
+    };
+    let cut = !title_reset && history.is_cut(&view, crate::cutscene::prestream_active());
+    history.record(view, title_reset || cut);
+    cut
 }
 
 /// A list of ours and its allocator, our fence's value behind its last
@@ -1685,6 +1789,8 @@ struct Presenting {
     interval: Duration,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
+    /// Previous frame-to-frame camera displacement for velocity-continuous cut detection.
+    prev_step: Option<[f64; 3]>,
     /// The next evaluation starts anew: the frame before it was not given
     /// to the feature.
     anew: bool,
@@ -1933,6 +2039,7 @@ impl Presenting {
             last: None,
             interval: Duration::from_micros(33_333),
             earlier: None,
+            prev_step: None,
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
@@ -2994,6 +3101,7 @@ fn switch(
         Some(p) => {
             p.anew = true;
             p.earlier = None;
+            p.prev_step = None;
             p.failures = 0;
         }
         None => {
@@ -3090,6 +3198,7 @@ pub(crate) fn present(
         counter.fetch_add(1, Relaxed);
         p.anew = true;
         p.earlier = None;
+        p.prev_step = None;
         false
     };
     if plain {
@@ -3160,7 +3269,10 @@ pub(crate) fn present(
         );
         return aside(p, failed);
     };
-    let reset = p.anew || inputs.reset || p.earlier.is_none();
+    let camera_cut = p.earlier.as_ref().is_some_and(|prev| {
+        view.is_camera_cut(prev, p.prev_step, crate::cutscene::prestream_active())
+    });
+    let reset = p.anew || inputs.reset || p.earlier.is_none() || camera_cut;
     let earlier = p.earlier.unwrap_or(view);
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     let mut made = None;
@@ -3385,6 +3497,7 @@ pub(crate) fn present(
         // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
+        p.prev_step = None;
         clear_frame_fences();
         if let (Some(set), Some(side)) = (set, p.on_queue.as_mut()) {
             // After what still waits.
@@ -3409,6 +3522,7 @@ pub(crate) fn present(
     }
     p.failures = 0;
     p.anew = false;
+    p.prev_step = (!reset).then(|| p.earlier.as_ref().map(|prev| view.step_from(prev))).flatten();
     p.earlier = Some(view);
     note_frame_fence(&p.fence, p.sent);
     RESETS.fetch_add(u64::from(reset), Relaxed);
@@ -3476,6 +3590,7 @@ pub(crate) fn before_resize() -> bool {
     p.anchor = None;
     p.anew = true;
     p.earlier = None;
+    p.prev_step = None;
     true
 }
 
@@ -3791,6 +3906,7 @@ struct StreamlineCamera {
 /// The camera of the last frame given to Streamline: `None` when the present
 /// before had no usable frame, `Some(None)` when its frame had no camera.
 static SL_EARLIER: Mutex<Option<Option<View>>> = Mutex::new(None);
+static SL_PREV_STEP: Mutex<Option<[f64; 3]>> = Mutex::new(None);
 
 /// `LARP_SLFG_NO_CAMERA=1`: Streamline's frame generation is given identity
 /// clip-to-clip transforms and a camera at the origin, as from #590 to
@@ -3981,11 +4097,76 @@ pub(crate) fn peek_for_framewarp(consume: bool) -> Option<crate::framewarp::Warp
     })
 }
 
+/// What neural rendering ([`crate::dlss::nr`]) reads of the frame the title
+/// presents next.
+pub(crate) struct NrInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    pub(crate) render: [u32; 2],
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    pub(crate) serial: u64,
+    pub(crate) hold: Box<dyn std::any::Any + Send>,
+}
+
+fn nr_taken_later() -> bool {
+    (crate::slfg::live() && asked() != 0)
+        || wanted().1 != 0
+        || generated_each() != 0
+        || crate::framewarp::active()
+}
+
+/// The inputs of the last frame submitted, for neural rendering, which runs at
+/// present before any frame generator or Frame Warp. Leaves inputs in place
+/// when a downstream consumer will also take them at the same present, or takes
+/// them when NR is the sole consumer.
+pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
+    let taken_later = nr_taken_later();
+    let mut slot = held(&SUBMITTED);
+    let matches = slot.as_ref().is_some_and(|i| i.nr_epoch == epoch);
+    if !matches {
+        if !taken_later {
+            slot.take();
+        }
+        return None;
+    }
+    let build = |i: &Inputs| NrInputs {
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        render: i.render,
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        serial: i.serial,
+        hold: Box::new((i.copies.clone(), i.lease.clone())),
+    };
+    if taken_later {
+        slot.as_ref().map(build)
+    } else {
+        slot.take().map(|i| build(&i))
+    }
+}
+
+/// Drops any pending NR-only input copies when NR stops/pauses and no other
+/// consumer (FG / Streamline / FrameWarp) needs them.
+pub(crate) fn release_nr_inputs() {
+    if !nr_taken_later() {
+        let mut slot = held(&SUBMITTED);
+        if slot.as_ref().is_some_and(|i| i.nr_epoch != 0) {
+            slot.take();
+        }
+    }
+}
+
 pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
     let frame = streamline_frame(enabled);
     if frame.is_none() {
         // No frame given: the next one has no earlier camera.
         *held(&SL_EARLIER) = None;
+        *held(&SL_PREV_STEP) = None;
     }
     frame
 }
@@ -4008,7 +4189,19 @@ fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
         return None;
     };
     let view = if streamline_without_camera() { None } else { inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) };
-    let (camera, anew) = streamline_camera(held(&SL_EARLIER).replace(view), view);
+    let previous = held(&SL_EARLIER).replace(view);
+    let (camera, anew) = streamline_camera(previous, view);
+    let mut prev_step = held(&SL_PREV_STEP);
+    let camera_cut = match (view, previous.flatten()) {
+        (Some(cur), Some(prev)) => cur.is_camera_cut(&prev, *prev_step, crate::cutscene::prestream_active()),
+        _ => false,
+    };
+    let reset = inputs.reset || anew || camera_cut;
+    *prev_step = match (reset, view, previous.flatten()) {
+        (false, Some(cur), Some(prev)) => Some(cur.step_from(&prev)),
+        _ => None,
+    };
+    drop(prev_step);
     TITLE_FRAMES.fetch_add(1, Relaxed);
     Some(ForStreamline {
         depth: inputs.copies.depth.clone(),
@@ -4019,7 +4212,7 @@ fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
         camera,
         jitter: inputs.jitter,
         vectors_scale: inputs.vectors_scale,
-        reset: inputs.reset || anew,
+        reset,
         depth_inverted: inputs.depth_inverted,
         vectors_jittered: inputs.vectors_jittered,
         keep: inputs.lease.streamline(STREAMLINE_PRESENT.load(Relaxed)),

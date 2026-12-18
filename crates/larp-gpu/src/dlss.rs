@@ -54,6 +54,8 @@ use windows::core::Interface;
 
 use crate::object::This;
 
+pub mod nr;
+
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
 /// `LARP_UPSCALER=off` (or `0`, its number) leaves the title's own, unhooked.
@@ -379,7 +381,7 @@ const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 // NGX constants (`nvsdk_ngx_defs.h`).
-const NGX_VERSION_API: u32 = 0x15;
+pub(super) const NGX_VERSION_API: u32 = 0x15;
 const NGX_ENGINE_CUSTOM: i32 = 0;
 const NGX_FEATURE_SUPER_SAMPLING: i32 = 1;
 const DLSS_IS_HDR: i32 = 1 << 0;
@@ -655,7 +657,7 @@ pub(crate) struct Layout {
     name: &'static str,
 }
 
-const LAYOUTS: [Layout; 2] = [
+pub(super) const LAYOUTS: [Layout; 2] = [
     Layout {
         set_u32: 4,
         set_i32: 3,
@@ -766,6 +768,8 @@ pub(crate) struct Ngx {
     pub(crate) evaluate: EvaluateFeature,
     pub(crate) release: ReleaseFeature,
     pub(crate) layout: Layout,
+    pub(super) model_dir: Option<String>,
+    pub(super) extra_dirs: Vec<String>,
     preset: u32,
     negate_jitter: bool,
 }
@@ -853,7 +857,7 @@ fn load_core() -> Result<(usize, String), String> {
     Err(format!("no NGX core ({})", tried.join(", ")))
 }
 
-fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
+pub(super) fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
     use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
     // SAFETY: a loaded module and a terminated name.
     match unsafe { GetProcAddress(module as _, name.as_ptr().cast()) } {
@@ -1094,6 +1098,8 @@ pub fn prepare() -> Result<String, String> {
         evaluate,
         release,
         layout,
+        model_dir: model.clone(),
+        extra_dirs: Vec::new(),
         preset,
         negate_jitter,
     });
@@ -1685,6 +1691,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let frame_ms: f32 = read(desc, 0x190);
     let pre_exposure: f32 = read(desc, 0x194);
     let reset = read::<u8>(desc, 0x198) != 0;
+    let planes: [f32; 2] = [read(desc, 0x19C), read(desc, 0x1A0)];
+    let fov: f32 = read(desc, 0x1A4);
+    let depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0;
+    let reset = reset || crate::dlssfg::detect_upscaler_camera_cut(planes, fov, depth_inverted, reset);
     let dispatch_flags: u32 = read(desc, 0x1AC);
     if dispatch_flags != 0 && ctx.fsr.is_none() {
         static SAID: AtomicBool = AtomicBool::new(false);

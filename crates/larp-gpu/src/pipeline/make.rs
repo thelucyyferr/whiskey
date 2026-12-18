@@ -2394,8 +2394,15 @@ fn workers() -> bool {
                         }
                         BUSY.fetch_sub(1, Ordering::Relaxed);
                         // Raised by a waiter: only the worker sets itself
-                        // back, at its next pipeline ([`after_made`]).
+                        // back, immediately restoring E-core affinity & target
+                        // priority before parking on `next(i)`.
                         raised = after_made(lock, mark, raised);
+                        if raised.is_none() {
+                            let want = raised_now(holding_input(), raise_in_hold());
+                            raised = set_own_priority(lock, mark, raised, want, |normal| {
+                                set_own_thread_priority(normal);
+                            });
+                        }
                         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
                         WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
                         WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
@@ -2476,38 +2483,106 @@ fn worker_id(i: usize) -> u32 {
     u32::try_from(i + 1).unwrap_or(u32::MAX)
 }
 
-/// Sets the calling worker's own priority: normal, or below normal.
-/// Whether it was set.
+fn process_affinity_mask() -> Option<usize> {
+    static MASK: OnceLock<Option<usize>> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+        let mut process: usize = 0;
+        let mut system: usize = 0;
+        // SAFETY: queries this process's affinity mask.
+        let ok = unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system) } != 0;
+        (ok && process != 0).then_some(process)
+    })
+}
+
+fn unpin_worker_to_all_cores(thread: windows_sys::Win32::Foundation::HANDLE) {
+    use windows_sys::Win32::System::Threading::{
+        SetThreadAffinityMask, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE, ThreadPowerThrottling,
+    };
+    if let Some(mask) = process_affinity_mask() {
+        // SAFETY: valid thread handle with THREAD_SET_INFORMATION (or current thread pseudo-handle).
+        unsafe {
+            let _ = SetThreadAffinityMask(thread, mask);
+        }
+    }
+    let high_qos = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: valid thread handle and properly sized THREAD_POWER_THROTTLING_STATE.
+    unsafe {
+        let _ = SetThreadInformation(
+            thread,
+            ThreadPowerThrottling,
+            (&raw const high_qos).cast(),
+            std::mem::size_of_val(&high_qos) as u32,
+        );
+    }
+}
+
+/// Sets the calling worker's own priority: normal (temporarily unpinned to all
+/// cores so a draw-blocking compile finishes on P-cores), or below normal
+/// (returned to efficiency cores via `background_thread`). Whether it was set.
 fn set_own_thread_priority(normal: bool) -> bool {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
     };
+    // SAFETY: pseudo handle for the calling thread.
+    let thread = unsafe { GetCurrentThread() };
     let priority = if normal { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
     // SAFETY: a plain call on our own thread's pseudo handle.
-    unsafe { SetThreadPriority(GetCurrentThread(), priority) != 0 }
+    let ok = unsafe { SetThreadPriority(thread, priority) != 0 };
+    if normal {
+        unpin_worker_to_all_cores(thread);
+    } else {
+        crate::host::background_thread();
+    }
+    ok
 }
 
 /// Keeps worker `i`'s thread handle for [`boost_maker`] (on the worker's own thread).
 fn register_worker(i: usize) {
     use windows_sys::Win32::Foundation::{DuplicateHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentThread, THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
+        GetCurrentProcess, GetCurrentThread, THREAD_QUERY_INFORMATION, THREAD_QUERY_LIMITED_INFORMATION,
+        THREAD_SET_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
     };
     let Some(slot) = WORKER_HANDLES.get(i) else { return };
     let mut handle: HANDLE = std::ptr::null_mut();
     // SAFETY: duplicates this thread's pseudo handle into a real one, for
-    // this process, with no options.
-    let duplicated = unsafe {
+    // this process, with full set/query rights so `boost_maker` can raise
+    // priority and temporarily open E-core affinity to P-cores.
+    let full_rights = THREAD_SET_INFORMATION
+        | THREAD_QUERY_INFORMATION
+        | THREAD_SET_LIMITED_INFORMATION
+        | THREAD_QUERY_LIMITED_INFORMATION;
+    let limited_rights = THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION;
+    let mut duplicated = unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
             GetCurrentThread(),
             GetCurrentProcess(),
             &mut handle,
-            THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION,
+            full_rights,
             0,
             0,
         )
     } != 0;
+    if !duplicated {
+        duplicated = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                GetCurrentThread(),
+                GetCurrentProcess(),
+                &mut handle,
+                limited_rights,
+                0,
+                0,
+            )
+        } != 0;
+    }
     if duplicated {
         slot.store(handle as usize, Ordering::Release);
     } else {
@@ -2625,12 +2700,19 @@ fn boost_maker_in(p: &Pending, locks: &[Mutex<()>], marks: &[AtomicU8], raise: i
 fn boost_maker(p: &Pending) {
     let raised = boost_maker_in(p, &PRIORITY_LOCKS, &BOOSTED, |i| {
         let handle = WORKER_HANDLES[i].load(Ordering::Acquire);
-        // SAFETY: a handle of ours with the right to set the priority, never closed.
-        handle != 0
-            && unsafe {
-                use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_NORMAL};
-                SetThreadPriority(handle as windows_sys::Win32::Foundation::HANDLE, THREAD_PRIORITY_NORMAL) != 0
-            }
+        if handle == 0 {
+            return false;
+        }
+        let h = handle as windows_sys::Win32::Foundation::HANDLE;
+        // SAFETY: a handle of ours with the right to set priority/affinity, never closed.
+        let ok = unsafe {
+            use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_NORMAL};
+            SetThreadPriority(h, THREAD_PRIORITY_NORMAL) != 0
+        };
+        if ok {
+            unpin_worker_to_all_cores(h);
+        }
+        ok
     });
     if raised {
         BOOSTS.fetch_add(1, Ordering::Relaxed);

@@ -152,6 +152,10 @@ pub(crate) struct Shadow {
     /// Owned sub-allocation lease when `buffer` is a shared `4 MiB` `GPU_UPLOAD`
     /// slab (`crate::directslab`).
     direct_lease: Option<crate::directslab::DirectLease>,
+    /// Per-4 KiB stripe 128-bit content hashes of the bytes last sent for large
+    /// CPU-written buffer objects (`uploaded.is_some()`), enabling sub-range
+    /// dirty-only PCIe / `OwnedSend` uploads (`LARP_OBJECT_STRIPED`, default on).
+    stripe_hashes: Option<Mutex<Box<[Option<[u64; 2]>]>>>,
 }
 
 /// The host heap a copy's buffer is placed in, from [`LEAD`] to its end,
@@ -1627,7 +1631,12 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             return;
         }
-        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let now = crate::host::now_ms();
+        let idle_ms = crate::host::shadow_idle_ms(
+            crate::host::available_physical_ram(),
+            crate::cutscene::prestream_active() || crate::cutscene::recent_shot_cut(now),
+            crate::cutscene::recent_camera_cut(now),
+        );
         // With the card's memory at its target, a window whose copy is in
         // it goes after the shortest wait, whatever the PC's memory says.
         let vram_tight = crate::cardmem::figures().is_some_and(|f| f.used + f.reserve() >= f.target());
@@ -2022,6 +2031,7 @@ impl Shadow {
             slab: None,
             direct: None,
             direct_lease: None,
+            stripe_hashes: None,
         }
     }
 
@@ -2315,7 +2325,7 @@ impl Shadow {
             let (buffer, direct) = match direct_buffer(size) {
                 Some(made) => made,
                 None => {
-                    let buffer = crate::ownedslab::place(size)
+                    let buffer = crate::ownedslab::place_uploaded(size)
                         .and_then(|(heap, offset, placed)| {
                             let buffer = host
                                 .uav_buffer_from(&heap, offset, size)
@@ -2342,6 +2352,10 @@ impl Shadow {
         shadow.direct_lease = direct_lease;
         shadow.uploaded = Some(object);
         shadow.slab = slab;
+        if striped_enabled() && (len as usize) >= 2 * OBJ_STRIPE {
+            let stripes = (len as usize).div_ceil(OBJ_STRIPE);
+            shadow.stripe_hashes = Some(Mutex::new(vec![None; stripes].into_boxed_slice()));
+        }
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(alloc_len, Ordering::Relaxed);
         Some(shadow)
@@ -3928,16 +3942,270 @@ pub(crate) enum Upload {
 
 /// An upload of title memory to a copy in the card's memory, waiting for
 /// the next submission ([`owned_sends`]): the caller copies `len` bytes
-/// from `offset` in `upload` to the start of `copy` ahead of the
-/// submission's lists.
+/// from `offset` in `upload` to byte `base_offset + at` of `copy` ahead of
+/// the submission's lists.
 pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
+    pub(crate) at: u64,
     pub(crate) len: u64,
     /// The upload arena it was cut from (`crate::staging::Piece`); none for
     /// a buffer of its own, which the caller retires once it is on the queue.
     arena: Option<usize>,
+}
+
+/// Stripe granularity for 128-bit dirty-hash tracking of large CPU-written
+/// buffer objects (`LARP_OBJECT_STRIPED`, default on).
+const OBJ_STRIPE: usize = 4096;
+/// Max retained capacity of the thread-local title snapshot buffer (4 MiB).
+const SNAPSHOT_KEEP: usize = 4 << 20;
+
+thread_local! {
+    static OBJ_SNAPSHOT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn with_obj_snapshot<R>(len: usize, f: impl FnOnce(&mut [u8]) -> R) -> R {
+    OBJ_SNAPSHOT.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut buf) => {
+            if buf.len() < len {
+                buf.resize(len, 0);
+            }
+            let out = f(&mut buf[..len]);
+            if buf.capacity() > SNAPSHOT_KEEP {
+                buf.truncate(SNAPSHOT_KEEP);
+                buf.shrink_to(SNAPSHOT_KEEP);
+            }
+            out
+        }
+        Err(_) => {
+            let mut buf = vec![0u8; len];
+            f(&mut buf)
+        }
+    })
+}
+
+/// Fast 128-bit non-cryptographic content hash over a stripe (32 bytes/iter,
+/// two independent 64-bit mixing lanes + splitmix64 finalization).
+#[inline]
+fn hash_obj_stripe(bytes: &[u8]) -> [u64; 2] {
+    const K0: u64 = 0x9E37_79B9_7F4A_7C15;
+    const K1: u64 = 0xBF58_476D_1CE4_E5B9;
+    const K2: u64 = 0x94D0_49BB_1331_11EB;
+    const K3: u64 = 0xD6E8_FEB8_6659_FD93;
+
+    let mut h0 = (bytes.len() as u64).wrapping_mul(K0) ^ 0xA076_1D64_78BD_642F;
+    let mut h1 = (bytes.len() as u64).wrapping_mul(K1) ^ 0xE703_7ED1_A0B4_28DB;
+
+    let (chunks, mut rem) = bytes.as_chunks::<32>();
+    for chunk in chunks {
+        let w0 = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(chunk[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(chunk[24..32].try_into().unwrap());
+        h0 = (h0 ^ w0.wrapping_mul(K0)).rotate_left(27).wrapping_mul(K2) ^ w2;
+        h1 = (h1 ^ w1.wrapping_mul(K1)).rotate_left(31).wrapping_mul(K3) ^ w3;
+    }
+    while rem.len() >= 8 {
+        let w = u64::from_le_bytes(rem[0..8].try_into().unwrap());
+        h0 = (h0 ^ w).wrapping_mul(K0).rotate_left(23);
+        h1 = (h1 ^ w.rotate_left(17)).wrapping_mul(K1).rotate_left(29);
+        rem = &rem[8..];
+    }
+    if !rem.is_empty() {
+        let mut tail = 0u64;
+        for (i, &b) in rem.iter().enumerate() {
+            tail |= u64::from(b) << (i * 8);
+        }
+        h0 = (h0 ^ tail).wrapping_mul(K2);
+        h1 = (h1 ^ tail.wrapping_mul(K3)).wrapping_mul(K1);
+    }
+    h0 ^= h1.rotate_left(19);
+    h1 ^= h0.rotate_left(37);
+    h0 = (h0 ^ (h0 >> 30)).wrapping_mul(K1);
+    h0 = (h0 ^ (h0 >> 27)).wrapping_mul(K2);
+    h0 ^= h0 >> 31;
+    h1 = (h1 ^ (h1 >> 30)).wrapping_mul(K3);
+    h1 = (h1 ^ (h1 >> 27)).wrapping_mul(K0);
+    h1 ^= h1 >> 31;
+    [h0, h1]
+}
+
+fn parse_striped(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO"))
+}
+
+fn striped_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_striped(std::env::var("LARP_OBJECT_STRIPED").ok().as_deref());
+        if !on {
+            tracing::info!("buffer objects: striped dirty-tracking disabled (LARP_OBJECT_STRIPED=0)");
+        }
+        on
+    })
+}
+
+fn record_full_stripes(hashes: &mut [Option<[u64; 2]>], bytes: &[u8]) {
+    for (s, slot) in hashes.iter_mut().enumerate() {
+        let start = s * OBJ_STRIPE;
+        if start >= bytes.len() {
+            *slot = None;
+            break;
+        }
+        let end = (start + OBJ_STRIPE).min(bytes.len());
+        *slot = Some(hash_obj_stripe(&bytes[start..end]));
+    }
+}
+
+fn push_dirty_run(runs: &mut Vec<(usize, usize)>, start: usize, end: usize) {
+    if let Some(last) = runs.last_mut()
+        && last.1 == start
+    {
+        last.1 = end;
+    } else {
+        runs.push((start, end));
+    }
+}
+
+/// Striped 4 KiB dirty-tracked upload for large CPU-written buffer objects
+/// (`Upload::Written`). Skips unchanged stripes completely (0 PCIe WC stores,
+/// 0 staging bytes, 0 GPU `CopyBufferRegion` copies) and uploads only dirty
+/// coalesced runs. Lock order: `OWNED_SENDS` -> `shadow.stripe_hashes` (never inverted).
+fn owned_upload_striped(shadow: &Arc<Shadow>) -> bool {
+    let (Some(hashes_lock), Some(object)) = (shadow.stripe_hashes.as_ref(), shadow.uploaded.as_deref()) else {
+        return false;
+    };
+    if shadow.readback.is_some() {
+        return false;
+    }
+    let len = shadow.len as usize;
+    let direct_mode = writes_direct(shadow);
+    let mut made: Option<crate::staging::Made> = None;
+
+    with_obj_snapshot(len, |snap| {
+        let mut dirty_stripes: Vec<(usize, [u64; 2])> = Vec::new();
+        let mut dirty_runs: Vec<(usize, usize)> = Vec::new();
+
+        loop {
+            dirty_stripes.clear();
+            dirty_runs.clear();
+
+            let mut sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut hashes = hashes_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !crate::host::read_title(shadow.start as *const u8, snap) {
+                snap.fill(0);
+            }
+
+            let mut dirty_bytes = 0u64;
+            for (s, prev) in hashes.iter().enumerate() {
+                let start = s * OBJ_STRIPE;
+                if start >= len {
+                    break;
+                }
+                let end = (start + OBJ_STRIPE).min(len);
+                let h = hash_obj_stripe(&snap[start..end]);
+                if *prev == Some(h) {
+                    continue;
+                }
+                dirty_stripes.push((s, h));
+                push_dirty_run(&mut dirty_runs, start, end);
+                dirty_bytes += (end - start) as u64;
+            }
+
+            if dirty_bytes == 0 {
+                crate::bufobj::sent(object, crate::bufobj::Sent::Close, snap);
+                drop(hashes);
+                drop(sends);
+                drop(made);
+                return;
+            }
+
+            if direct_mode {
+                let Some(direct) = shadow.direct else {
+                    drop(hashes);
+                    drop(sends);
+                    drop(made);
+                    no_upload(shadow);
+                    return;
+                };
+                let dst_base = direct.ptr();
+                for &(run_start, run_end) in &dirty_runs {
+                    // SAFETY: `direct.ptr()` maps `len` bytes of this object's
+                    // card buffer; `OWNED_SENDS` serializes writers.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            snap.as_ptr().add(run_start),
+                            dst_base.add(run_start),
+                            run_end - run_start,
+                        );
+                    }
+                }
+                crate::heapfeed::store_fence();
+                for &(s, h) in &dirty_stripes {
+                    hashes[s] = Some(h);
+                }
+                DIRECT_UPLOADS[0].fetch_add(dirty_bytes, Ordering::Relaxed);
+                crate::bufobj::sent(object, crate::bufobj::Sent::Close, snap);
+                drop(hashes);
+                drop(sends);
+                drop(made);
+                return;
+            }
+
+            match sends.staging.cut_from(dirty_bytes, &mut made) {
+                Ok(crate::staging::Piece { buffer: upload, offset, data, arena }) => {
+                    let mut cursor = 0u64;
+                    for &(run_start, run_end) in &dirty_runs {
+                        let run_len = (run_end - run_start) as u64;
+                        // SAFETY: staging piece holds `dirty_bytes` bytes; `cursor + run_len <= dirty_bytes`.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                snap.as_ptr().add(run_start),
+                                data.add(cursor as usize),
+                                run_len as usize,
+                            );
+                        }
+                        sends.sends.push(OwnedSend {
+                            copy: shadow.clone(),
+                            upload: upload.clone(),
+                            offset: offset + cursor,
+                            at: run_start as u64,
+                            len: run_len,
+                            arena,
+                        });
+                        cursor += run_len;
+                    }
+                    for &(s, h) in &dirty_stripes {
+                        hashes[s] = Some(h);
+                    }
+                    OWNED_BYTES.fetch_add(dirty_bytes, Ordering::Relaxed);
+                    OWNED_WAITING.store(true, Ordering::Release);
+                    crate::bufobj::sent(object, crate::bufobj::Sent::Close, snap);
+                    drop(hashes);
+                    drop(sends);
+                    drop(made);
+                    if OWNED_BYTES.load(Ordering::Relaxed) >= crate::heapfeed::EARLY_BYTES {
+                        crate::host::heap_early();
+                    }
+                    return;
+                }
+                Err(want) => {
+                    drop(hashes);
+                    drop(sends);
+                    drop(made.take());
+                    match want.make() {
+                        Some(m) => made = Some(m),
+                        None => {
+                            no_upload(shadow);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    true
 }
 
 impl OwnedSend {
@@ -4040,6 +4308,9 @@ fn writes_direct(shadow: &Shadow) -> bool {
 /// bytes, whichever threads make them. Upload memory is made with the lock
 /// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
+    if matches!(why, Upload::Written) && owned_upload_striped(shadow) {
+        return;
+    }
     if writes_direct(shadow) {
         let sends = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
         owned_upload_held(sends, None, shadow, why);
@@ -4121,23 +4392,38 @@ fn owned_upload_held(
                 Upload::First => crate::bufobj::Sent::First,
                 Upload::Written | Upload::Readback => crate::bufobj::Sent::Close,
             };
-            // Diagnostics builds' check hashes what goes up: read beside,
-            // not from the upload memory (write-combined).
-            #[cfg(feature = "diagnostics")]
-            {
-                let mut beside = vec![0u8; len as usize];
-                if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
-                    beside.fill(0);
+            // When striped dirty-tracking is active on this object, read title
+            // bytes into cached RAM once so we never read back from WC memory,
+            // then populate all per-stripe hashes for subsequent closes.
+            if let Some(hashes_lock) = &shadow.stripe_hashes {
+                with_obj_snapshot(len as usize, |snap| {
+                    if !crate::host::read_title(shadow.start as *const u8, snap) {
+                        snap.fill(0);
+                    }
+                    into.copy_from_slice(snap);
+                    let mut hashes = hashes_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    record_full_stripes(&mut hashes, snap);
+                    crate::bufobj::sent(object, why, snap);
+                });
+            } else {
+                // Diagnostics builds' check hashes what goes up: read beside,
+                // not from the upload memory (write-combined).
+                #[cfg(feature = "diagnostics")]
+                {
+                    let mut beside = vec![0u8; len as usize];
+                    if !crate::host::read_title(shadow.start as *const u8, &mut beside) {
+                        beside.fill(0);
+                    }
+                    into.copy_from_slice(&beside);
+                    crate::bufobj::sent(object, why, &beside);
                 }
-                into.copy_from_slice(&beside);
-                crate::bufobj::sent(object, why, &beside);
-            }
-            #[cfg(not(feature = "diagnostics"))]
-            {
-                if !crate::host::read_title(shadow.start as *const u8, into) {
-                    into.fill(0);
+                #[cfg(not(feature = "diagnostics"))]
+                {
+                    if !crate::host::read_title(shadow.start as *const u8, into) {
+                        into.fill(0);
+                    }
+                    crate::bufobj::sent(object, why, into);
                 }
-                crate::bufobj::sent(object, why, into);
             }
         }
         None => {
@@ -4172,7 +4458,7 @@ fn owned_upload_held(
     if shadow.readback.is_none() {
         OWNED_BYTES.fetch_add(len, Ordering::Relaxed);
     }
-    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, len, arena });
+    sends.sends.push(OwnedSend { copy: shadow.clone(), upload, offset, at: 0, len, arena });
     OWNED_WAITING.store(true, Ordering::Release);
 }
 

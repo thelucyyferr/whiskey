@@ -69,6 +69,11 @@ pub fn paper_white() -> f32 {
     })
 }
 
+/// Scene paper white in nits for HDR tone-curve transforms (e.g. DLSS NR).
+pub(crate) fn scene_paper_white() -> f32 {
+    paper_white()
+}
+
 fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;

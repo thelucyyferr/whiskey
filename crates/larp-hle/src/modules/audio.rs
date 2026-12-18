@@ -1106,15 +1106,14 @@ impl Xma {
 }
 
 /// Decode-ahead PCM buffer lead in milliseconds (`LARP_AUDIO_BUFFER_MS`,
-/// default `60 ms`, `0` disables). Keeps buffered PCM ready for instant
-/// mixer refills so transient CPU/DirectStorage spikes never crackle voices.
+/// default `0` = pure on-demand matching console XMA ring semantics).
 fn xma_lead_ms() -> u32 {
     static LEAD: OnceLock<u32> = OnceLock::new();
     *LEAD.get_or_init(|| {
         std::env::var("LARP_AUDIO_BUFFER_MS")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
-            .map_or(60, |ms| ms.min(500))
+            .map_or(0, |ms| ms.min(500))
     })
 }
 
@@ -1442,31 +1441,29 @@ const XMA_WORKERS: usize = 2;
 
 /// Starts 2 parallel XMA decoding workers on the first enabled voice and
 /// wakes the worker owning `index` (`index % workers`). Each worker runs on
-/// the fast/P-core pool with EcoQoS power throttling disabled,
-/// `THREAD_PRIORITY_TIME_CRITICAL` (unless opted out via `LARP_XMA_PRIORITY=0`),
-/// and Windows MMCSS `"Pro Audio"` scheduling so dense city DirectStorage
-/// bursts on E-cores can never starve NPC voices.
+/// the fast/P-core pool with EcoQoS power throttling disabled and bounded
+/// priority (`LARP_XMA_PRIORITY`, default `THREAD_PRIORITY_ABOVE_NORMAL = 1`,
+/// range `-2..=2`, `0`/`off` disables) so dense city DirectStorage bursts on
+/// E-cores cannot starve voices while never preempting camera/present threads.
 fn wake_decoder_slot(index: u32) {
     static DECODERS: OnceLock<Vec<std::thread::Thread>> = OnceLock::new();
     let threads = DECODERS.get_or_init(|| {
         let raw_prio = std::env::var("LARP_XMA_PRIORITY").ok();
-        let opt_out = raw_prio
-            .as_deref()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
-        #[cfg(windows)]
-        let priority = if opt_out {
-            None
-        } else {
-            Some(windows_sys::Win32::System::Threading::THREAD_PRIORITY_TIME_CRITICAL)
+        let priority = match raw_prio.as_deref().map(|v| v.trim().to_ascii_lowercase()) {
+            Some(ref s) if matches!(s.as_str(), "0" | "off" | "false" | "no") => None,
+            Some(ref s) => match s.parse::<i32>() {
+                Ok(p) => {
+                    let clamped = p.clamp(-2, 2);
+                    (clamped != 0).then_some(clamped)
+                }
+                Err(_) => Some(1),
+            },
+            None => Some(1),
         };
-        #[cfg(not(windows))]
-        let priority = None;
-        let mmcss = !opt_out;
         tracing::info!(
             workers = XMA_WORKERS,
             lead_ms = xma_lead_ms(),
-            time_critical = priority.is_some(),
-            mmcss,
+            priority = priority.unwrap_or(0),
             "XMA decoder: starting parallel P-core workers (LARP_XMA_PRIORITY, LARP_AUDIO_BUFFER_MS)"
         );
         let mut spawned_threads = Vec::with_capacity(XMA_WORKERS);
@@ -1477,13 +1474,13 @@ fn wake_decoder_slot(index: u32) {
                     .name(format!("larp XMA decoder {worker}"))
                     .spawn(move || {
                         let workers = DECODERS.wait().len();
-                        let _audio = crate::modules::placement::audio_thread(priority, "XMA", mmcss);
+                        crate::modules::placement::audio_thread(priority, "XMA");
                         let mut busy = Vec::new();
                         loop {
                             let active = xma().pump_partition(&mut busy, worker, workers);
-                            // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
+                            // A 256-byte stereo output block lasts 1.33 ms at 48 kHz.
                             // Idle workers rest longer (20 ms) when no voice is active.
-                            let rest_ms = if active == 0 { 20 } else { 2 };
+                            let rest_ms = if active == 0 { 20 } else { 1 };
                             std::thread::park_timeout(std::time::Duration::from_millis(rest_ms));
                         }
                     }),

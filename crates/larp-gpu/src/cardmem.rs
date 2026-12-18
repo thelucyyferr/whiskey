@@ -135,6 +135,22 @@ impl Figures {
     pub(crate) fn reserve(&self) -> u64 {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
+
+    /// Free-space cushion demanded in `mips::Store::trim` before evicting kept
+    /// mips. Any extra WDDM guard cushion already deducted from `target()`
+    /// beyond `MARGIN_LEAST` is credited against `reserve()` so `< 7 GiB` GPUs
+    /// with `LARP_STREAMLINE_VRAM_GUARD=1` do not double-subtract 384 + 322 MiB
+    /// and wipe `kept_mb` permanently to 0 MB.
+    pub(crate) fn mip_trim_reserve(&self) -> u64 {
+        let target = self.target();
+        let guard_extra = self.budget.saturating_sub(target).saturating_sub(MARGIN_LEAST);
+        self.reserve().saturating_sub(guard_extra)
+    }
+
+    /// True when the card's reported local VRAM usage exceeds its budget.
+    pub(crate) fn over_budget(&self) -> bool {
+        self.budget != 0 && self.used > self.budget
+    }
 }
 
 /// The least margin between the budget and the target (upstream PR #5690:
@@ -223,6 +239,18 @@ fn look() -> (Option<Figures>, u64) {
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
     look().0
+}
+
+/// Queries fresh local VRAM figures directly from DXGI (bypassing the per-frame
+/// cache) for one-shot large allocation budget checks (e.g. neural rendering).
+pub(crate) fn fresh_figures() -> Option<Figures> {
+    let host = crate::host::host_if_initialized()?;
+    let asked = ASKED.load(Relaxed);
+    host.video_memory().map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+    })
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
@@ -502,26 +530,53 @@ pub(crate) fn pressure_tick(frame: u64) {
     let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
-    let (card_over, card_hard_over, hard_over_frames) = figures().map_or((false, false, HARD_OVER_ESCALATE_FRAMES), |f| {
-        let over = effective_used(f) > f.target();
-        let proactive_6gb = streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER;
-        let hard = if proactive_6gb {
-            f.used > f.budget.saturating_sub(PROACTIVE_GUARD_MARGIN)
-        } else {
-            f.budget < SHARE_UNDER && fg_active() && f.used > f.budget.saturating_add(HARD_GUARD)
-        };
-        let frames = if proactive_6gb {
-            HARD_OVER_ESCALATE_FRAMES_GUARD
-        } else {
-            HARD_OVER_ESCALATE_FRAMES
-        };
-        (over, hard, frames)
-    });
+    let a = crate::hostmem::now();
+    let card_idx = crate::hostmem::Place::Card as usize;
+    // FrameGen/Sharpen can allocate during the loading screen while `pool_mb`
+    // is still ~271 MB. Gate `world_live` on actual 3D world residency
+    // (`RayTracing > 0` or >1 GiB streamed pool) so pre-primed L3 never decays
+    // to L0 before entering the world.
+    let world_live = a.pools[Pool::RayTracing as usize][card_idx] > 0
+        || used > (1024 << 20);
+    let (card_over, card_hard_over, hard_over_frames, proactive_6gb) =
+        figures().map_or((false, false, HARD_OVER_ESCALATE_FRAMES, false), |f| {
+            let over = effective_used_with(f, a.free[card_idx]) > f.target();
+            let proactive = streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER;
+            let hard = if proactive {
+                f.used > f.budget.saturating_sub(PROACTIVE_GUARD_MARGIN)
+            } else {
+                f.budget < SHARE_UNDER && fg_active() && f.used > f.budget.saturating_add(HARD_GUARD)
+            };
+            let frames = if proactive {
+                HARD_OVER_ESCALATE_FRAMES_GUARD
+            } else {
+                HARD_OVER_ESCALATE_FRAMES
+            };
+            (over, hard, frames, proactive)
+        });
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
     if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
-    if let Some(level) = p.step_with(Sample { refused, pool_milli, card_over, card_hard_over }, hard_over_frames) {
+    if proactive_6gb && !world_live {
+        // Hold far-band thinning (`level = 3`, `[2, 2, 1, 0]` — near band stays
+        // full, zero pool refusals) across the menu & world-loading screen so
+        // menu idle frames never decay it back to 0 before the 3D world spawns.
+        if p.level < CARD_HARD_OVER_MOST {
+            p.level = CARD_HARD_OVER_MOST;
+            p.card_escalated = true;
+            p.hot = 0;
+            p.calm = 0;
+            p.hard_over = 0;
+            PRESSURE_LEVEL.store(u64::from(CARD_HARD_OVER_MOST), Relaxed);
+            tracing::info!(
+                level = CARD_HARD_OVER_MOST,
+                "streaming pressure: pre-primed far-band thinning for <7 GiB VRAM guard world load (near band stays full)"
+            );
+        } else {
+            p.calm = 0;
+        }
+    } else if let Some(level) = p.step_with(Sample { refused, pool_milli, card_over, card_hard_over }, hard_over_frames) {
         PRESSURE_LEVEL.store(u64::from(level), Relaxed);
         tracing::info!(
             level,
@@ -562,7 +617,7 @@ pub(crate) fn pressure_tick(frame: u64) {
         } else {
             f.budget.saturating_sub(128 << 20).max(f.target())
         };
-        crate::pager::elastic_tick(effective_used(f), elastic_cap);
+        crate::pager::elastic_tick(effective_used_with(f, a.free[card_idx]), elastic_cap);
     }
 }
 
@@ -982,6 +1037,11 @@ mod tests {
         assert_eq!(guard_margin(b6, false, true), (b6 / 32).max(MARGIN_LEAST));
         let b8 = 7300 * MB;
         assert_eq!(guard_margin(b8, true, true), (b8 / 32).max(MARGIN_LEAST));
+        // Double-reserve credit math: 6 GB budget with 384 MiB guard margin
+        // credits (384 - 160) = 224 MiB against reserve (322 MiB -> 98 MiB).
+        let f6 = Figures { budget: b6, system: b6, used: 0 };
+        let extra = MARGIN_FG_6GB.saturating_sub(MARGIN_LEAST);
+        assert_eq!(f6.reserve().saturating_sub(extra), 98 * MB);
     }
 
     #[test]

@@ -208,6 +208,7 @@ pub fn run(
     // Reserve a virtual-only cushion below 4 GiB before the host D3D12 device
     // (e.g. AMD `amdxc64.dll`) is created, so the title's 32-bit descriptor
     // heap reservation always fits.
+    larp_hle::dlss::nr::begin_run(temp.with_file_name("nr-session.lock"), env!("CARGO_PKG_VERSION"));
     larp_hle::modules::xmem::reserve_low4g_cushion();
     // Release DualSense adaptive triggers and stop pad rumble if `run` returns
     // normally or unwinds after startup.
@@ -330,6 +331,7 @@ pub fn run(
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     drop(_title_watchdog);
+    larp_hle::dlss::nr::clean_exit(code);
     println!("title exited with {code}");
     Ok(())
 }
