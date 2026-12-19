@@ -2120,10 +2120,7 @@ impl Shadow {
         // committed buffer is.
         let mut slab = None;
         let pooled = pooled.or_else(|| {
-            let (heap, offset, placed) = crate::ownedslab::place(size)?;
-            let buffer = host()?
-                .owned_title_buffer(size, Some((&heap, offset)))
-                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
+            let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
             slab = Some(placed);
             Some(buffer)
         });
@@ -2325,14 +2322,10 @@ impl Shadow {
             let (buffer, direct) = match direct_buffer(size) {
                 Some(made) => made,
                 None => {
-                    let buffer = crate::ownedslab::place_uploaded(size)
-                        .and_then(|(heap, offset, placed)| {
-                            let buffer = host
-                                .uav_buffer_from(&heap, offset, size)
-                                .filter(|buffer| crate::poolheap::hold(buffer, &heap))?;
-                            crate::host::note_buffer("unordered access", &buffer, size);
+                    let buffer = crate::ownedslab::uploaded_buffer(size)
+                        .map(|(buffer, placed)| {
                             slab = Some(placed);
-                            Some(buffer)
+                            buffer
                         })
                         .or_else(|| host.uav_buffer(crate::hostmem::Pool::Copies, size))?;
                     (buffer, None)

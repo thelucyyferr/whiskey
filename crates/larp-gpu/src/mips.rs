@@ -2404,7 +2404,12 @@ pub(crate) fn submission() {
     {
         drain_sent(g.get_or_insert_with(Mips::default));
     }
-    let compaction = COMPACT_LOOKS.fetch_add(1, Relaxed) % COMPACT_EVERY == 0;
+    let every = if crate::cardmem::figures().is_some_and(|f| f.used > f.budget) {
+        COMPACT_EVERY_OVER_BUDGET
+    } else {
+        COMPACT_EVERY
+    };
+    let compaction = COMPACT_LOOKS.fetch_add(1, Relaxed) % every == 0;
     {
         let mut due = COMPACT_DUE.lock().unwrap_or_else(|e| e.into_inner());
         due.0 = true;
@@ -2480,8 +2485,10 @@ const COMPACT_MOST_TEXTURES: usize = 12;
 /// (thousandths of its size).
 const COMPACT_HEAPS: usize = 64;
 const SPARSE_MILLI: u64 = 500;
-/// Submissions between two looks.
+/// Submissions between two looks (moderately faster off-thread when VRAM is
+/// already past WDDM budget without starving `MIPS` or thrashing hot textures).
 const COMPACT_EVERY: u64 = 24;
+const COMPACT_EVERY_OVER_BUDGET: u64 = 16;
 /// Relocations refused in a look before it ends (no room in fuller heaps).
 const COMPACT_MOST_REFUSED: u32 = 4;
 /// Submissions to cool down a source heap after a `no_room` refusal.
@@ -2539,8 +2546,8 @@ fn compact_look() {
     let mut cooled = COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
     cooled.retain(|_, &mut until| until > now);
     let over_budget = crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
-    let max_textures = if over_budget { COMPACT_MOST_TEXTURES * 2 } else { COMPACT_MOST_TEXTURES };
-    let max_bytes = if over_budget { COMPACT_MOST_BYTES * 2 } else { COMPACT_MOST_BYTES };
+    let max_textures = if over_budget { COMPACT_MOST_TEXTURES * 3 } else { COMPACT_MOST_TEXTURES };
+    let max_bytes = if over_budget { COMPACT_MOST_BYTES * 3 } else { COMPACT_MOST_BYTES };
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     let mut placed = Vec::new();
     for g in order {

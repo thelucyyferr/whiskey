@@ -82,6 +82,10 @@ const IDLE_TINY_CARD_US: u64 = 1_000_000;
 /// The same while the card's use is past its target/budget (`crate::cardmem`):
 /// 0.5 s spares short-lived chunks and avoids 250 ms WDDM UpdateTileMappings churn.
 const IDLE_TIGHT_US: u64 = 500_000;
+/// Faster idle reclaim strictly during cutscene/camera cuts when a `< 7 GiB`
+/// card is already over WDDM budget, so geometry from prior `>300m` shots
+/// releases before consecutive cuts stack into a VRAM spill.
+const IDLE_CUTSCENE_OVER_US: u64 = 150_000;
 /// Margin below `cardmem::Figures::target()` within which idle chunks unmap at [`IDLE_TIGHT_US`].
 const TIGHT_MARGIN: u64 = 0;
 /// Dedicated VRAM threshold for `<= 6 GiB` cards.
@@ -547,10 +551,16 @@ pub(crate) fn send(host: &crate::host::Host) {
         || (crate::cutscene::active_or_recent_cut(now_ms)
             && (pressure >= 1
                 || figs.is_some_and(|f| f.target().saturating_sub(f.used) < (1 << 30))));
+    let over_budget = figs.is_some_and(|f| f.used > f.budget);
     let tight = pressure >= 3
         || cutscene_cut
         || figs.is_some_and(|f| is_tight(f.used, f.target()) || f.used > f.budget);
-    let idle_for = idle_us_for(tight, host.adapter_memory());
+    let dedicated = host.adapter_memory();
+    let idle_for = if cutscene_cut && over_budget && dedicated != 0 && dedicated < TINY_CARD {
+        IDLE_CUTSCENE_OVER_US
+    } else {
+        idle_us_for(tight, dedicated)
+    };
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();

@@ -422,12 +422,20 @@ struct Block {
     committed: u32,
 }
 
-/// A small page: whether it holds GPU chunks, and which of its 16 slots are
-/// handed out.
+/// A small page: whether it holds GPU chunks, which of its 16 slots are
+/// handed out (`used`), and which freed slots still have an in-flight
+/// DirectStorage write (`resting`).
 #[derive(Clone, Copy, Debug)]
 struct Small {
     gpu: bool,
     used: u16,
+    resting: u16,
+}
+
+impl Small {
+    fn occupied(self) -> u16 {
+        self.used | self.resting
+    }
 }
 
 /// The longest run of free slots in a small page's bitmap: its start and
@@ -523,6 +531,8 @@ struct State {
     /// run (1 to 16) the pages that have it.
     small: BTreeMap<u32, Small>,
     runs: [[BTreeSet<u32>; 17]; 2],
+    /// Shared small pages with at least one resting 4 KiB slot (in-flight storage write).
+    resting_small: Vec<u32>,
     /// Blocks given back while a storage read still wrote them (first
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle`]).
@@ -566,6 +576,7 @@ impl State {
             blocks: BTreeMap::new(),
             small: BTreeMap::new(),
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
+            resting_small: Vec::new(),
             resting: Vec::new(),
             counted: 0,
         }
@@ -590,12 +601,64 @@ impl State {
     }
 
     fn written_at(base: usize, page: u32, order: usize) -> bool {
+        Self::written_range(base + page as usize * PAGE, PAGE << order)
+    }
+
+    fn written_range(at: usize, len: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else { return false };
         let started = std::time::Instant::now();
-        let written = f(base + page as usize * PAGE, PAGE << order);
+        let written = f(at, len);
         add(IN_FLIGHT_ASKS, 1);
         add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
         written
+    }
+
+    /// Returns the subset of 4 KiB slots in `mask` currently targeted by an
+    /// in-flight DirectStorage write.
+    fn written_slots(&self, page: u32, mask: u16) -> u16 {
+        if mask == 0 || IN_FLIGHT.get().is_none() {
+            return 0;
+        }
+        let base = self.address(page);
+        let first = mask.trailing_zeros() as usize;
+        let end = 16 - mask.leading_zeros() as usize;
+        if !Self::written_range(base + first * SLOT, (end - first) * SLOT) {
+            return 0;
+        }
+        if end == first + 1 {
+            return mask;
+        }
+        let mut written = 0u16;
+        for slot in first..end {
+            let bit = 1u16 << slot;
+            if mask & bit != 0 && Self::written_range(base + slot * SLOT, SLOT) {
+                written |= bit;
+            }
+        }
+        written
+    }
+
+    /// Releases resting 4 KiB slots in `gpu` class whose storage writes finished.
+    fn settle_slots(&mut self, gpu: bool) {
+        if self.resting_small.is_empty() {
+            return;
+        }
+        let mut pages = std::mem::take(&mut self.resting_small);
+        pages.retain(|&page| {
+            let Some(&cur) = self.small.get(&page) else {
+                return false;
+            };
+            let mut s = cur;
+            if s.gpu == gpu {
+                let still = self.written_slots(page, s.resting);
+                if still != s.resting {
+                    s.resting = still;
+                    self.set_small(page, s);
+                }
+            }
+            s.resting != 0
+        });
+        self.resting_small = pages;
     }
 
     /// A block nothing holds any more, its first `committed` pages
@@ -727,7 +790,8 @@ impl State {
     }
 
     fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX { 0 } else { longest_free(s.used).1 } as usize;
+        let occ = s.occupied();
+        let run = if occ == u16::MAX { 0 } else { longest_free(occ).1 } as usize;
         if run == 0 {
             return;
         }
@@ -751,12 +815,18 @@ impl State {
     /// unless it stands at the budget.
     fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Option<usize> {
         if n <= 15 {
-            let found = (n as usize..=16)
+            let mut found = (n as usize..=16)
                 .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
                 .min();
+            if found.is_none() && !self.resting_small.is_empty() {
+                self.settle_slots(gpu);
+                found = (n as usize..=16)
+                    .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
+                    .min();
+            }
             if let Some(page) = found {
                 let mut s = self.small[&page];
-                let slot = first_fit(s.used, n).expect("a page indexed by its longest free run has it");
+                let slot = first_fit(s.occupied(), n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
                 return Some(self.address(page) + slot as usize * SLOT);
@@ -779,7 +849,7 @@ impl State {
         }
         t.set_used(t.used() + PAGE as u64);
         self.counted += PAGE as u64;
-        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
+        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16, resting: 0 });
         add(SMALL_PAGES, 1);
         Some(self.address(page))
     }
@@ -807,7 +877,7 @@ impl State {
                     let gpu = b.kind == Kind::Gpu;
                     self.blocks.remove(&page);
                     // Its 64 KiB stay counted, as the small page's.
-                    self.set_small(page, Small { gpu, used: u16::MAX });
+                    self.set_small(page, Small { gpu, used: u16::MAX, resting: 0 });
                     add(MADE_SMALL, 1);
                 }
                 _ => {
@@ -834,8 +904,18 @@ impl State {
         crate::pieces::released(address, (n as usize) << 12);
         crate::rt::released(address, (n as usize) << 12);
         if s.used != 0 {
+            let written = self.written_slots(page, mask);
+            if written != 0 {
+                if s.resting == 0 {
+                    self.resting_small.push(page);
+                }
+                s.resting |= written;
+            }
             self.set_small(page, s);
-            return FreedSlots::single(s.gpu, longest_free(s.used).1);
+            return FreedSlots::single(s.gpu, longest_free(s.occupied()).1);
+        }
+        if s.resting != 0 {
+            self.resting_small.retain(|&p| p != page);
         }
         self.index(page, self.small[&page], false);
         self.small.remove(&page);

@@ -4976,8 +4976,14 @@ impl State {
                 }
                 self.sent.forget(true, param);
             }
-            // SAFETY: an open list with everything set.
-            _ => unsafe { list.list.Dispatch(x, y, z) },
+            // SAFETY: an open list with everything set; clamp to D3D12's 65,535 group limit.
+            _ => unsafe {
+                let (cx, cy, cz) = (x.min(crate::indirect::PART), y.min(crate::indirect::PART), z.min(crate::indirect::PART));
+                if cx != x || cy != y || cz != z {
+                    tracing::debug!(x, y, z, cx, cy, cz, "dispatch: clamped oversized group count to D3D12 65,535 limit");
+                }
+                list.list.Dispatch(cx, cy, cz);
+            },
         }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);

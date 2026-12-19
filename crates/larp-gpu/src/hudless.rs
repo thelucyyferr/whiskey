@@ -37,18 +37,25 @@ use crate::pipeline::host::HostPipeline;
 /// blake3's first 16 hex digits), as `victory-gpu` names the same draw.
 pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088fa55aa495"];
 
-/// Pure decision for [`wanted`]: frame generation must be active, not opted out
-/// via `LARP_FG_HUDLESS=0`, and NOT `Generator::Mvfg` (which consumes `kept`
-/// directly and never reads hudless copies, avoiding ~48 MB dead VRAM + ~0.2 ms GPU).
+/// Pure decision for [`wanted`]: frame generation must be active (either
+/// Streamline FG or native NGX/FSR/Ditto, NOT `Generator::Mvfg` which consumes
+/// `kept` directly and never reads hudless copies), and not opted out via
+/// `LARP_FG_HUDLESS=0`.
 #[inline]
-fn wanted_for(off: bool, generated_each: u32, running: Option<crate::dlssfg::Generator>) -> bool {
-    !off && generated_each != 0 && running != Some(crate::dlssfg::Generator::Mvfg)
+fn wanted_for(
+    off: bool,
+    generated_each: u32,
+    running: Option<crate::dlssfg::Generator>,
+    slfg_wanted: bool,
+) -> bool {
+    !off && (slfg_wanted || (generated_each != 0 && running != Some(crate::dlssfg::Generator::Mvfg)))
 }
 
 /// Whether draws are looked at for the colour without the interface:
-/// frame generation is on (`crate::dlssfg`), the active generator actually
-/// consumes hudless inputs (DLSS / FSR / DittoSR, NOT MVFG), and the capture
-/// has not been switched off with `LARP_FG_HUDLESS=0`.
+/// frame generation is on (`crate::slfg` or `crate::dlssfg`), the active
+/// generator actually consumes hudless inputs (Streamline / DLSS / FSR /
+/// DittoSR, NOT MVFG), and the capture has not been switched off with
+/// `LARP_FG_HUDLESS=0`.
 #[inline]
 pub(crate) fn wanted() -> bool {
     static OFF: AtomicBool = AtomicBool::new(false);
@@ -62,7 +69,13 @@ pub(crate) fn wanted() -> bool {
             tracing::info!("hudless: LARP_FG_HUDLESS=0, interface capture off");
         }
     }
-    wanted_for(OFF.load(Ordering::Relaxed), crate::dlssfg::generated_each(), crate::dlssfg::running())
+    let slfg_wanted = crate::slfg::live() && crate::dlssfg::asked_count() != 0;
+    wanted_for(
+        OFF.load(Ordering::Relaxed),
+        crate::dlssfg::generated_each(),
+        crate::dlssfg::running(),
+        slfg_wanted,
+    )
 }
 
 /// The host textures of the last presents (their addresses): the textures
@@ -78,9 +91,20 @@ pub(crate) const HUD_RING: usize = 6;
 /// bounded to 1 real frame, so 3 slots keep `HUD_BUSY == 0` while saving ~24 MB VRAM.
 pub(crate) const HUD_RING_CAPPED: usize = 3;
 
+/// Ring size for Streamline FG on `< 7 GiB` cards: covers 2 retained prior
+/// presents + 1 retiring + 1 recording without `HUD_BUSY` while saving ~16 MB
+/// compared to the 6-slot desktop ring.
+pub(crate) const HUD_RING_STREAMLINE_TIGHT: usize = 4;
+
 #[inline]
-fn active_ring_slots(fence_cap: bool) -> usize {
-    if fence_cap { HUD_RING_CAPPED } else { HUD_RING }
+fn active_ring_slots(fence_cap: bool, slfg_live: bool, tight_vram: bool) -> usize {
+    if slfg_live {
+        if tight_vram { HUD_RING_STREAMLINE_TIGHT } else { HUD_RING }
+    } else if fence_cap {
+        HUD_RING_CAPPED
+    } else {
+        HUD_RING
+    }
 }
 
 /// A copy of the colour without the interface paired with an active lease on
@@ -354,7 +378,11 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<HudlessCopy> {
         return None;
     };
     let size = [desc.Width as u32, desc.Height];
-    let ring_slots = active_ring_slots(crate::dlssfg::fg_fence_cap_enabled());
+    let ring_slots = active_ring_slots(
+        crate::dlssfg::fg_fence_cap_enabled(),
+        crate::slfg::live(),
+        crate::cardmem::prefer_pc_bind_scratch(),
+    );
     let mut ring = lock(&HUD_RING_STATE);
     ring.acquire_or_busy(size, format.0, id, ring_slots, &HUD_COUNTS[HUD_BUSY], |n| {
         let mut ours = desc;
@@ -365,6 +393,18 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<HudlessCopy> {
             .map(|_| crate::dlssfg::texture(&ours, D3D12_RESOURCE_STATE_COPY_DEST))
             .collect::<Option<Vec<_>>>()
     })
+}
+
+/// Acquires a free ring texture matching `target` directly at `Present` time
+/// for Streamline fallback capture when the title draws its UI on separate
+/// overlay planes (`!over.is_empty()`) or Whiskey's F9/F10 overlay is active
+/// and no `INTERFACE_COMPOSITE` draw was recorded into `target`.
+pub(crate) fn acquire_for_present(target: &ID3D12Resource) -> Option<HudlessCopy> {
+    if !wanted() {
+        return None;
+    }
+    let id = HUD_NEXT_ID.fetch_add(1, Ordering::Relaxed) + 1;
+    hudless_texture(target, id)
 }
 
 /// A host list that recorded copy `id` of the colour without the interface
@@ -435,15 +475,19 @@ mod tests {
 
     #[test]
     fn wanted_is_false_for_mvfg_and_ring_shrinks_under_fence_cap() {
-        assert!(!wanted_for(false, 1, Some(Generator::Mvfg)));
-        assert!(!wanted_for(false, 0, Some(Generator::Dlss)));
-        assert!(!wanted_for(true, 1, Some(Generator::Dlss)));
-        assert!(wanted_for(false, 1, Some(Generator::Dlss)));
-        assert!(wanted_for(false, 1, Some(Generator::Fsr)));
-        assert!(wanted_for(false, 1, Some(Generator::Ditto)));
-        assert_eq!(active_ring_slots(true), HUD_RING_CAPPED);
+        assert!(!wanted_for(false, 1, Some(Generator::Mvfg), false));
+        assert!(!wanted_for(false, 0, Some(Generator::Dlss), false));
+        assert!(!wanted_for(true, 1, Some(Generator::Dlss), false));
+        assert!(!wanted_for(true, 0, None, true));
+        assert!(wanted_for(false, 0, None, true));
+        assert!(wanted_for(false, 1, Some(Generator::Dlss), false));
+        assert!(wanted_for(false, 1, Some(Generator::Fsr), false));
+        assert!(wanted_for(false, 1, Some(Generator::Ditto), false));
+        assert_eq!(active_ring_slots(true, false, false), HUD_RING_CAPPED);
         assert_eq!(HUD_RING_CAPPED, 3);
-        assert_eq!(active_ring_slots(false), HUD_RING);
+        assert_eq!(active_ring_slots(false, false, false), HUD_RING);
+        assert_eq!(active_ring_slots(true, true, true), super::HUD_RING_STREAMLINE_TIGHT);
+        assert_eq!(active_ring_slots(true, true, false), HUD_RING);
     }
 
     #[test]

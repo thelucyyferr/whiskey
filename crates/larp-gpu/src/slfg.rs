@@ -62,6 +62,17 @@ const VIEWPORT_FG: u32 = 0;
 /// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`: the state of rest of
 /// the input copies of `crate::dlssfg`.
 const INPUT_STATE: u32 = 0x40;
+/// `D3D12_RESOURCE_STATE_COPY_DEST`: the state of rest of `crate::hudless`
+/// pre-UI copies handed to Streamline as `BUFFER_HUDLESS_COLOR`.
+const HUDLESS_STATE: u32 = D3D12_RESOURCE_STATE_COPY_DEST.0 as u32;
+/// Retained hudless copies in flight ahead of GPU-fence retirement (`retire`).
+/// Two slots here + 1 retiring + 1 recording fits cleanly in the 4-slot 6 GB ring.
+const HUDLESS_KEEP_LIMIT: usize = 2;
+/// Elapsed gap between tagged presents above which a genuine freeze/pause
+/// occurred and we force a 1-frame temporal history reset. Kept well above
+/// normal 20 fps (~50 ms) / 100-150 ms frame jitter so Streamline FG never
+/// drops generated frames during ordinary camera movement.
+const STUTTER_RESET_GAP: std::time::Duration = std::time::Duration::from_millis(350);
 
 macro_rules! once {
     ($level:ident, $($arg:tt)*) => {{
@@ -842,8 +853,32 @@ struct State {
     stepped_down: bool,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
+    /// The hudless colour copies tagged last: bounded tightly so the hudless
+    /// ring never starves on 6 GB VRAM cards, then retired behind the GPU fence.
+    kept_hudless: Vec<crate::hudless::HudlessCopy>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
+    /// Latched when a present skips tagging, fails tagging, resizes, or loses
+    /// a frame carrying `reset = true`, so the next valid frame always resets
+    /// Streamline's temporal history cleanly.
+    carry_reset: bool,
+    /// Wall-clock time of the last successfully tagged present (for detecting
+    /// >=350 ms genuine freeze/pause gaps where temporal history is stale).
+    last_tagged_at: Option<std::time::Instant>,
+    /// True when the last successfully tagged present supplied a non-null
+    /// `BUFFER_HUDLESS_COLOR` tag (so we only emit a clearing null tag on the
+    /// transition back to untagged, never every frame).
+    had_hudless: bool,
+}
+
+/// Pure helper: whether this tagged Streamline frame must assert temporal reset.
+#[inline]
+fn should_force_reset(
+    sizes_changed: bool,
+    carry_reset: bool,
+    gap: Option<std::time::Duration>,
+) -> bool {
+    sizes_changed || carry_reset || gap.is_some_and(|d| d >= STUTTER_RESET_GAP)
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -855,14 +890,27 @@ static SHOWN: AtomicU64 = AtomicU64::new(0);
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of
-/// `size` (the back buffer's): the frame's constants and tags, and frame
+/// `size` (the back buffer's): the frame's constants and tags (including
+/// `BUFFER_HUDLESS_COLOR` when captured at matching output size), and frame
 /// generation switched as the layer's setting asks. Call only on a swap
 /// chain that is Streamline's ([`live`]).
-pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+pub(crate) fn before_present(
+    frame: u64,
+    size: [u32; 2],
+    hudless: Option<crate::hudless::HudlessCopy>,
+) {
     if !live() {
+        if let Some(h) = hudless {
+            crate::host::retire(h);
+        }
         return;
     }
-    let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else { return };
+    let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else {
+        if let Some(h) = hudless {
+            crate::host::retire(h);
+        }
+        return;
+    };
     PRESENTS.fetch_add(1, Relaxed);
     crate::dlssfg::begin_streamline_present();
     let wanted = crate::dlssfg::asked_count();
@@ -870,21 +918,52 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let state = state.get_or_insert_with(State::default);
     let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0);
     let previous_sizes = state.previous_sizes.take();
+    // Validate optional pre-UI colour copy against the backbuffer size so
+    // window resizes never pass a mismatched extent to Streamline.
+    let valid_hudless = match hudless {
+        Some(h) => {
+            // SAFETY: live D3D12 texture held by `HudlessCopy`.
+            let desc = unsafe { h.texture.GetDesc() };
+            if desc.Width as u32 == size[0] && desc.Height == size[1] {
+                Some(h)
+            } else {
+                crate::host::retire(h);
+                None
+            }
+        }
+        None => None,
+    };
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
+        }
+        if state.on || inputs.as_ref().is_some_and(|f| f.wants_reset()) {
+            state.carry_reset = true;
+        }
+        state.last_tagged_at = None;
+        if let Some(h) = valid_hudless {
+            crate::host::retire(h);
         }
         switch(functions, state, false, wanted, size);
         return;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
+        if state.on || inputs.as_ref().is_some_and(|f| f.wants_reset()) {
+            state.carry_reset = true;
+        }
+        state.last_tagged_at = None;
+        if let Some(h) = valid_hudless {
+            crate::host::retire(h);
+        }
         switch(functions, state, false, wanted, size);
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
+    let gap = state.last_tagged_at.map(|t| t.elapsed());
+    let force_reset = should_force_reset(previous_sizes != sizes, state.carry_reset, gap);
     let tagged = inputs.as_ref().is_some_and(|f| {
         // The tags name copies that a title compute list may have
         // written; Streamline's present is not ordered by title waits.
@@ -893,7 +972,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         {
             host.order_frame_generation();
         }
-        let constants = f.constants(previous_sizes != sizes);
+        let constants = f.constants(force_reset);
         // SAFETY: constants for this frame and viewport.
         let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
         if code != 0 {
@@ -902,10 +981,39 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
         let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
         let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
-        let tags = [
-            abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
-            abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
-        ];
+        let mut hudless_res = valid_hudless
+            .as_ref()
+            .map(|h| abi::Resource::texture(h.texture.as_raw(), HUDLESS_STATE));
+        let mut tags = Vec::with_capacity(3);
+        tags.push(abi::ResourceTag::new(
+            &mut depth,
+            abi::BUFFER_DEPTH,
+            abi::VALID_UNTIL_PRESENT,
+            abi::Extent::sized(f.render),
+        ));
+        tags.push(abi::ResourceTag::new(
+            &mut vectors,
+            abi::BUFFER_MOTION_VECTORS,
+            abi::VALID_UNTIL_PRESENT,
+            abi::Extent::sized(f.vectors_size),
+        ));
+        if let Some(ref mut h_res) = hudless_res {
+            tags.push(abi::ResourceTag::new(
+                h_res,
+                abi::BUFFER_HUDLESS_COLOR,
+                abi::VALID_UNTIL_PRESENT,
+                abi::Extent::sized(size),
+            ));
+        } else if state.had_hudless {
+            // Clear the prior frame's hudless tag once on transition to None
+            // without spamming a redundant null tag on every ordinary present.
+            tags.push(abi::ResourceTag::new(
+                std::ptr::null_mut(),
+                abi::BUFFER_HUDLESS_COLOR,
+                abi::VALID_UNTIL_PRESENT,
+                abi::Extent::sized(size),
+            ));
+        }
         // SAFETY: tags of live textures of ours in their state of rest;
         // the lists that wrote them were submitted before this present.
         let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
@@ -913,11 +1021,19 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
             return false;
         }
+        if hudless_res.is_some() {
+            once!(
+                info,
+                back_buffer = ?size,
+                "Streamline: BUFFER_HUDLESS_COLOR active (UI/minimap/subtitle/overlay exclusion enabled)"
+            );
+        }
         once!(
             info,
             render = ?f.render,
             motion_vectors = ?f.vectors_size,
             back_buffer = ?size,
+            hudless = hudless_res.is_some(),
             camera = f.has_camera(),
             near = constants.camera_near,
             far = constants.camera_far,
@@ -931,18 +1047,42 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     });
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
         // SAFETY: null tags.
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
+        if !tagged && f.wants_reset() {
+            state.carry_reset = true;
+        }
         state.kept.push(f.keep);
         let keep_limit = kept_limit(buffers());
         while state.kept.len() > keep_limit {
             let old = state.kept.remove(0);
             crate::host::retire(old);
+        }
+    }
+    if tagged {
+        state.carry_reset = false;
+        state.last_tagged_at = Some(std::time::Instant::now());
+        state.had_hudless = valid_hudless.is_some();
+        if let Some(h) = valid_hudless {
+            state.kept_hudless.push(h);
+            while state.kept_hudless.len() > HUDLESS_KEEP_LIMIT {
+                let old = state.kept_hudless.remove(0);
+                crate::host::retire(old);
+            }
+        }
+    } else {
+        if state.on {
+            state.carry_reset = true;
+        }
+        state.last_tagged_at = None;
+        state.had_hudless = false;
+        if let Some(h) = valid_hudless {
+            crate::host::retire(h);
         }
     }
     switch(functions, state, tagged, wanted, size);
@@ -1105,6 +1245,12 @@ pub(crate) fn resizing() {
         s.on = false;
         s.generated = 0;
         s.previous_sizes = None;
+        s.carry_reset = true;
+        s.last_tagged_at = None;
+        s.had_hudless = false;
+        for old in s.kept_hudless.drain(..) {
+            crate::host::retire(old);
+        }
         FG_PER.store(1, Relaxed);
     }
 }
@@ -1200,6 +1346,17 @@ mod tests {
         assert_eq!(kept_limit(2), 4);
         assert_eq!(kept_limit(4), 6);
         assert_eq!(kept_limit(u32::MAX), (u32::MAX as usize).saturating_add(2));
+    }
+
+    #[test]
+    fn should_force_reset_triggers_on_size_change_carry_or_stutter_gap() {
+        assert!(!should_force_reset(false, false, None));
+        assert!(!should_force_reset(false, false, Some(std::time::Duration::from_millis(33))));
+        assert!(!should_force_reset(false, false, Some(std::time::Duration::from_millis(150))));
+        assert!(should_force_reset(true, false, None));
+        assert!(should_force_reset(false, true, None));
+        assert!(should_force_reset(false, false, Some(STUTTER_RESET_GAP)));
+        assert!(should_force_reset(false, false, Some(std::time::Duration::from_millis(500))));
     }
 
     #[test]

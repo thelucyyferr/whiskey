@@ -673,6 +673,7 @@ pub(crate) fn trim_idle() {
     PRESSURE.store(pressure, Ordering::Relaxed);
     let retain_upload = crate::perf_flags::upload_heap_retain();
     let now = Instant::now();
+    let card_over_target = crate::cardmem::over_target();
     let mut released_pc: Vec<Heap> = Vec::new();
     let mut released_card: Vec<Heap> = Vec::new();
     {
@@ -682,8 +683,15 @@ pub(crate) fn trim_idle() {
             reap_expired_pc_locked(&mut pools[kind as usize], now, force, &mut released_pc);
         }
         // 1 Hz sweep of completely empty (`Heap::empty()`) RT tile & BLAS slab
-        // heaps so freed ray-tracing VRAM returns promptly to WDDM on 6 GB cards.
-        for kind in [Kind::CardRtTiles, Kind::CardSlabs] {
+        // heaps; when local VRAM is over target, also reclaim empty `Kind::Card`
+        // (`buffer_heaps`, 32 MiB) & `Kind::CardTiles` (16 MiB) idle spares so
+        // zero-use heaps do not sit pinned against the WDDM budget.
+        let card_kinds: &[Kind] = if card_over_target {
+            &[Kind::CardRtTiles, Kind::CardSlabs, Kind::Card, Kind::CardTiles]
+        } else {
+            &[Kind::CardRtTiles, Kind::CardSlabs]
+        };
+        for &kind in card_kinds {
             for slot in &mut pools[kind as usize].heaps {
                 if slot.as_ref().is_some_and(Heap::empty) {
                     if let Some(gone) = slot.take() {

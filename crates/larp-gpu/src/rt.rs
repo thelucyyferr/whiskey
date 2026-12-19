@@ -4297,6 +4297,9 @@ pub(crate) fn plan_static_compactions() -> Option<StaticCompactions> {
     }
     let finished = crate::host::finished();
     let started = crate::host::started();
+    let max_count = COMPACT_STATIC_MAX_COUNT;
+    let max_bytes = COMPACT_STATIC_MAX_BYTES;
+    let keep_pct = 90;
     // Phase 1: scan `MAP` under shared read lock (strictly NO `Lease::take` here).
     let mut candidates: Vec<(u64, u64, u64, u64, ID3D12Resource)> = Vec::new();
     let mut budget = 0u64;
@@ -4304,7 +4307,7 @@ pub(crate) fn plan_static_compactions() -> Option<StaticCompactions> {
         let m = map_read();
         let Some(m) = m.as_ref() else { return None };
         for (&dest_key, s) in m {
-            if candidates.len() >= COMPACT_STATIC_MAX_COUNT || budget >= COMPACT_STATIC_MAX_BYTES {
+            if candidates.len() >= max_count || budget >= max_bytes {
                 break;
             }
             if s.top || s.updatable || !s.compactable || s.lease.is_none() {
@@ -4316,9 +4319,9 @@ pub(crate) fn plan_static_compactions() -> Option<StaticCompactions> {
             }
             let Some(raw_compacted) = s.compacted_size() else { continue };
             let compacted = raw_compacted.max(256).next_multiple_of(256);
-            // Only compact when shrinking saves >= 10% and >= 1 KiB; mark
+            // Only compact when shrinking saves >= 5-10% and >= 1 KiB; mark
             // incompressible BLASes with `u64::MAX` so future scans skip O(1).
-            if compacted + 1024 > s.size || compacted * 100 > s.size * 90 {
+            if compacted + 1024 > s.size || compacted * 100 > s.size * keep_pct {
                 s.compact_seen_at.store(u64::MAX, Ordering::Relaxed);
                 continue;
             }

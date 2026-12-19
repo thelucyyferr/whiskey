@@ -202,6 +202,10 @@ struct WhiskeyConfig {
     first_person: bool,
     skip_intro: bool,
     trainer: bool,
+    #[serde(default)]
+    weather_fix: bool,
+    #[serde(default)]
+    rain_fix: bool,
     language: String,
     check_updates_at_start: bool,
 
@@ -352,6 +356,8 @@ impl Default for WhiskeyConfig {
             first_person: false,
             skip_intro: true,
             trainer: true,
+            weather_fix: false,
+            rain_fix: false,
             language: "default".into(),
             check_updates_at_start: true,
 
@@ -1731,7 +1737,16 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     let _ = sync_picture_to_settings_ini(&cfg);
 
     // Graphics & HUD (launch-only / overlay-cosmetic envs; F10 [picture] options live in settings.ini)
-    cmd.env("LARP_RESOLUTION", &cfg.resolution);
+    // v0.8.1 Auto + Ultrawide fix: when resolution is "auto" / "default" / empty, omit
+    // LARP_RESOLUTION so native ultrawide displays (3840x1600, 5120x2160, 5120x1440) work
+    // automatically without being clamped down to 3440x1440.
+    let res_trimmed = cfg.resolution.trim();
+    if !res_trimmed.is_empty()
+        && !res_trimmed.eq_ignore_ascii_case("auto")
+        && !res_trimmed.eq_ignore_ascii_case("default")
+    {
+        cmd.env("LARP_RESOLUTION", res_trimmed);
+    }
     cmd.env("LARP_DISPLAY_MODE", &cfg.display_mode);
     if cfg.display_mode == "borderless" {
         cmd.env("LARP_BORDERLESS_EXACT", "1");
@@ -1757,7 +1772,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     } else {
         cfg.fps_cap.trim()
     };
-    if !matches!(fps_val, "30" | "40" | "60") && !fps_val.is_empty() {
+    if !matches!(fps_val, "30" | "40" | "60" | "120") && !fps_val.is_empty() {
         cmd.env("LARP_FRAME_RATE", fps_val);
     }
     if cfg.upscaler != "off" && upscaler_scale_to_ini(&cfg.upscaler_scale).is_none() {
@@ -1960,8 +1975,15 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     }
 
     // Advanced
+    cmd.env("LARP_WHISKEY_VERSION", CURRENT_VERSION);
     if cfg.trainer {
         cmd.env("LARP_TRAINER", "1");
+    }
+    if cfg.weather_fix {
+        cmd.env("LARP_WEATHER_FIX", "1");
+    }
+    if cfg.rain_fix {
+        cmd.env("LARP_RAIN_FIX", "1");
     }
     if cfg.force_af != "0" && !cfg.force_af.trim().is_empty() {
         cmd.env("LARP_FORCE_AF", cfg.force_af.trim());
@@ -2223,7 +2245,6 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         .env("LARP_DATA_DIR", &data_dir)
         .env("LARP_DLSS_PATH", resolve_runtime_subdir(&root, "dlss"))
         .env("LARP_FSR_PATH", resolve_runtime_subdir(&root, "fsr"))
-        .env("LARP_RESOLUTION", &cfg.resolution)
         .env("LARP_UPSCALER", &cfg.upscaler)
         .env("LARP_TEXTURE_DETAIL", &cfg.texture_detail)
         .env("LARP_UI_HALF", if cfg.ui_half_res { "1" } else { "0" })
@@ -2231,6 +2252,14 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         .env("LARP_SHED_DXIL", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    let prep_res = cfg.resolution.trim();
+    if !prep_res.is_empty()
+        && !prep_res.eq_ignore_ascii_case("auto")
+        && !prep_res.eq_ignore_ascii_case("default")
+    {
+        cmd.env("LARP_RESOLUTION", prep_res);
+    }
 
     let sr_dir = resolve_shader_replace(&root);
     if sr_dir.exists() {
@@ -3798,14 +3827,16 @@ fn parse_console_telemetry(raw_text: &str, load_all: bool) -> ConsoleTelemetry {
             if let Some(refused) = extract_kv_u64(line, "refused=") {
                 health.total_refusals = health.total_refusals.max(refused);
             }
-            if let Some(pf) = extract_kv_u64(line, "phys_free_mb=")
+            if let Some(pf) = extract_kv_u64(line, "pc_ram_free_mb=")
+                .or_else(|| extract_kv_u64(line, "phys_free_mb="))
                 .or_else(|| extract_kv_u64(line, "ram_free_mb="))
             {
                 if pf > 0 {
                     health.phys_free_mb = Some(pf);
                 }
             }
-            if let Some(ca) = extract_kv_u64(line, "commit_avail_mb=")
+            if let Some(ca) = extract_kv_u64(line, "pc_commit_free_mb=")
+                .or_else(|| extract_kv_u64(line, "commit_avail_mb="))
                 .or_else(|| extract_kv_u64(line, "commit_free_mb="))
             {
                 if ca > 0 {
@@ -4412,7 +4443,7 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         "default".into()
     };
     let fps_ini = match cfg.fps_cap.trim() {
-        "30" | "40" | "60" => cfg.fps_cap.trim().to_string(),
+        "30" | "40" | "60" | "120" => cfg.fps_cap.trim().to_string(),
         _ => "default".into(),
     };
     let upscaler_mode_ini = if cfg.upscaler == "off" {
@@ -4467,6 +4498,13 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         _ => "100%".into(),
     };
 
+    let is_ps5_pro = cfg.console.trim().eq_ignore_ascii_case("ps5-pro");
+    let reflex_ini = if is_ps5_pro && EDITION != "amd" && cfg.reflex == "on" {
+        "boost".to_string()
+    } else {
+        cfg.reflex.clone()
+    };
+
     vec![
         ("language", lang_ini),
         ("frame_rate", fps_ini),
@@ -4480,7 +4518,7 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         ("exposure", exposure_ini),
         ("frame_generation", fg_ini),
         ("frame_generator", fg_gen),
-        ("reflex", cfg.reflex.clone()),
+        ("reflex", reflex_ini),
         ("frame_warp", if frame_warp_on { "on" } else { "off" }.into()),
         ("frame_warp_reach", reach_ini),
         ("texture_detail", cfg.texture_detail.clone()),
@@ -4490,6 +4528,58 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         ("motion_blur", motion_blur_ini),
     ]
 }
+
+/// Curated PS5 Pro visual overrides applied on top of `Series X` (`12 GB+ VRAM`).
+/// Cleanly stripped back to stock when switching to `Series S` or `Series X`.
+const PS5_PRO_UNTESTED_OVERRIDES: &[(&str, &str)] = &[
+    ("bvh_quality", "ultra"),
+    ("rt_directional_shadows", "low"),
+    ("rt_lod_light_shadows", "on"),
+    ("rt_dynamic_shadows", "on"),
+    ("global_illumination_quality", "high"),
+    ("reflection_quality", "high"),
+    ("mirror_quality", "high"),
+    ("directional_shadow_quality", "high"),
+    ("local_shadow_quality", "high"),
+    ("shadow_soft_shadows", "high"),
+    ("directional_screen_space_shadow_quality", "2"),
+    ("lighting_quality", "high"),
+    ("particle_quality", "high"),
+    ("subsurface_scatter_quality", "high"),
+    ("tessellation", "high"),
+    ("texture_quality", "high"),
+    ("volumetrics_quality", "medium"),
+    ("water_quality", "high"),
+    ("async_compute_enabled", "on"),
+    ("damage_models_enabled", "on"),
+    ("decal_quality", "high"),
+    ("decoration_resolution_shift", "0"),
+    ("deepsurface_quality", "high"),
+    ("fur_display_quality", "high"),
+    ("hair_gpu_memory_budget", "high"),
+    ("hair_simulation_quality", "high"),
+    ("texture_streaming_quality", "medium"),
+    ("ped_max_texture_quality", "high"),
+    ("ped_prop_max_texture_quality", "high"),
+    ("pom_quality", "high"),
+    ("shadow_alpha_shadow_quality", "high"),
+    ("shadow_alpha_tinted_shadows", "on"),
+    ("shadow_grass_shadows", "high"),
+    ("shadow_long_shadows", "on"),
+    ("shadow_particle_shadows", "on"),
+    ("tree_tessellation_enabled", "off"),
+    ("vehicle_max_texture_quality", "ultra"),
+    ("vehicle_hd_count", "2"),
+    ("volumetrics_lighting_quality", "medium"),
+    ("volumetrics_raymarch_resolution_unclamped", "on"),
+    ("water_lighting_quality", "high"),
+    ("water_simulation_quality", "high"),
+    ("water_surface_wave_sim_quality", "high"),
+    ("weapon_max_texture_quality", "medium"),
+    ("map_msaa", "on"),
+    ("vrs_enabled", "on"),
+    ("timecycle_quality", "medium"),
+];
 
 fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -4517,6 +4607,9 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
     let mut had_picture = false;
     let mut had_untested = false;
     let mut wrote_object_lod = false;
+    let is_ps5_pro = cfg.console.trim().eq_ignore_ascii_case("ps5-pro");
+    let mut seen_pro: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let pro_map: HashMap<&str, &str> = PS5_PRO_UNTESTED_OVERRIDES.iter().copied().collect();
     let desired_object_lod: Option<&str> = match cfg.object_lod.trim() {
         v @ ("0.25" | "0.5" | "0.6" | "0.75" | "0.85" | "1" | "1.25" | "1.5" | "2" | "4") => Some(v),
         _ => None,
@@ -4538,6 +4631,14 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
                     if !wrote_object_lod {
                         out_lines.push(format!("object_detail_distance = {lod}"));
                         wrote_object_lod = true;
+                    }
+                }
+                if is_ps5_pro {
+                    for &(k, v) in PS5_PRO_UNTESTED_OVERRIDES {
+                        if !seen_pro.contains(k) {
+                            out_lines.push(format!("{k} = {v}"));
+                            seen_pro.insert(k);
+                        }
                     }
                 }
             }
@@ -4569,13 +4670,26 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
             }
         }
         if in_untested && !trimmed.is_empty() && !trimmed.starts_with(';') && !trimmed.starts_with('#') {
-            if let Some((k, _)) = trimmed.split_once('=') {
-                if k.trim() == "object_detail_distance" {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim();
+                let cur_val = v.trim();
+                if key == "object_detail_distance" {
                     if let Some(lod) = desired_object_lod {
                         if !wrote_object_lod {
                             out_lines.push(format!("object_detail_distance = {lod}"));
                             wrote_object_lod = true;
                         }
+                        continue;
+                    }
+                } else if let Some((&canon_k, &pro_val)) = pro_map.get_key_value(key) {
+                    if is_ps5_pro {
+                        if !seen_pro.contains(canon_k) {
+                            out_lines.push(format!("{canon_k} = {pro_val}"));
+                            seen_pro.insert(canon_k);
+                        }
+                        continue;
+                    } else if cur_val.eq_ignore_ascii_case(pro_val) {
+                        // Cleanly strip PS5 Pro curated overrides when switching back to Series S / Series X.
                         continue;
                     }
                 }
@@ -4601,15 +4715,27 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
         }
         out_lines = pic_lines;
     }
-    if let Some(lod) = desired_object_lod {
-        if !wrote_object_lod {
-            if !had_untested {
-                if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.is_empty()) {
-                    out_lines.push(String::new());
-                }
-                out_lines.push("[untested]".to_string());
+    let need_untested_tail = (desired_object_lod.is_some() && !wrote_object_lod)
+        || (is_ps5_pro && seen_pro.len() < PS5_PRO_UNTESTED_OVERRIDES.len());
+    if need_untested_tail {
+        if !had_untested {
+            if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.is_empty()) {
+                out_lines.push(String::new());
             }
-            out_lines.push(format!("object_detail_distance = {lod}"));
+            out_lines.push("[untested]".to_string());
+        }
+        if let Some(lod) = desired_object_lod {
+            if !wrote_object_lod {
+                out_lines.push(format!("object_detail_distance = {lod}"));
+            }
+        }
+        if is_ps5_pro {
+            for &(k, v) in PS5_PRO_UNTESTED_OVERRIDES {
+                if !seen_pro.contains(k) {
+                    out_lines.push(format!("{k} = {v}"));
+                    seen_pro.insert(k);
+                }
+            }
         }
     }
 
@@ -4676,7 +4802,7 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
                 cfg.language = val.to_string();
                 changed = true;
             }
-            "frame_rate" if matches!(val, "30" | "40" | "60") && cfg.fps_cap != val => {
+            "frame_rate" if matches!(val, "30" | "40" | "60" | "120") && cfg.fps_cap != val => {
                 cfg.fps_cap = val.to_string();
                 changed = true;
             }
@@ -5237,7 +5363,24 @@ async fn sync_game_locale_pack(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn harden_launcher_dll_search() {
+    // LOAD_LIBRARY_SEARCH_SYSTEM32 (0x00000800): prevents proxy DLLs such as winmm.dll
+    // sitting beside larp.exe from loading into or crashing Whiskey.exe while leaving
+    // child larp.exe processes free to load game mods normally.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "windows")]
+    harden_launcher_dll_search();
     tauri::Builder::default()
         .manage(AppState {
             game_pid: Mutex::new(None),

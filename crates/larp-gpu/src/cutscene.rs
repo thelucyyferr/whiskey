@@ -179,6 +179,12 @@ pub(crate) fn poll(now_ms: u64) {
     }
     drop(tracker);
     log_events(ev, flags, shot, cut_until);
+    if (ev.camera_cut || ev.shot_cut || ev.scene_load_done)
+        && crate::cardmem::prefer_pc_bind_scratch()
+        && crate::cardmem::figures().is_some_and(|f| f.used > f.budget)
+    {
+        crate::heaps::trim_idle();
+    }
 }
 
 fn log_events(ev: Events, flags: u32, shot: u64, cut_until: i32) {

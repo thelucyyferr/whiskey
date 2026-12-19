@@ -1,3 +1,6 @@
 /target
+whiskey-launcher/src-tauri/target/
+whiskey-launcher/src-tauri/gen/
+whiskey-launcher/src-tauri/dist-editions/
 **/*.rs.bk
 

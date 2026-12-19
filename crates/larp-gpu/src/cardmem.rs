@@ -289,9 +289,75 @@ pub fn texture_drop() -> u32 {
 /// ([`Pressure`]). Called at every band the title chooses; the pressure is
 /// stepped by the frame ([`pressure_tick`]), not here: the title chooses
 /// bands only when it looks at a texture again, which may be seldom.
+/// True when a `< 7 GiB` card with `LARP_STREAMLINE_VRAM_GUARD=1` has exceeded
+/// its raw WDDM budget (`used > budget`); stays set with hysteresis until
+/// `used <= target`, allowing Level 3 to thin mid-distance Band 2 (`[2, 2, 2, 0]`)
+/// while leaving nearest Band 3 untouched.
+static CARD_OVER_BUDGET_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True when a `< 7 GiB` card with `LARP_STREAMLINE_VRAM_GUARD=1` is severely
+/// spilling past WDDM budget (especially during close-up cutscene prestream
+/// bursts where almost all assets sit in near Band 3). Drops Band 3 by at most
+/// 1 mip (`[2, 2, 2, 1]`) until VRAM recovers back `<= budget`, stopping WDDM
+/// PCIe paging collapses without touching GPUs `>= 8 GiB` or normal gameplay.
+static CARD_CRITICAL_OVER_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const CRITICAL_OVER_MARGIN: u64 = 320 << 20;
+const CRITICAL_OVER_CUTSCENE_MARGIN: u64 = 192 << 20;
+
+#[inline]
+fn critical_over_triggered(proactive: bool, cutscene: bool, used: u64, budget: u64) -> bool {
+    if !proactive {
+        return false;
+    }
+    let margin = if cutscene { CRITICAL_OVER_CUTSCENE_MARGIN } else { CRITICAL_OVER_MARGIN };
+    used > budget.saturating_add(margin)
+}
+
+#[cfg(test)]
+#[test]
+fn critical_over_guard_triggers_earlier_in_cutscenes_and_stays_off_for_large_cards() {
+    let budget = 5152 << 20;
+    assert!(!critical_over_triggered(false, true, 6000 << 20, budget));
+    assert!(!critical_over_triggered(true, false, budget + (256 << 20), budget));
+    assert!(critical_over_triggered(true, false, budget + (321 << 20), budget));
+    assert!(!critical_over_triggered(true, true, budget + (180 << 20), budget));
+    assert!(critical_over_triggered(true, true, budget + (193 << 20), budget));
+}
+
+/// Minimum `Pool::RayTracing` VRAM residency before `world_live` releases
+/// pre-primed L3 thinning (startup menu/BVH scratch allocates `< 1 MiB` before
+/// the 3D world spawns, which would otherwise decay pre-primed L3 to L0).
+const WORLD_LIVE_RT_MIN: u64 = 32 << 20;
+/// Fallback streamed-pool threshold when RT is disabled: sits above the
+/// ~2.0 GiB loading-screen pre-stream so pre-primed L3 never drops early on
+/// the loading screen, while still releasing once a full 3D scene is resident.
+const WORLD_LIVE_FALLBACK_POOL: u64 = 3200 << 20;
+
+#[inline]
+fn world_live_from(rt_bytes: u64, pool_bytes: u64) -> bool {
+    rt_bytes >= WORLD_LIVE_RT_MIN || pool_bytes >= WORLD_LIVE_FALLBACK_POOL
+}
+
+#[cfg(test)]
+#[test]
+fn world_live_holds_preprime_across_loading_screen_pool_growth() {
+    assert!(!world_live_from(0, 2052 << 20));
+    assert!(!world_live_from(16 << 20, 2052 << 20));
+    assert!(world_live_from(WORLD_LIVE_RT_MIN, 512 << 20));
+    assert!(world_live_from(0, WORLD_LIVE_FALLBACK_POOL));
+}
+
 pub fn band_drop(band: u32) -> u32 {
     BAND_CALLS.fetch_add(1, Relaxed);
-    texture_drop().max(adaptive_drop(PRESSURE_LEVEL.load(Relaxed) as u32, band))
+    let level = PRESSURE_LEVEL.load(Relaxed) as u32;
+    let guard_mid_tight = CARD_OVER_BUDGET_GUARD.load(Relaxed);
+    let guard_near_relief = CARD_CRITICAL_OVER_GUARD.load(Relaxed);
+    let drop = adaptive_drop_with_guard(level, band, guard_mid_tight);
+    let drop = if guard_near_relief && level >= 3 && band == 3 {
+        drop.max(1)
+    } else {
+        drop
+    };
+    texture_drop().max(drop)
 }
 
 /// Bands chosen since the start, for the pressure's periodic line.
@@ -307,15 +373,31 @@ static BAND_CALLS: AtomicU64 = AtomicU64::new(0);
 /// | 0     | 0               | 0      | 0             |
 /// | 1     | 1               | 0      | 0             |
 /// | 2     | 1               | 1      | 0             |
-/// | 3     | 2               | 1      | 0             |
+/// | 3     | 2               | 1 (2*) | 0             |
 /// | 4     | 2               | 2      | 1             |
+///
+/// `*` On `< 7 GiB` cards with `LARP_STREAMLINE_VRAM_GUARD=1` that have crossed
+/// their raw WDDM budget (`guard_mid_tight == true`), level 3 steps mid-distance
+/// band 2 to 2 levels down so `Streamed` cannot explode past the WDDM cliff
+/// while nearest band 3 remains at 0.
+#[cfg(test)]
 pub(crate) fn adaptive_drop(level: u32, band: u32) -> u32 {
+    adaptive_drop_with_guard(level, band, false)
+}
+
+pub(crate) fn adaptive_drop_with_guard(level: u32, band: u32, guard_mid_tight: bool) -> u32 {
     let far = band <= 1;
     match level {
         0 => 0,
         1 => u32::from(far),
         2 => u32::from(band <= 2),
-        3 => if far { 2 } else { u32::from(band == 2) },
+        3 => {
+            if far || (guard_mid_tight && band == 2) {
+                2
+            } else {
+                u32::from(band == 2)
+            }
+        }
         _ => if band <= 2 { MOST_TEXTURE_DROP } else { 1 },
     }
 }
@@ -514,6 +596,95 @@ impl Pressure {
 static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
 /// The frame the pressure was last stepped in.
 static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Active dynamic Auto-LOD cap for `< 7 GiB` cards with `LARP_STREAMLINE_VRAM_GUARD=1`
+/// (stored as `f32::to_bits()`; `0` means inactive / normal user choice).
+static AUTO_LOD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Returns the active dynamic Auto-LOD `object_detail_distance` cap (`Some(0.85)`
+/// or `Some(0.75)`) when a `< 7 GiB` card with `LARP_STREAMLINE_VRAM_GUARD=1` is
+/// over WDDM VRAM headroom, or `None` when VRAM is healthy / on `>= 8 GB` cards.
+pub fn auto_lod_scale() -> Option<f32> {
+    let bits = AUTO_LOD_SCALE.load(Relaxed);
+    (bits != 0).then(|| f32::from_bits(bits))
+}
+
+/// Hysteresis state machine for the `< 7 GiB` dynamic Auto-LOD governor.
+/// Steps down `1.0 -> 0.85` above `budget - 100 MiB` and only drops to `0.75`
+/// on genuine hard VRAM spills (`budget + 96 MiB`), then recovers cleanly after
+/// ~10 s once VRAM settles back below `budget - 96 MiB` (`0.75 -> 0.85`) and
+/// `budget - 192 MiB` (`0.85 -> 1.0`) so scenes never get stuck low-poly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AutoLod {
+    /// 0 = normal (None / 1.0), 1 = 0.85, 2 = 0.75.
+    tier: u8,
+    hot: u32,
+    calm: u32,
+}
+
+const AUTO_LOD_DOWN_FRAMES: u32 = 150;
+const AUTO_LOD_UP_FRAMES: u32 = 300;
+const AUTO_LOD_PRE_BUDGET_MARGIN: u64 = 100 << 20;
+const AUTO_LOD_TIER2_OVER_BUDGET: u64 = 96 << 20;
+const AUTO_LOD_RECOVER_TIER2_MARGIN: u64 = 96 << 20;
+const AUTO_LOD_RECOVER_TIER1_MARGIN: u64 = 192 << 20;
+
+impl AutoLod {
+    const NEW: Self = Self { tier: 0, hot: 0, calm: 0 };
+
+    fn scale(tier: u8) -> Option<f32> {
+        match tier {
+            0 => None,
+            1 => Some(0.85),
+            _ => Some(0.75),
+        }
+    }
+
+    fn step(&mut self, active: bool, used: u64, budget: u64, _target: u64) -> Option<Option<f32>> {
+        if !active || budget == 0 {
+            if self.tier != 0 {
+                self.tier = 0;
+                self.hot = 0;
+                self.calm = 0;
+                return Some(None);
+            }
+            self.hot = 0;
+            self.calm = 0;
+            return None;
+        }
+        let press_tier1 = used > budget.saturating_sub(AUTO_LOD_PRE_BUDGET_MARGIN);
+        let press_tier2 = used > budget.saturating_add(AUTO_LOD_TIER2_OVER_BUDGET);
+        let should_step_down = (self.tier == 0 && press_tier1) || (self.tier == 1 && press_tier2);
+        let calm_now = match self.tier {
+            2 => used <= budget.saturating_sub(AUTO_LOD_RECOVER_TIER2_MARGIN),
+            1 => used <= budget.saturating_sub(AUTO_LOD_RECOVER_TIER1_MARGIN),
+            _ => false,
+        };
+        if should_step_down {
+            self.calm = 0;
+            self.hot += 1;
+            if self.hot >= AUTO_LOD_DOWN_FRAMES {
+                self.hot = 0;
+                self.tier += 1;
+                return Some(Self::scale(self.tier));
+            }
+        } else if calm_now {
+            self.hot = 0;
+            self.calm += 1;
+            if self.calm >= AUTO_LOD_UP_FRAMES {
+                self.calm = 0;
+                self.tier -= 1;
+                return Some(Self::scale(self.tier));
+            }
+        } else {
+            self.hot = 0;
+            self.calm = 0;
+        }
+        None
+    }
+}
+
+static AUTO_LOD: Mutex<AutoLod> = Mutex::new(AutoLod::NEW);
+
 /// The pressure and the refusal count at its last step.
 static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
 
@@ -532,16 +703,48 @@ pub(crate) fn pressure_tick(frame: u64) {
     *seen = refused_total;
     let a = crate::hostmem::now();
     let card_idx = crate::hostmem::Place::Card as usize;
-    // FrameGen/Sharpen can allocate during the loading screen while `pool_mb`
-    // is still ~271 MB. Gate `world_live` on actual 3D world residency
-    // (`RayTracing > 0` or >1 GiB streamed pool) so pre-primed L3 never decays
-    // to L0 before entering the world.
-    let world_live = a.pools[Pool::RayTracing as usize][card_idx] > 0
-        || used > (1024 << 20);
+    // FrameGen/Sharpen and tiny startup BVH scratch (< 1 MiB) can allocate
+    // during the loading screen while `pool_mb` already climbs past ~2 GiB.
+    // Gate `world_live` on real 3D world residency (`RayTracing >= 32 MiB`,
+    // with a 3.2 GiB fallback only if RT is off) so pre-primed L3 never
+    // decays to L0 before world spawn.
+    let world_live = world_live_from(a.pools[Pool::RayTracing as usize][card_idx], used);
     let (card_over, card_hard_over, hard_over_frames, proactive_6gb) =
         figures().map_or((false, false, HARD_OVER_ESCALATE_FRAMES, false), |f| {
             let over = effective_used_with(f, a.free[card_idx]) > f.target();
             let proactive = streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER;
+            if proactive && f.used > f.budget {
+                if !CARD_OVER_BUDGET_GUARD.swap(true, Relaxed) {
+                    tracing::info!(
+                        card_mb = f.used >> 20,
+                        budget_mb = f.budget >> 20,
+                        "streaming pressure: 6 GB VRAM guard tightened mid-distance band 2 (near band 3 stays full)"
+                    );
+                }
+            } else if (!proactive || f.used <= f.target()) && CARD_OVER_BUDGET_GUARD.swap(false, Relaxed) {
+                tracing::info!(
+                    card_mb = f.used >> 20,
+                    target_mb = f.target() >> 20,
+                    "streaming pressure: 6 GB VRAM guard relaxed mid-distance band 2 back to normal"
+                );
+            }
+            let cutscene_now = crate::cutscene::prestream_active();
+            if critical_over_triggered(proactive, cutscene_now, f.used, f.budget) {
+                if !CARD_CRITICAL_OVER_GUARD.swap(true, Relaxed) {
+                    tracing::info!(
+                        card_mb = f.used >> 20,
+                        budget_mb = f.budget >> 20,
+                        cutscene = cutscene_now,
+                        "streaming pressure: 6 GB VRAM guard enabled emergency 1-mip near-band relief to stop WDDM spill"
+                    );
+                }
+            } else if (!proactive || f.used <= f.budget) && CARD_CRITICAL_OVER_GUARD.swap(false, Relaxed) {
+                tracing::info!(
+                    card_mb = f.used >> 20,
+                    budget_mb = f.budget >> 20,
+                    "streaming pressure: 6 GB VRAM guard restored near band 3 back to full mip-0"
+                );
+            }
             let hard = if proactive {
                 f.used > f.budget.saturating_sub(PROACTIVE_GUARD_MARGIN)
             } else {
@@ -618,6 +821,25 @@ pub(crate) fn pressure_tick(frame: u64) {
             f.budget.saturating_sub(128 << 20).max(f.target())
         };
         crate::pager::elastic_tick(effective_used_with(f, a.free[card_idx]), elastic_cap);
+        if let Ok(mut lod) = AUTO_LOD.try_lock()
+            && let Some(next_scale) = lod.step(proactive_6gb && world_live, f.used, f.budget, f.target())
+        {
+            AUTO_LOD_SCALE.store(next_scale.map_or(0, f32::to_bits), Relaxed);
+            match next_scale {
+                Some(scale) => tracing::info!(
+                    scale,
+                    card_mb = f.used >> 20,
+                    budget_mb = f.budget >> 20,
+                    "auto-LOD: 6 GB VRAM guard stepped object detail distance down to {:.0}%",
+                    scale * 100.0
+                ),
+                None => tracing::info!(
+                    card_mb = f.used >> 20,
+                    target_mb = f.target() >> 20,
+                    "auto-LOD: 6 GB VRAM guard restored object detail distance to user setting"
+                ),
+            }
+        }
     }
 }
 
@@ -748,6 +970,23 @@ pub fn texture_drop_status() -> String {
 /// Whether the card's last reported memory use is past its target.
 pub(crate) fn over_target() -> bool {
     figures().is_some_and(|f| f.used > f.target())
+}
+
+/// Whether a `< 7 GiB` card with `LARP_STREAMLINE_VRAM_GUARD=1` is currently
+/// over its target VRAM headroom. Used to pause speculative PSO prewarming so
+/// `in_no_pool_mb` does not ratchet upward over long sessions while core drawn
+/// pipelines stay 100% resident.
+pub(crate) fn vram_guard_over_target() -> bool {
+    figures().is_some_and(|f| streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER && f.used > f.target())
+}
+
+/// Whether transient `Pool::Bind` list scratch buffers should prefer PC
+/// write-combined `Upload` heaps instead of local VRAM `GPU_UPLOAD` heaps.
+/// Active on `< 7 GiB` GPUs with `LARP_STREAMLINE_VRAM_GUARD=1` (saving ~120-150 MB
+/// of local VRAM with zero visual impact) or on any GPU already over its WDDM budget.
+/// `>= 8 GB` GPUs under budget remain 100% on fast local `GPU_UPLOAD` VRAM.
+pub(crate) fn prefer_pc_bind_scratch() -> bool {
+    figures().is_some_and(|f| (streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER) || f.used > f.budget)
 }
 
 /// Whether the streamed textures' heaps may grow by `bytes`: the use, with
@@ -1074,6 +1313,57 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    #[test]
+    fn guard_mid_tight_thins_band_2_only_while_keeping_near_band_3_full() {
+        assert_eq!(adaptive_drop_with_guard(3, 0, false), 2);
+        assert_eq!(adaptive_drop_with_guard(3, 1, false), 2);
+        assert_eq!(adaptive_drop_with_guard(3, 2, false), 1);
+        assert_eq!(adaptive_drop_with_guard(3, 3, false), 0);
+
+        assert_eq!(adaptive_drop_with_guard(3, 0, true), 2);
+        assert_eq!(adaptive_drop_with_guard(3, 1, true), 2);
+        assert_eq!(adaptive_drop_with_guard(3, 2, true), 2);
+        assert_eq!(adaptive_drop_with_guard(3, 3, true), 0);
+        // Does not alter levels 0-2.
+        assert_eq!(adaptive_drop_with_guard(2, 2, true), 1);
+    }
+
+    #[test]
+    fn auto_lod_steps_down_under_pressure_and_recovers_with_hysteresis() {
+        const MB: u64 = 1 << 20;
+        let budget = 5152 * MB;
+        let target = 4768 * MB;
+        let mut lod = AutoLod::NEW;
+        // Inactive (e.g. >= 8 GB card): never triggers.
+        for _ in 0..500 {
+            assert_eq!(lod.step(false, 5400 * MB, budget, target), None);
+        }
+        // Step 0 -> 1 (0.85) after AUTO_LOD_DOWN_FRAMES above budget - 100 MiB (5052 MB).
+        for _ in 0..(AUTO_LOD_DOWN_FRAMES - 1) {
+            assert_eq!(lod.step(true, 5100 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 5100 * MB, budget, target), Some(Some(0.85)));
+        // Holds 0.85 if VRAM stays between budget - 192 MiB (4960 MB) and budget + 96 MiB (5248 MB).
+        for _ in 0..500 {
+            assert_eq!(lod.step(true, 5180 * MB, budget, target), None);
+        }
+        // Step 1 -> 2 (0.75) only on hard spill above budget + 96 MiB (5248 MB).
+        for _ in 0..(AUTO_LOD_DOWN_FRAMES - 1) {
+            assert_eq!(lod.step(true, 5260 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 5260 * MB, budget, target), Some(Some(0.75)));
+        // Recovers 0.75 -> 0.85 after AUTO_LOD_UP_FRAMES below budget - 96 MiB (5056 MB).
+        for _ in 0..(AUTO_LOD_UP_FRAMES - 1) {
+            assert_eq!(lod.step(true, 5040 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 5040 * MB, budget, target), Some(Some(0.85)));
+        // Recovers 0.85 -> None after AUTO_LOD_UP_FRAMES below budget - 192 MiB (4960 MB).
+        for _ in 0..(AUTO_LOD_UP_FRAMES - 1) {
+            assert_eq!(lod.step(true, 4950 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 4950 * MB, budget, target), Some(None));
     }
 
     #[cfg(windows)]

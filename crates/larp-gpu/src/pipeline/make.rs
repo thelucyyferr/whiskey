@@ -195,9 +195,12 @@ impl Pending {
         let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
         // One the title created during its world's load (`LARP_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
-        // commit guard as the drawn ones and the quad mask variants.
+        // commit guard and 6 GB VRAM guard as speculative prewarms.
         let world = !compute
-            && kept_under_commit_guard(self.world.load(Ordering::Relaxed), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+            && kept_under_commit_guard(
+                self.world.load(Ordering::Relaxed),
+                DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::vram_guard_over_target(),
+            );
         let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || keep_no_depth || world;
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
@@ -1509,7 +1512,7 @@ fn world_load_admits(p: &Pending) -> bool {
     if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
         refresh_drawn_commit_guard();
     }
-    if !world_load_may_mark(marked, DRAWN_COMMIT_LOW.load(Ordering::Relaxed)) {
+    if !world_load_may_mark(marked, DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::vram_guard_over_target()) {
         return false;
     }
     WORLD_LOAD_MARKED.fetch_add(1, Ordering::Relaxed) < WORLD_LOAD_MAX
@@ -1535,7 +1538,10 @@ fn in_play_prewarm_admits(p: &Pending) -> bool {
     if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
         refresh_drawn_commit_guard();
     }
-    if !kept_under_commit_guard(marked < IN_PLAY_PREWARM_MAX, DRAWN_COMMIT_LOW.load(Ordering::Relaxed)) {
+    if !kept_under_commit_guard(
+        marked < IN_PLAY_PREWARM_MAX,
+        DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::vram_guard_over_target(),
+    ) {
         return false;
     }
     IN_PLAY_PREWARM_MARKED.fetch_add(1, Ordering::Relaxed) < IN_PLAY_PREWARM_MAX
@@ -2346,7 +2352,10 @@ fn workers() -> bool {
                 builder = builder.stack_size(stack);
             }
             let spawned = builder.spawn(move || {
-                    crate::host::background_thread();
+                    // Run across all cores at BELOW_NORMAL (and boost to NORMAL on
+                    // draw-blocking PSO waits) rather than hard-pinning to E-cores
+                    // where streaming bursts would queue a 1 ms blob behind slow E-core
+                    // contention.
                     super::blobs::waits_for_room();
                     register_worker(i);
                     // Its lock and mark ([`PRIORITY_LOCKS`], [`BOOSTED`]); a
@@ -2522,9 +2531,9 @@ fn unpin_worker_to_all_cores(thread: windows_sys::Win32::Foundation::HANDLE) {
     }
 }
 
-/// Sets the calling worker's own priority: normal (temporarily unpinned to all
-/// cores so a draw-blocking compile finishes on P-cores), or below normal
-/// (returned to efficiency cores via `background_thread`). Whether it was set.
+/// Sets the calling worker's own priority: normal when a draw is waiting or
+/// held at menu, or below normal otherwise, while keeping all-core eligibility
+/// so brief in-play blob creations never stall hundreds of ms on saturated E-cores.
 fn set_own_thread_priority(normal: bool) -> bool {
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
@@ -2536,8 +2545,6 @@ fn set_own_thread_priority(normal: bool) -> bool {
     let ok = unsafe { SetThreadPriority(thread, priority) != 0 };
     if normal {
         unpin_worker_to_all_cores(thread);
-    } else {
-        crate::host::background_thread();
     }
     ok
 }

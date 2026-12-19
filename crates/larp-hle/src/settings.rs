@@ -173,6 +173,23 @@ static LOD_WANT: AtomicU32 = AtomicU32::new(0);
 static LOD_SCALE_AT: AtomicUsize = AtomicUsize::new(0);
 /// Corrections said so far, to the log's sixteen lines a run.
 static LOD_SAID: AtomicU8 = AtomicU8::new(0);
+// The menu writes only the choice. The weather thread owns all game memory changes.
+static RAIN_FIX: AtomicU8 = AtomicU8::new(0);
+static RAIN_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// Live F10 override for the free-roam rain fix (`None` follows launcher `LARP_RAIN_FIX`).
+pub fn rain_fix() -> Option<bool> {
+    match RAIN_FIX.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Called once during startup, after the weather update hook is ready.
+pub fn set_rain_hook_available() {
+    RAIN_HOOK.store(true, Ordering::Relaxed);
+}
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -354,6 +371,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => None,
         },
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
+        Target::RainFix => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" => Some(0.0),
+            "1" | "on" | "true" | "yes" => Some(1.0),
+            _ => None,
+        },
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -407,6 +429,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
+        Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::Language => {
             const LANG_TAGS: [&str; 11] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR", "ru", "it"];
@@ -464,6 +487,8 @@ fn ours_status(target: Target) -> String {
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => "Weather hook not active on this build.".to_owned(),
+        Target::RainFix => String::new(),
         Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
@@ -713,7 +738,6 @@ pub fn load(path: PathBuf) {
             "neural_rendering_scale",
             "first_person_fov",
             "perf_alerts",
-            "rain_fix",
             "hdr_paper_white",
             "draw_scale",
         ];
@@ -880,6 +904,28 @@ fn lod_say(said: &AtomicU8) -> bool {
     true
 }
 
+/// Whether dynamic 6 GB VRAM Auto-LOD (`larp_gpu::cardmem::auto_lod_scale`) is
+/// currently overriding the title's default `1.0` LOD scale so we restore `1.0`
+/// cleanly once VRAM pressure subsides.
+static AUTO_LOD_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Computes the effective world LOD scale bits (`0` = leave untouched) from the
+/// user's requested `user_want` bits, the dynamic 6 GB VRAM `auto_cap`, and
+/// whether auto-LOD was active on the previous tick.
+fn effective_lod_want(user_want: u32, auto_cap: Option<f32>, was_auto: bool) -> (u32, bool) {
+    match auto_cap {
+        Some(cap) => {
+            let base = if user_want != 0 { f32::from_bits(user_want) } else { 1.0 };
+            (base.min(cap).to_bits(), true)
+        }
+        None if was_auto => {
+            let restore = if user_want != 0 { user_want } else { 1.0f32.to_bits() };
+            (restore, false)
+        }
+        None => (user_want, false),
+    }
+}
+
 /// One hold of the title's world LOD scale: what the `lod_scale` option
 /// asked for is put back whenever the title has replaced it (its LOD
 /// start-up stores 1.0 at +0x1df504d, a subsystem init 0.0 at +0x5c7c855,
@@ -890,11 +936,17 @@ fn lod_say(said: &AtomicU8) -> bool {
 /// the next frame; from a thread's loop when that condition is not watched
 /// (no hook of it in this build).
 pub fn lod_scale_once() {
-    let want = LOD_WANT.load(Ordering::Relaxed);
+    let user_want = LOD_WANT.load(Ordering::Relaxed);
+    let auto_cap = larp_gpu::cardmem::auto_lod_scale();
+    let was_auto = AUTO_LOD_ACTIVE.load(Ordering::Relaxed);
+    let (want, next_auto) = effective_lod_want(user_want, auto_cap, was_auto);
+    if next_auto != was_auto {
+        AUTO_LOD_ACTIVE.store(next_auto, Ordering::Relaxed);
+    }
     let Some(was) = lod_hold(want, LOD_SCALE_AT.load(Ordering::Relaxed)) else {
         return;
     };
-    if lod_say(&LOD_SAID) {
+    if auto_cap.is_none() && !was_auto && lod_say(&LOD_SAID) {
         tracing::info!(
             "settings: object detail distance put back to {} (the title's LOD start-up stored {})",
             f32::from_bits(want),
@@ -1052,6 +1104,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::RainFix
             | Target::Language => None,
         }
     }
@@ -1104,6 +1157,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FirstPerson
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::RainFix
             | Target::Language => {}
         }
     }
@@ -1164,6 +1218,9 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(v),
                         o.number(was)
                     ));
+                }
+                if o.def.key == "frame_rate" {
+                    larp_gpu::frame::configure_fps(Some(v.round() as u32));
                 }
                 if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
                     println!(

@@ -4353,6 +4353,7 @@ const DIRTY_CARD_READS: u16 = 1 << 4;
 const DIRTY_CARD_CONSTANTS: u16 = 1 << 5;
 const DIRTY_NOTES: u16 = 1 << 6;
 const DIRTY_SCRATCH: u16 = 1 << 7;
+const DIRTY_INDIRECT_ARGS: u16 = 1 << 8;
 
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
@@ -5369,6 +5370,30 @@ fn give_card_const(buffer: ID3D12Resource, size: u64) {
     drop(extra);
 }
 
+/// Pooled `HostList::indirect_args` buffers (capped at 4 MiB idle spare, trimmed
+/// to 1 MiB under VRAM pressure) so inactive pooled HostLists do not pin
+/// `Pool::Bind` VRAM indefinitely.
+const INDIRECT_ARGS_SPARE_MOST: u64 = 4 << 20;
+
+static INDIRECT_ARGS_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+
+fn take_indirect_args(host: &Host, size: u64) -> Option<ID3D12Resource> {
+    if let Some(buf) = INDIRECT_ARGS_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size) {
+        return Some(buf);
+    }
+    let buffer = host.uav_buffer(Pool::Bind, size)?;
+    name(&buffer, || format!("indirect arguments {size:#x}"));
+    Some(buffer)
+}
+
+fn give_indirect_args(buffer: ID3D12Resource, size: u64) {
+    let extra = INDIRECT_ARGS_SPARE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .give(buffer, size, INDIRECT_ARGS_SPARE_MOST);
+    drop(extra);
+}
+
 fn spare_most() -> u64 {
     if is_small_card() {
         SPARE_MOST_SMALL_CARD
@@ -5406,10 +5431,13 @@ fn spare_most() -> u64 {
 pub(crate) static SCRATCH_ON_CARD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// A buffer of `size` bytes for scratch memory: in the card's memory
-/// ([`SCRATCH_ON_CARD`]) if the host can, else upload memory.
+/// ([`SCRATCH_ON_CARD`]) if the host can and local VRAM is not constrained,
+/// else write-combined PC upload memory.
 #[track_caller]
 fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8, bool)> {
-    if let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size) {
+    if !crate::cardmem::prefer_pc_bind_scratch()
+        && let Some((buffer, data)) = host.card_mapped_buffer(Pool::Bind, size)
+    {
         crate::made::at("card-mapped buffer", size);
         SCRATCH_ON_CARD[0].fetch_add(1, Ordering::Relaxed);
         SCRATCH_ON_CARD[1].fetch_add(size, Ordering::Relaxed);
@@ -5474,9 +5502,23 @@ fn trim_bind_spares() {
     } else {
         16 << 20
     };
+    let prefer_pc = crate::cardmem::prefer_pc_bind_scratch();
     let removed_chunks = {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-        let drained = spare.trim_to(scratch_target);
+        let mut drained = Vec::new();
+        if prefer_pc {
+            let mut i = 0;
+            while i < spare.kept.len() {
+                if spare.kept[i].0.card {
+                    let (item, size) = spare.kept.remove(i);
+                    spare.bytes = spare.bytes.saturating_sub(size);
+                    drained.push((item, size));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        drained.extend(spare.trim_to(scratch_target));
         for &(_, size) in &drained {
             ALIVE[3].fetch_sub(1, Ordering::Relaxed);
             ALIVE[4].fetch_sub(size, Ordering::Relaxed);
@@ -5493,6 +5535,11 @@ fn trim_bind_spares() {
             spare.trim_to(1 << 20)
         };
         drop(removed_consts);
+        let removed_indirect = {
+            let mut spare = INDIRECT_ARGS_SPARE.lock().unwrap_or_else(|e| e.into_inner());
+            spare.trim_to(1 << 20)
+        };
+        drop(removed_indirect);
     }
 }
 
@@ -5529,10 +5576,17 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     if chunks.is_empty() {
         return;
     }
+    let prefer_pc = crate::cardmem::prefer_pc_bind_scratch();
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
+            if prefer_pc && chunk.card {
+                ALIVE[1].fetch_sub(1, Ordering::Relaxed);
+                ALIVE[2].fetch_sub(size, Ordering::Relaxed);
+                freed.push(chunk);
+                continue;
+            }
             match spare.give(chunk, size, spare_most()) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
@@ -9390,9 +9444,41 @@ impl Host {
     /// Unified path (`LARP_OPT_COPY_BATCH`): drains disjoint `pieces_send`,
     /// `small_send` (non-readback), and `heapfeed` copies into a single
     /// `copy_send_refs` submission with zero per-copy COM clones and batched retirement.
+    fn flush_slab_zeros(&self, number: u64) {
+        let zeros = crate::ownedslab::take_pending_zeros();
+        if zeros.is_empty() {
+            return;
+        }
+        let Some(source) = crate::ownedslab::zero_source() else {
+            return;
+        };
+        let copies: Vec<CopyUp> = zeros
+            .iter()
+            .map(|(dst, len)| CopyUp {
+                class: CopyClass::Taken,
+                to: dst.clone(),
+                from: source.clone(),
+                offset: 0,
+                at: 0,
+                len: *len,
+            })
+            .collect();
+        self.copy_send(number, &copies);
+        for (dst, _) in zeros {
+            retire(dst);
+        }
+    }
+
     fn small_and_heap_send(&self, number: u64, mut pre: Option<&mut PreBatch>) {
         let _zone = larp_tracy::zone!("small_and_heap_send");
         early_let_go();
+        let zeros = if crate::ownedslab::zeros_waiting() {
+            crate::ownedslab::take_pending_zeros()
+        } else {
+            Vec::new()
+        };
+        let zero_src = if !zeros.is_empty() { crate::ownedslab::zero_source() } else { None };
+        let zero_count = if zero_src.is_some() { zeros.len() } else { 0 };
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
@@ -9407,7 +9493,7 @@ impl Host {
         } else {
             None
         };
-        let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
+        let total = zero_count + pieces.len() + up.len() + heap.as_ref().map_or(0, |(q, _)| q.len());
         if total > 0 {
             // The pieces' bytes behind their chunks' mappings, on the graphics
             // queue ([`Host::pieces_up`]); the rest on the copy queue.
@@ -9415,38 +9501,57 @@ impl Host {
                 crate::sparse::send(self);
                 self.pieces_up(number, &pieces, pre.as_deref_mut());
             }
-            let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(total - pieces.len());
-            for send in &up {
-                copies.push(CopyRef {
-                    class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
-                    to: &send.copy.buffer,
-                    from: &send.upload,
-                    offset: send.offset,
-                    at: send.copy.base_offset() + send.at,
-                    len: send.len,
-                });
-            }
-            if let Some((ref queued, ref buffer)) = heap {
-                for q in queued {
+            let copy_count = total - pieces.len();
+            if copy_count > 0 {
+                let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(copy_count);
+                if let Some(source) = zero_src {
+                    for (dst, len) in &zeros {
+                        copies.push(CopyRef {
+                            class: CopyClass::Taken,
+                            to: dst,
+                            from: source,
+                            offset: 0,
+                            at: 0,
+                            len: *len,
+                        });
+                    }
+                }
+                for send in &up {
                     copies.push(CopyRef {
-                        class: CopyClass::Heap,
-                        to: buffer,
-                        from: &q.buffer,
-                        offset: q.offset,
-                        at: q.at,
-                        len: q.len,
+                        class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
+                        to: &send.copy.buffer,
+                        from: &send.upload,
+                        offset: send.offset,
+                        at: send.copy.base_offset() + send.at,
+                        len: send.len,
                     });
                 }
+                if let Some((ref queued, ref buffer)) = heap {
+                    for q in queued {
+                        copies.push(CopyRef {
+                            class: CopyClass::Heap,
+                            to: buffer,
+                            from: &q.buffer,
+                            offset: q.offset,
+                            at: q.at,
+                            len: q.len,
+                        });
+                    }
+                }
+                self.copy_send_refs(number, &copies);
             }
-            self.copy_send_refs(number, &copies);
-            drop(copies);
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
             }
             let mut retired_bytes: usize = pieces
                 .iter()
                 .fold(0usize, |acc, c| acc.saturating_add(c.len as usize));
-            let mut retired_up: Vec<ID3D12Resource> = Vec::new();
+            let mut retired_up: Vec<ID3D12Resource> = Vec::with_capacity(zero_count);
+            if zero_src.is_some() {
+                for (dst, _) in zeros {
+                    retired_up.push(dst);
+                }
+            }
             let mut retired_shadows: Vec<std::sync::Arc<crate::shadow::Shadow>> =
                 Vec::with_capacity(up.len());
             for send in up {
@@ -9528,6 +9633,9 @@ impl Host {
 
     fn small_send(&self, number: u64) {
         let _zone = larp_tracy::zone!("small_send");
+        if crate::ownedslab::zeros_waiting() {
+            self.flush_slab_zeros(number);
+        }
         let owned = if crate::shadow::owned_sends_waiting() { crate::shadow::owned_sends(number) } else { Vec::new() };
         if owned.is_empty() {
             return;
@@ -12868,6 +12976,12 @@ impl Host {
             self.settle(&mut submitted, WHY_MOST);
             settled += settling.elapsed();
         }
+        // Drain any reused copy-slab zero-clears ahead of uploads and command lists
+        // (merged directly into `small_and_heap_send`'s single copy batch when
+        // copy batching is ON, eliminating an extra copy-queue submission/fence).
+        if !crate::perf_flags::opt_copy_batch() && crate::ownedslab::zeros_waiting() {
+            self.flush_slab_zeros(this_submission);
+        }
         // The pieces' uploads (`crate::pieces`): ahead of everything of
         // this submission (merged into `small_and_heap_send` when copy batching is ON).
         if !crate::perf_flags::opt_copy_batch() {
@@ -12879,7 +12993,7 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
         // Flush pending alias-pool tile mappings ahead of texture_send and
         // small_send so newly created tiled alias-pool resources are mapped
-        // before any upload copies into them (VODKA Wave 6C / #5693).
+        // before any upload copies into them (copy slab slot reuse).
         crate::poolheap::send(self);
         self.texture_send(this_submission, Some(&mut pre_lists));
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
@@ -13833,6 +13947,13 @@ impl HostList {
             // Every submission of the list has run: return the buffer to the
             // small shared pool so inactive HostLists do not pin Pool::Bind.
             give_card_const(cc.buffer, cc.cap);
+        }
+        if dirty & DIRTY_INDIRECT_ARGS != 0
+            && let Some((buf, cap)) = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            // Every submission of the list has run: return indirect scratch to
+            // the shared pool so inactive HostLists do not pin Pool::Bind.
+            give_indirect_args(buf, cap);
         }
         if dirty & DIRTY_NOTES != 0 {
             self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -15275,6 +15396,7 @@ impl HostList {
     /// [`HostList::reset`].
     pub(crate) fn indirect_scratch(&self, size: u64) -> Option<ID3D12Resource> {
         let needed = size.max(64 << 10);
+        self.mark_dirty(DIRTY_INDIRECT_ARGS);
         let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((buffer, cap)) = &*slot
             && *cap >= needed
@@ -15286,12 +15408,11 @@ impl HostList {
             .saturating_mul(2)
             .max(needed)
             .next_multiple_of(64 << 10);
-        // Committed per-list buffer (permanent for the run's HostLists): kept
-        // out of `Kind::Card` so permanent 64 KiB indirect buffers never pin
+        // Pooled per-list buffer (returned to `INDIRECT_ARGS_SPARE` on reset):
+        // kept out of `Kind::Card` so 64 KiB indirect buffers never pin
         // ephemeral 32 MiB frame-scratch heaps from emptying.
         let host = host()?;
-        let buffer = host.uav_buffer(Pool::Bind, alloc)?;
-        name(&buffer, || format!("indirect arguments {alloc:#x}"));
+        let buffer = take_indirect_args(host, alloc)?;
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
         if let Some((old_buf, _)) = old {
@@ -19375,7 +19496,9 @@ impl Host {
         }
         // Optional DLSS 5 Neural Rendering on the finished scene before frame
         // generation, Frame Warp, or direct presentation (default OFF; 0% cost
-        // when disabled).
+        // when disabled). Keep a reference to the original title texture so
+        // `hudless::presented` always matches the pre-UI capture target.
+        let orig_shown = shown;
         let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
         let shown = enhanced.as_deref().unwrap_or(shown);
         // Frame generation shows the frame itself, behind the frames it
@@ -19487,9 +19610,29 @@ impl Host {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
                 *state = next;
             };
+            let overlay_shown = crate::overlay::shown();
+            let mut sl_hudless = if streamline {
+                crate::hudless::presented(&orig_shown.texture)
+            } else {
+                None
+            };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, src_texture);
+                // When Streamline FG runs with separate UI planes (`!over.is_empty()`)
+                // or Whiskey's F9/F10 overlay (`overlay_shown`) and no
+                // `INTERFACE_COMPOSITE` draw was captured, `src_texture` is already
+                // the clean pre-UI / pre-overlay scene. Copy it into a hudless ring
+                // texture while it is in `COPY_SOURCE` so Streamline excludes UI/F9
+                // from motion-vector interpolation.
+                if streamline
+                    && sl_hudless.is_none()
+                    && (!over.is_empty() || overlay_shown)
+                    && let Some(copy) = crate::hudless::acquire_for_present(src_texture)
+                {
+                    list.CopyResource(&copy.texture, src_texture);
+                    sl_hudless = Some(copy);
+                }
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -19524,7 +19667,6 @@ impl Host {
                     }
                 })
                 .flatten();
-            let overlay_shown = crate::overlay::shown();
             let (to_overlay, to_present) = present_back_end_transitions(state, overlay_shown);
             if let Some((before, after)) = to_overlay {
                 debug_assert_eq!(before, state);
@@ -19574,7 +19716,7 @@ impl Host {
                 let called = std::time::Instant::now();
                 crate::reflex::mark_present_start(reflex_frame);
                 if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
+                    crate::slfg::before_present(crate::reflex::presenting(), [width, height], sl_hudless);
                 }
                 // On the present queue: in this present's turn, until the
                 // signal behind it.
@@ -19816,7 +19958,9 @@ pub fn note_title_window(hwnd: *mut std::ffi::c_void) {
     TITLE_WINDOW.store(hwnd as usize, Ordering::Release);
 }
 
-const OVERLAY_EX_STYLES: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+const OVERLAY_EX_STYLES: u32 = WS_EX_LAYERED.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TRANSPARENT.0;
+const MIN_FOREIGN_WINDOW_W: i32 = 320;
+const MIN_FOREIGN_WINDOW_H: i32 = 200;
 
 #[inline]
 fn is_overlay_ex_style(ex_style: u32) -> bool {
@@ -19861,12 +20005,25 @@ fn is_usable_title_window(hwnd: HWND) -> bool {
 
 fn title_window() -> Option<HWND> {
     let noted = TITLE_WINDOW.load(Ordering::Acquire);
+    let mut title_hidden = false;
     let noted_pair = if noted != 0 {
         let hwnd = HWND(noted as *mut std::ffi::c_void);
-        is_usable_title_window(hwnd).then(|| (hwnd, window_area(hwnd)))
+        if is_usable_title_window(hwnd) {
+            Some((hwnd, window_area(hwnd)))
+        } else {
+            // If the title's own window already exists but is not shown yet,
+            // never let a foreign/mod window steal the swap chain.
+            if window_alive(hwnd) {
+                title_hidden = true;
+            }
+            None
+        }
     } else {
         None
     };
+    if noted_pair.is_none() && title_hidden {
+        return None;
+    }
     struct Best {
         hwnd: Option<HWND>,
         area: i64,
@@ -19879,6 +20036,11 @@ fn title_window() -> Option<HWND> {
             if process == windows::Win32::System::Threading::GetCurrentProcessId()
                 && is_usable_title_window(hwnd)
             {
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                if (rc.right - rc.left) < MIN_FOREIGN_WINDOW_W || (rc.bottom - rc.top) < MIN_FOREIGN_WINDOW_H {
+                    return true.into();
+                }
                 let area = window_area(hwnd);
                 let best = &mut *(found.0 as *mut Best);
                 if best.hwnd.is_none() || area > best.area {

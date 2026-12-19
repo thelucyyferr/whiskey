@@ -256,6 +256,16 @@ const INFO_DOCS = {
     body: "Maps the in-game trainer page inside the F10 menu.",
     rec: "Recommended: On.",
   },
+  weather_fix: {
+    title: "Dynamic Weather Fix (Experimental)",
+    body: "Installs 10 atomic hooks to repair dynamic weather progression, seasonal cycles, and post-mission/save stuck weather locks so weather transitions naturally.",
+    rec: "Recommended: Opt-in (On if you want live dynamic weather cycles).",
+  },
+  rain_fix: {
+    title: "Free-Roam Rain Fix",
+    body: "Remaps dry seasonal wet presets to working rainy weather (drizzle, rain, showers, storms) and syncs falling-rain intensity while preserving scripted mission/cutscene weather. Can also be toggled live in F10.",
+    rec: "Recommended: Pair with Dynamic Weather Fix (0% FPS overhead).",
+  },
   language: {
     title: "Overlay Language",
     body: "Display language for the in-game F10 menu and performance overlay.",
@@ -526,6 +536,8 @@ function populateForm() {
   setChk("cfg-first-person", cfg.first_person);
   setChk("cfg-skip-intro", cfg.skip_intro);
   setChk("cfg-trainer", cfg.trainer);
+  setChk("cfg-weather-fix", !!cfg.weather_fix);
+  setChk("cfg-rain-fix", !!cfg.rain_fix);
   setVal("cfg-language", cfg.language);
   setChk("cfg-check-updates-start", cfg.check_updates_at_start);
   setVal("cfg-runtimeroot", cfg.runtime_root);
@@ -1041,6 +1053,16 @@ const INFO_DOCS_ID = {
     body: "Mengaktifkan halaman trainer di dalam menu F10.",
     rec: "Rekomendasi: On.",
   },
+  weather_fix: {
+    title: "Fix Cuaca Dinamis (Eksperimental)",
+    body: "Memasang 10 hook atomik untuk memperbaiki transisi cuaca dinamis, jadwal musim, dan bug cuaca nyangkut pasca-misi/save supaya cuaca hidup dan berganti alami.",
+    rec: "Rekomendasi: Nyalakan jika ingin cuaca dinamis berjalan hidup.",
+  },
+  rain_fix: {
+    title: "Fix Hujan Free-Roam",
+    body: "Memperbaiki preset hujan musiman yang kering menjadi hujan nyata (gerimis, hujan, badai) dan menyinkronkan intensitas rintik hujan tanpa mengganggu cuaca misi/cutscene. Bisa diubah live di F10.",
+    rec: "Rekomendasi: Pasangkan dengan Fix Cuaca Dinamis (0% beban FPS).",
+  },
   language: {
     title: "Bahasa Overlay In-Game",
     body: "Bahasa tampilan untuk menu F10 dan panel performa di dalam game.",
@@ -1293,6 +1315,8 @@ const PHRASE_ID = {
   "Game Folder": "Folder Game",
   "First-Person Camera (F7)": "Kamera Orang Pertama (F7)",
   "Built-In Trainer & Hidden Menus (F10)": "Trainer Bawaan & Menu F10",
+  "Dynamic Weather Fix": "Fix Cuaca Dinamis",
+  "Free-Roam Rain Fix": "Fix Hujan Free-Roam",
   "Overlay Language": "Bahasa Overlay In-Game",
   "Check for Updates at Startup": "Cek Update saat Startup",
   "Folders & Shader Cache": "Folder & Shader Cache",
@@ -3085,6 +3109,19 @@ async function init() {
   bindVal("cfg-upscaler-scale", "upscaler_scale");
   bindVal("cfg-dlss-preset", "dlss_preset");
   bindVal("cfg-sharpening", "sharpening");
+  document.querySelectorAll('.seg-group[data-bind="console"] .seg-btn[data-val="ps5-pro"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const vramGb = (sysInfo?.gpu_vram_mb || 0) / 1024;
+      if (vramGb > 0 && vramGb < 11.5) {
+        showToast(
+          cfg.ui_lang === "id"
+            ? `Peringatan: Profil PS5 Pro butuh GPU ≥12 GB VRAM (GPU kamu ${vramGb.toFixed(1)} GB). Pilih Series S agar stabil.`
+            : `Warning: PS5 Pro profile needs ≥12 GB VRAM (detected ${vramGb.toFixed(1)} GB). Series S is recommended.`,
+          5500
+        );
+      }
+    });
+  });
   bindVal("cfg-fg-gen", "frame_generator");
   bindVal("cfg-fg-backend", "fg_backend");
   bindChk("cfg-mfg", "mfg_unlocker", "addon-mfg-toggle");
@@ -3160,6 +3197,8 @@ async function init() {
   bindVal("cfg-gamedir", "game_dir");
   bindChk("cfg-first-person", "first_person");
   bindChk("cfg-trainer", "trainer");
+  bindChk("cfg-weather-fix", "weather_fix");
+  bindChk("cfg-rain-fix", "rain_fix");
   bindVal("cfg-language", "language");
   bindChk("cfg-check-updates-start", "check_updates_at_start");
   bindVal("cfg-runtimeroot", "runtime_root");

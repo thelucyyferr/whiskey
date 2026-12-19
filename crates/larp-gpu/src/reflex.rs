@@ -326,6 +326,8 @@ type Frame = (u64, bool);
 struct Submitting {
     posted: VecDeque<Frame>,
     current: Option<Frame>,
+    paced: Option<Frame>,
+    submit_thread: Option<std::thread::ThreadId>,
 }
 
 /// The render thread ends a frame only when the submit thread has made the
@@ -472,21 +474,49 @@ pub(crate) fn submit_begin() {
     let frame = {
         let mut submitting = submitting();
         let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
+        submitting.paced = None;
+        submitting.submit_thread = Some(std::thread::current().id());
         submitting.current = Some(frame);
         frame.0
     };
     mark(api, frame, Kind::SubmitStart);
 }
 
+/// Closes `SubmitEnd` before a blocking flip-pacing sleep on the submit thread
+/// so FPS-cap sleeps are not counted as GPU submission time by Reflex.
+pub(crate) fn submit_end_before_pace() {
+    let Some(api) = api() else { return };
+    let frame = {
+        let mut submitting = submitting();
+        if submitting.submit_thread != Some(std::thread::current().id()) {
+            return;
+        }
+        let Some(current) = submitting.current.take() else { return };
+        submitting.paced = Some(current);
+        current.0
+    };
+    mark(api, frame, Kind::SubmitEnd);
+}
+
 /// The title's submission ends and is ready to present: emits `SubmitEnd`
-/// and returns the Reflex frame ID (`0` without Reflex). The actual
-/// `PresentStart`/`PresentEnd` (or `OutOfBandPresentStart`/`End` for
-/// generated frames) is emitted right around the real `IDXGISwapChain::Present`.
+/// (unless already emitted before flip pacing) and returns the Reflex frame ID
+/// (`0` without Reflex). The actual `PresentStart`/`PresentEnd` (or
+/// `OutOfBandPresentStart`/`End` for generated frames) is emitted right around
+/// the real `IDXGISwapChain::Present`.
 pub(crate) fn submit_end() -> u64 {
     let Some(api) = api() else { return 0 };
-    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let ((frame, ticked), already_marked) = {
+        let mut submitting = submitting();
+        if let Some(paced) = submitting.paced.take() {
+            (paced, true)
+        } else {
+            (submitting.current.take().unwrap_or_else(|| (number(), false)), false)
+        }
+    };
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
-    mark(api, frame, Kind::SubmitEnd);
+    if !already_marked {
+        mark(api, frame, Kind::SubmitEnd);
+    }
     PRESENTING.store(frame, Relaxed);
     frame
 }

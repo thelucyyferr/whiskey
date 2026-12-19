@@ -3907,6 +3907,9 @@ struct StreamlineCamera {
 /// before had no usable frame, `Some(None)` when its frame had no camera.
 static SL_EARLIER: Mutex<Option<Option<View>>> = Mutex::new(None);
 static SL_PREV_STEP: Mutex<Option<[f64; 3]>> = Mutex::new(None);
+/// Latches a temporal reset bit when a submitted frame carrying `reset = true`
+/// is skipped or rejected before Streamline can consume it.
+static SL_CARRY_RESET: AtomicBool = AtomicBool::new(false);
 
 /// `LARP_SLFG_NO_CAMERA=1`: Streamline's frame generation is given identity
 /// clip-to-clip transforms and a camera at the origin, as from #590 to
@@ -4174,18 +4177,30 @@ pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
 fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
     let inputs = held(&SUBMITTED).take()?;
     if !enabled {
+        if inputs.reset {
+            SL_CARRY_RESET.store(true, Relaxed);
+        }
         return None;
     }
     for (size, (width, height, _)) in [inputs.render, inputs.vectors_size].into_iter().zip(inputs.copies.made_for) {
         if size.contains(&0) || u64::from(size[0]) > width || size[1] > height {
+            if inputs.reset {
+                SL_CARRY_RESET.store(true, Relaxed);
+            }
             return None;
         }
     }
     if !inputs.jitter.iter().chain(&inputs.vectors_scale).all(|v| v.is_finite()) {
+        if inputs.reset {
+            SL_CARRY_RESET.store(true, Relaxed);
+        }
         return None;
     }
     let Some(projection) = StreamlineProjection::new(inputs.planes, inputs.fov, inputs.render, inputs.depth_inverted) else {
         NO_CAMERA.fetch_add(1, Relaxed);
+        if inputs.reset {
+            SL_CARRY_RESET.store(true, Relaxed);
+        }
         return None;
     };
     let view = if streamline_without_camera() { None } else { inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) };
@@ -4196,7 +4211,8 @@ fn streamline_frame(enabled: bool) -> Option<ForStreamline> {
         (Some(cur), Some(prev)) => cur.is_camera_cut(&prev, *prev_step, crate::cutscene::prestream_active()),
         _ => false,
     };
-    let reset = inputs.reset || anew || camera_cut;
+    let carried = SL_CARRY_RESET.swap(false, Relaxed);
+    let reset = inputs.reset || anew || camera_cut || carried;
     *prev_step = match (reset, view, previous.flatten()) {
         (false, Some(cur), Some(prev)) => Some(cur.step_from(&prev)),
         _ => None,
@@ -4224,6 +4240,12 @@ impl ForStreamline {
     /// dispatch's projection alone, with identity clip-to-clip transforms).
     pub(crate) fn has_camera(&self) -> bool {
         self.camera.is_some()
+    }
+
+    /// Whether this frame carries a temporal history reset from the title,
+    /// camera cut detector, or an earlier skipped frame.
+    pub(crate) fn wants_reset(&self) -> bool {
+        self.reset
     }
 
     /// Streamline's common constants of the frame. The title's vectors

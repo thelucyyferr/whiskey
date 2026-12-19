@@ -202,15 +202,20 @@
                 <div class="seg-group" data-bind="console">
                   <button type="button" class="seg-btn" data-val="series-s">Series S</button>
                   <button type="button" class="seg-btn" data-val="series-x">Series X</button>
+                  <button type="button" class="seg-btn" data-val="ps5-pro" title="Series X + 47 curated Ultra/High overrides (Needs 12 GB+ VRAM)">PS5 Pro · 12GB+</button>
                 </div>
               </div>
               <div class="form-row">
                 <label class="field-label">Resolution <button type="button" class="info-btn" data-info="resolution">i</button></label>
                 <select id="play-res" class="select-input">
+                  <option value="auto">Auto (Native / Ultrawide)</option>
                   <option value="1280x720">1280 × 720 (720p)</option>
                   <option value="1600x900">1600 × 900 (900p)</option>
                   <option value="1920x1080">1920 × 1080 (1080p)</option>
                   <option value="2560x1440">2560 × 1440 (1440p)</option>
+                  <option value="3440x1440">3440 × 1440 (Ultrawide)</option>
+                  <option value="3840x1600">3840 × 1600 (Ultrawide)</option>
+                  <option value="3840x2160">3840 × 2160 (4K)</option>
                 </select>
               </div>
               <div class="form-row">
@@ -219,6 +224,7 @@
                   <button type="button" class="seg-btn" data-val="30">30</button>
                   <button type="button" class="seg-btn" data-val="40">40</button>
                   <button type="button" class="seg-btn" data-val="60">60</button>
+                  <button type="button" class="seg-btn" data-val="120">120</button>
                   <button type="button" class="seg-btn" data-val="Uncap">Uncap</button>
                 </div>
               </div>
@@ -333,13 +339,17 @@
                 <div class="form-row">
                   <label class="field-label">Resolution <button type="button" class="info-btn" data-info="resolution">i</button></label>
                   <select id="cfg-resolution" class="select-input">
+                    <option value="auto">Auto (Native / Ultrawide)</option>
                     <option value="1280x720">1280 × 720 (720p)</option>
                     <option value="1600x900">1600 × 900 (900p)</option>
                     <option value="1664x936">1664 × 936 (936p)</option>
                     <option value="1920x1080">1920 × 1080 (1080p)</option>
                     <option value="2560x1440">2560 × 1440 (1440p)</option>
                     <option value="3440x1440">3440 × 1440 (Ultrawide)</option>
+                    <option value="3840x1600">3840 × 1600 (Ultrawide)</option>
                     <option value="3840x2160">3840 × 2160 (4K)</option>
+                    <option value="5120x1440">5120 × 1440 (Super Ultrawide)</option>
+                    <option value="5120x2160">5120 × 2160 (5K Ultrawide)</option>
                   </select>
                 </div>
                 <div class="form-row">
@@ -810,8 +820,9 @@
               <div class="form-row">
                 <label class="field-label">Console Profile <button type="button" class="info-btn" data-info="console">i</button></label>
                 <div class="seg-group" data-bind="console">
-                  <button type="button" class="seg-btn" data-val="series-x">Xbox Series X</button>
                   <button type="button" class="seg-btn" data-val="series-s">Xbox Series S (Lighter)</button>
+                  <button type="button" class="seg-btn" data-val="series-x">Xbox Series X</button>
+                  <button type="button" class="seg-btn" data-val="ps5-pro" title="Series X + 47 curated Ultra/High overrides (Needs 12 GB+ VRAM)">PS5 Pro · 12GB+</button>
                 </div>
               </div>
               <div class="toggle-row">
@@ -825,6 +836,14 @@
               <div class="toggle-row">
                 <div><span class="field-label">Built-In Trainer &amp; Hidden Menus (F10) <button type="button" class="info-btn" data-info="trainer">i</button></span></div>
                 <label class="switch"><input type="checkbox" id="cfg-trainer" /><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">Dynamic Weather Fix <span class="badge-beta">BETA</span> <button type="button" class="info-btn" data-info="weather_fix">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-weather-fix" /><span class="slider"></span></label>
+              </div>
+              <div class="toggle-row">
+                <div><span class="field-label">Free-Roam Rain Fix <button type="button" class="info-btn" data-info="rain_fix">i</button></span></div>
+                <label class="switch"><input type="checkbox" id="cfg-rain-fix" /><span class="slider"></span></label>
               </div>
               <div class="form-row">
                 <label class="field-label">Overlay Language <button type="button" class="info-btn" data-info="language">i</button></label>

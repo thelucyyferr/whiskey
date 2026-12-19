@@ -71,6 +71,8 @@ pub enum Target {
     CrowdDensity,
     /// Live road & parked vehicle traffic density multiplier (`larp_hle::population`): 0.0 to 1.5.
     TrafficDensity,
+    /// Live override of the launcher free-roam rain fix. Default follows `LARP_RAIN_FIX`.
+    RainFix,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -105,6 +107,7 @@ impl Target {
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
+            Target::RainFix => Some("launcher"),
         }
     }
 
@@ -131,6 +134,7 @@ impl Target {
             | Target::FirstPerson
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::RainFix
             | Target::Language => false,
         }
     }
@@ -321,8 +325,10 @@ pub const SETTINGS: &[Setting] = &[
         // buffers again for a changed size.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
-            c("3840x2160", size(3840, 2160)),
+            c("5120x2160", size(5120, 2160)),
             c("5120x1440", size(5120, 1440)),
+            c("3840x2160", size(3840, 2160)),
+            c("3840x1600", size(3840, 1600)),
             c("3440x1440", size(3440, 1440)),
             c("2560x1440", size(2560, 1440)),
             c("1920x1080", size(1920, 1080)),
@@ -341,7 +347,7 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        choices: &[c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -644,6 +650,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: DENSITY_SCALE,
         when: When::Now,
         env: Some("LARP_TRAFFIC_DENSITY"),
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain Fix override (F10)",
+        about: "Default follows the launcher. On or Off overrides free-roam rain immediately while keeping mission and cutscene weather untouched.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "sync_interval",

@@ -20,7 +20,7 @@
 
   <p>
     <a href="#screenshots">Screenshots</a> &middot;
-    <a href="#whats-new-in-v072">What's New</a> &middot;
+    <a href="#whats-new-in-v073">What's New</a> &middot;
     <a href="#pick-your-edition">Download</a> &middot;
     <a href="#setup--updating">Setup</a> &middot;
     <a href="#common-fixes">Fixes</a> &middot;
@@ -29,7 +29,7 @@
   </p>
 
   <br />
-  <img src="assets/screenshots/play-dashboard.png" alt="Whiskey v0.7.2 Dashboard" width="92%" />
+  <img src="assets/screenshots/play-dashboard.png" alt="Whiskey v0.7.3 Dashboard" width="92%" />
 </div>
 
 > **Bring your own files:** No copyrighted assets, title binaries, or proprietary upscaler SDKs (`dlss/`, `fsr/`, `streamline/`) ship in this repo or its releases.
@@ -42,12 +42,12 @@ Every release ships two clean root-level ZIPs with `Whiskey.exe`, `larp.exe` (`x
 
 | Edition | Download Package | Built For |
 | :--- | :--- | :--- |
-| **NVIDIA Edition** | `Whiskey-v0.7.2-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
-| **AMD Edition** | `Whiskey-v0.7.2-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4 upscaling, FSR Frame Generation, AMD RT tuning |
+| **NVIDIA Edition** | `Whiskey-v0.7.3-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
+| **AMD Edition** | `Whiskey-v0.7.3-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4 upscaling, FSR Frame Generation, AMD RT tuning |
 
-> **Already on v0.7.0 or v0.7.1?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It pulls the right edition for your GPU, syncs `shader-replace\` and `SDL3.dll`, and leaves your saves, config, shader cache, and SDK folders untouched.
+> **Already on v0.7.0, v0.7.1, or v0.7.2?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It pulls the right edition for your GPU, syncs `shader-replace\` and `SDL3.dll`, and leaves your saves, config, shader cache, and SDK folders untouched.
 >
-> **Clean fresh-install defaults:** Starting in `v0.7.2`, every Whiskey Tuning toggle, Frame Generation, Reflex 2 Frame Warp, and DLSS 5 starts **OFF / Stock / Auto** on a fresh install so you decide what to turn on (or hit **Auto-Apply Recommended** for your hardware).
+> **Clean fresh-install defaults:** Every Whiskey Tuning toggle, Dynamic Weather / Rain Fix, Frame Generation, Reflex 2 Frame Warp, and DLSS 5 starts **OFF / Stock / Auto** on a fresh install so you decide what to turn on (or hit **Auto-Apply Recommended** for your hardware).
 
 ---
 
@@ -70,8 +70,8 @@ Every release ships two clean root-level ZIPs with `Whiskey.exe`, `larp.exe` (`x
       <br /><sub><b>Whiskey Tuning</b> &mdash; Clean Stock defaults with 1-click Hardware Auto-Apply</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/screenshots/f9-overlay.png" alt="Cask Reserve F9 Overlay" />
-      <br /><sub><b>Cask Reserve F9 HUD</b> &mdash; Live FPS/FG, 1%/0.1% lows, CPU/RAM &amp; VRAM pools</sub>
+      <img src="assets/screenshots/f9-overlay.png" alt="Nothing Dot Pro F9 Overlay" />
+      <br /><sub><b>Nothing Dot Pro F9 &amp; F10</b> &mdash; Procedural 5&times;7 LED FPS, dot-matrix equalizer, VRAM gauges &amp; capsule F10 menu</sub>
     </td>
   </tr>
   <tr>
@@ -88,17 +88,17 @@ Every release ships two clean root-level ZIPs with `Whiskey.exe`, `larp.exe` (`x
 
 ---
 
-## What's New in v0.7.2
+## What's New in v0.7.3
 
-A quick look at what landed since `v0.7.1` — see [CHANGELOG.md](CHANGELOG.md) for the full release history.
+A quick look at what landed since `v0.7.2` — see [CHANGELOG.md](CHANGELOG.md) for the full release history.
 
 | Area | What Changed |
 | :--- | :--- |
-| **D3D12 Translation** | 4 KiB striped dirty-tracked sub-range `OwnedSend` uploads (skips untouched CPU buffer stripes), skip redundant draw-state clears on recycled lists, cutscene &amp; `>300m` camera-cut DLSS/FG resets + eviction alignment, and 64 MiB whole-committed geometry buffers with 1 Hz reclaim for non-sparse GPUs. |
-| **Anti-Freeze Driving** | Background shader workers now dynamically promote off E-cores onto P-cores (`THREAD_PRIORITY_NORMAL`, EcoQoS off) whenever a draw blocks on a compile, plus hybrid-scaled list translators (`6` on &le;16T / `8` on &gt;16T), lock-free `mips::sent`, paced mip compaction, and a persistent NVMe ZLIB cache (`4 GB` default). |
-| **6 GB VRAM Efficiency** | Pre-prime L3 holds cleanly until world live, 64 MiB SLRU hot-mip floor stops hot textures from thrashing, producer-segregated 4 MiB copy slabs with 1 Hz `sweep_empty()` &amp; `trim_bind_spares()`, and 0% downgrade on 8 GB+ cards. |
-| **AVX2+FMA Audio** | Dedicated P-core Opus (`larp-apu-0..2`) &amp; DSP (`larp-dsp-0`) workers at `HIGHEST` priority, AVX2+FMA FFT &amp; 4-way batched reverb convolver with silent-partition skip, XMA quant-step &amp; 64-bit reservoir fix, EcoQoS opt-out + FTZ/DAZ, and pure on-demand audio (`LARP_AUDIO_BUFFER_MS=0`). |
-| **New Controls** | **Object LOD Distance** (`60%–150%`) in Graphics + F10, **DLSS 5 Neural Rendering** (opt-in, default OFF, VRAM/driver/SHA-256 guardrails), **Reflex 2 Frame Warp** active with both FG ON and FG OFF, and **13 official languages** + 1-click isolated Indonesian subtitle pack in Advanced. |
+| **Nothing Dot Pro F9 &amp; F10** | Complete native Rust redesign of both in-game overlays: procedural **5&times;7 LED dot-matrix FPS digits** (zero external font files), **34-column LED dot-matrix frametime equalizer**, 16-dot circular hardware gauges with white WDDM budget notch, dynamic `W WHISKEY // v0.7.3` header, and a matching obsidian capsule **F10 Settings Menu** synced live with all 11 panel themes. |
+| **Dynamic Weather &amp; Rain Fix** | Opt-in **Dynamic Weather Fix** (`LARP_WEATHER_FIX`, 11 atomic hooks with full rollback on mismatch) and **Free-Roam Rain Fix** (`LARP_RAIN_FIX`, live toggle in F10 + Launcher, 16-slot `MappedCache` with 0% FPS overhead) so dynamic weather cycles and free-roam rain work naturally while keeping mission/cutscene weather untouched. |
+| **6 GB Cutscene &amp; Anti-Freeze** | Verified on a **2h 42m non-stop 6 GB VRAM marathon (`0` errors, `0` crashes)**: fixed `world_live` pre-prime L3 hold, batched reused copy-slab zero-clears into `small_and_heap_send()`, restored balanced BLAS/mip compaction cadence, added emergency 1-mip near-band cutscene relief + `150 ms` sparse reclaim &amp; immediate `heaps::trim_idle()` on `>300m` camera cuts, and stopped 100 ms false FG resets (`STUTTER_RESET_GAP = 350 ms`). |
+| **Profiles, Display &amp; Input** | New **PS5 Pro &middot; 12GB+** profile (47 curated Ultra/High overrides with auto-strip on switch and `<11.5 GB` VRAM warning), **120 FPS Cap** with 60 Hz display-commit protection, **Auto + native Ultrawide** (`3840&times;1600`, `5120&times;1440`, `5120&times;2160`), DualSense/DS4 exact stick center (`128 &rarr; 0`), and Windows DLL isolation in Launcher. |
+| **Stability &amp; Pacing Bundle** | `Dispatch` clamp (`65,535`), doubled draw-record pool (`20k &rarr; 40k`), resting 4 KiB pager slots, DirectStorage uncached zlib retry, swapchain `title_window()` protection, bounded 1,024-shard `texture_layout` CPU cache, slot-reusing copy slabs, Reflex flip rebasing (`LARP_FLIP_REBASE`), and Streamline `BUFFER_HUDLESS_COLOR` + `carry_reset` hardening. |
 
 ---
 
@@ -114,7 +114,7 @@ A quick look at what landed since `v0.7.1` — see [CHANGELOG.md](CHANGELOG.md) 
 - **6 GB VRAM Anti-Spill Guard:** Holds a 384 MiB WDDM headroom cushion on `< 7 GB` GPUs when Frame Generation is active (Native NGX, Streamline, or FSR) so Windows stops spilling textures into Shared RAM.
 - **Anti-Freeze Shader Pacing:** Caps new graphics shader waits (`16 ms`) while P-core boosted workers finish compiling in the background, keeping high-speed city driving free of multi-second locks.
 - **Depth-2 FG Pacing &amp; Reflex 2:** Depth-2 pre-tick fence cap keeps GPU usage near 96–100% across Native NGX and Streamline FG (`2x–6x`), with Reflex 2 Frame Warp working alongside or without FG.
-- **Cask Reserve F9 HUD:** Compact and detailed overlay with live FPS/FG, 1% &amp; 0.1% lows, process/PC/thread CPU %, physical resident RAM, VRAM pool bars, 4 screen corners, and 11 color themes.
+- **Nothing Dot Pro F9 &amp; F10 HUD:** Procedural 5&times;7 LED dot-matrix FPS, 34-column dot-matrix frametime equalizer, 16-dot circular GPU/CPU/VRAM gauges, capsule F10 settings menu, 4 screen corners, and 11 live-synced color themes.
 - **Visual &amp; QoL fixes:** Replaced pixel-shader `quad_mask` anti-flicker fix, water reflection temporal-resolve neon-halo fix, live Crowd/Traffic/Object LOD controls, and auto controller/keyboard prompt switching.
 
 ---
@@ -133,7 +133,7 @@ A quick look at what landed since `v0.7.1` — see [CHANGELOG.md](CHANGELOG.md) 
 
 ## Setup &amp; Updating
 
-1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.2-NVIDIA-windows.zip` or `Whiskey-v0.7.2-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
+1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.3-NVIDIA-windows.zip` or `Whiskey-v0.7.3-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
 2. Extract to an internal SSD folder (e.g. `D:\WHISKEY LAUNCHER`). Everything needed (`Whiskey.exe`, `larp.exe`, `D3D12\`, `SDL3.dll`, `shader-replace\`) is already at the root.
 3. Drop your own upscaler SDK folders (`dlss\`, `fsr\`, and optionally `streamline\`) next to `larp.exe`.
 4. Launch **`Whiskey.exe`**:
@@ -141,7 +141,7 @@ A quick look at what landed since `v0.7.1` — see [CHANGELOG.md](CHANGELOG.md) 
    - Clear any yellow warnings in the **System** tab (NVIDIA Shader Heap 1024 MiB, High-Perf GPU, SSD Pagefile).
    - Optionally tune **Whiskey Tuning** or click **Auto-Apply Recommended**, run **Prepare Shaders** on a fresh setup, then click **Play**.
 
-**Updating from v0.7.0 / v0.7.1:** Just open Whiskey Launcher and click **Check Update** at the bottom-left.
+**Updating from v0.7.0 / v0.7.1 / v0.7.2:** Just open Whiskey Launcher and click **Check Update** at the bottom-left.
 
 ---
 
@@ -183,13 +183,13 @@ Open **NVIDIA Control Panel &rarr; Manage 3D Settings**, set **Vertical sync** t
 
 **Whiskey** adalah launcher Windows x64 (`Whiskey.exe`) sekaligus runtime D3D12 (`larp.exe`, `x86-64-v3`) yang diracik supaya laptop **6 GB VRAM / 12 GB RAM** tetap enak dimainkan tanpa bikin PC spek tinggi kehilangan kualitas atau performa.
 
-- **Edisi NVIDIA &amp; AMD terpisah:** Unduh ZIP sesuai GPU yang dipakai. User `v0.7.0` / `v0.7.1` bisa langsung klik **Check Update** di pojok kiri bawah launcher — update otomatis tanpa menghapus save, config, shader cache, atau folder SDK.
-- **Default bersih di v0.7.2:** Semua toggle **Whiskey Tuning**, Frame Generation, Reflex 2 Frame Warp, dan DLSS 5 mulai dalam kondisi **OFF / Stock / Auto** untuk instalasi baru. Bebas atur sendiri, atau klik **Auto-Apply Recommended** biar disesuaikan sama hardware.
-- **Baru di v0.7.2:**
-  - **Translasi D3D12 lebih hemat CPU &amp; PCIe:** Upload buffer objek pakai dirty-tracking per 4 KiB, skip clear state ganda, reset DLSS/FG otomatis saat potong kamera/cutscene (`>300m`), dan reclaim buffer geometri 64 MiB untuk GPU non-sparse.
-  - **Anti-freeze pas ngebut:** Worker shader otomatis naik ke P-core saat ada draw yang menunggu compile, translator list ikut skala core, dan cache NVMe ZLIB permanen (`4 GB`).
-  - **Audio AVX2+FMA bebas brebet:** Worker Opus &amp; DSP khusus di P-core (`HIGHEST`), reverb AVX2+FMA, perbaikan XMA decoder, dan audio on-demand murni (`LARP_AUDIO_BUFFER_MS=0`).
-  - **Kontrol baru:** **Object LOD Distance** (`60%–150%`), **DLSS 5 Neural Rendering** (opt-in, default OFF), **Reflex 2 Frame Warp** aktif baik dengan FG ON maupun FG OFF, serta **13 bahasa resmi** + installer 1-klik subtitle Bahasa Indonesia terisolasi (tanpa ubah file asli game).
+- **Edisi NVIDIA &amp; AMD terpisah:** Unduh ZIP sesuai GPU yang dipakai. User `v0.7.0` / `v0.7.1` / `v0.7.2` bisa langsung klik **Check Update** di pojok kiri bawah launcher — update otomatis tanpa menghapus save, config, shader cache, atau folder SDK.
+- **Default bersih di v0.7.3:** Semua toggle **Whiskey Tuning**, Dynamic Weather / Rain Fix, Frame Generation, Reflex 2 Frame Warp, dan DLSS 5 mulai dalam kondisi **OFF / Stock / Auto** untuk instalasi baru. Bebas atur sendiri, atau klik **Auto-Apply Recommended** biar disesuaikan sama hardware.
+- **Baru di v0.7.3:**
+  - **Desain Baru F9 &amp; F10 (Nothing Dot Pro):** Angka FPS LED dot-matrix 5&times;7 native (tanpa font eksternal), equalizer frametime 34-kolom, meteran dot GPU/CPU/VRAM dengan penanda budget WDDM, header dinamis `W WHISKEY // v0.7.3`, serta menu F10 kapsul obsidian yang sinkron langsung dengan 11 tema warna.
+  - **Dynamic Weather Fix &amp; Free-Roam Rain Fix:** Switch opt-in di Launcher &amp; live toggle F10 biar cuaca dinamis dan hujan free-roam hidup alami (0% beban FPS, tetap menjaga cuaca misi/cutscene).
+  - **Anti-Freeze &amp; Rem VRAM Cutscene 6 GB:** Teruji maraton **2 jam 42 menit non-stop (`0` error, `0` crash)** — perbaikan pre-prime L3 `world_live`, penggabungan batch copy-slab zero-clear, rem darurat 1-mip khusus cutscene spill + reclaim cepat `150 ms` saat potong kamera `>300m`, serta perbaikan pacing kamera Streamline 3&times;/4&times; FG.
+  - **Profil PS5 Pro (12GB+), 120 FPS Cap, Native Ultrawide &amp; Anti-Crash Bundle:** Tambahan profil **PS5 Pro &middot; 12GB+**, cap `120 FPS` aman untuk layar 60 Hz, dukungan Ultrawide (`3840&times;1600`, `5120&times;1440`, `5120&times;2160`), center stik DualSense/DS4 presisi (`128 &rarr; 0`), dan isolasi DLL Windows di Launcher.
 
 **Cara pasang singkat:**
 1. Unduh ZIP sesuai GPU dari [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest), ekstrak ke SSD internal (misal `D:\WHISKEY LAUNCHER`).

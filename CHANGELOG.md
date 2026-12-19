@@ -1,5 +1,26 @@
 # Whiskey Changelog
 
+## v0.7.3 - Nothing Dot Pro F9/F10, Dynamic Weather & Rain Fix, Cutscene VRAM Guard & Anti-Freeze Overhaul
+
+### Nothing Dot Pro In-Game HUD (F9) & Settings Menu (F10)
+- **Nothing Dot Pro F9 HUD (`overlay/cask.rs`, `build.rs`):** Complete native Rust redesign featuring procedural 5x7 LED dot-matrix FPS digits (zero external fonts), 34-column LED dot-matrix frametime equalizer (white peak caps + accent/coral hitch columns), 16-dot circular GPU/CPU/VRAM hardware meters with white WDDM budget notch, 2-column compact VRAM pool breakdown, dynamic `W WHISKEY // v0.7.3` header synced automatically to Launcher version, plus sleek capsule Compact mode and matching Compiling Pipelines banner.
+- **Nothing Dot Pro F10 Settings Menu (`settings/look.rs`):** Replaced the legacy plum/pink UI with matte obsidian + hardware micro-dot grid, procedural 5x7 LED `F10` emblem, rounded capsule tabs (`Q`/`E` or `LB`/`RB` accent pills), hardware capsule rows, recessed right-side inspector card with dotted dividers, and live synchronization with all 11 Whiskey panel themes.
+
+### Dynamic Weather Fix & Free-Roam Rain Fix (Zero Shader Cache Rebuild)
+- **Dynamic Weather Fix (`apps/larp/src/weather.rs`, `larp-game/src/hooks.rs`):** Opt-in toggle (`LARP_WEATHER_FIX=1`, off by default) installing 11 atomic hooks with full rollback on mismatch to repair dynamic seasonal/subseason weather progression, day-0 cycle wraps, and stuck post-mission/save weather locks.
+- **Free-Roam Rain Fix (`apps/larp/src/rain.rs`, `larp-hle/src/settings.rs`):** Opt-in Launcher switch + live F10 override (`LARP_RAIN_FIX=1`) remapping dry seasonal wet presets to working rain/storm presets and synchronizing falling-rain intensity while leaving mission and cutscene weather untouched. Uses a 16-slot `MappedCache` for zero `VirtualQuery` overhead in steady state.
+
+### 6 GB VRAM Cutscene Guard, Anti-Freeze & Streamline Pacing (Zero Downgrade on >=8 GB GPUs)
+- **Fixed Pre-Prime L3 World-Live Gate (`cardmem.rs`):** Locked `world_live` to `RayTracing >= 32 MiB` (with `3.2 GiB` fallback only when RT is disabled) so loading-screen pool growth no longer drops L3 early before spawn (`refused = 0` across 2h 42m marathon testing).
+- **Cutscene Emergency Near-Band Relief & Fast Reclaim (`cardmem.rs`, `sparse.rs`, `cutscene.rs`):** Added `<7 GiB` guard `CARD_CRITICAL_OVER_GUARD` (triggers above `budget + 192 MiB` in cutscene prestream or `budget + 320 MiB` in gameplay, drops Band 3 by 1 mip temporarily and automatically restores full mip-0 at `<= budget`), `150 ms` sparse chunk reclaim during over-budget cutscene cuts, immediate `heaps::trim_idle()` on `>300m` camera cuts, and Critical residency repromotion when VRAM subsides.
+- **Copy-Queue Batching & Balanced Compaction (`host.rs`, `rt.rs`, `mips.rs`, `ownedslab.rs`):** Merged reused copy-slab zero-clears directly ahead of `small_and_heap_send()` copies (zero extra copy-queue submit/fence), restored stock BLAS compaction cadence (`every=4`, `64` BLAS, `16 MiB`), softened `COMPACT_EVERY_OVER_BUDGET` (`8 -> 16`), removed hard E-core pins from DirectStorage/pipeline workers, and hardened `AutoLod` hysteresis/recovery (`75% -> 85% -> 100%`).
+- **Streamline FG Camera Pacing & UI Exclusion (`slfg.rs`, `dlssfg.rs`, `hudless.rs`, `host.rs`):** Wired `BUFFER_HUDLESS_COLOR` + `carry_reset` latching across skipped frames/resizes/real freezes (`STUTTER_RESET_GAP = 350 ms` to avoid false resets on ordinary 100 ms frame jitter) and eliminated redundant per-frame null-tag spam.
+
+### Profiles, Display, Input & Anti-Crash Bundle
+- **PS5 Pro · 12GB+ Profile & 120 FPS Cap (`whiskey-launcher`, `frame.rs`, `settings.rs`):** Curated 47-override high-VRAM profile with automatic override cleanup on switch and `<11.5 GB` warning toast, plus `120 FPS Cap` with 60 Hz display-commit protection.
+- **Native Ultrawide & DualSense Centering (`whiskey-launcher`, `playstation.rs`):** Added `Auto` + `3840x1600`, `5120x1440`, `5120x2160` presets and exact DualSense/DS4 stick center (`128 -> 0`).
+- **Anti-Crash & Stability Bundle (`draw.rs`, `record_room.rs`, `pager.rs`, `dstorage.rs`, `resource.rs`, `host.rs`, `reflex.rs`, `whiskey-launcher/build.rs`):** `Dispatch` clamp (`65,535`), `20k -> 40k` draw-record pool, resting 4 KiB pager slots, uncached DirectStorage zlib retry, bounded 1,024-shard `texture_layout` cache, `title_window()` swapchain guard, Reflex flip rebasing (`LARP_FLIP_REBASE`), and Windows DLL search-path isolation in Launcher.
+
 ## v0.7.2 - Translation Overhaul, Object LOD, DLSS 5 NR, AVX2 Audio & 13+1 Languages
 
 ### D3D12 Translation & Command Pipeline Optimizations

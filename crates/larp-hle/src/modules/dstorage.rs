@@ -675,8 +675,11 @@ fn depth_now() -> (usize, usize) {
 }
 
 /// A worker: runs the next read of the most deserving queue.
+/// Runs across all process cores at `THREAD_PRIORITY_BELOW_NORMAL` instead of
+/// hard-pinning to E-cores so fast driving/streaming bursts can use idle P-core
+/// capacity (avoiding low-poly streaming stalls) while still yielding immediately
+/// to `NORMAL`/`ABOVE_NORMAL` title threads and `HIGHEST` audio workers.
 fn work(scheduler: &'static Scheduler) {
-    crate::modules::placement::slow_thread();
     #[cfg(windows)]
     // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
     unsafe {
@@ -1336,13 +1339,83 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
         .as_ref()
 }
 
+/// Reopens `file` with `FILE_FLAG_NO_BUFFERING` for a cold direct-I/O retry
+/// when a cached Windows file-cache page fails zlib decompression.
+#[cold]
+fn reopen_uncached(file: &std::fs::File) -> Option<std::fs::File> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_SHARE_READ, ReOpenFile};
+
+    // SAFETY: the queued request keeps the original file handle alive throughout.
+    let handle = unsafe {
+        ReOpenFile(file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, FILE_FLAG_NO_BUFFERING)
+    };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: ReOpenFile returned a fresh owned handle.
+    Some(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+#[cold]
+fn read_source_uncached(request: &Request) -> Option<Vec<u8>> {
+    use std::os::windows::fs::FileExt;
+    const ALIGN: usize = 4096;
+    if request.options & MEMORY_SOURCE != 0 || request.source_size == 0 {
+        return None;
+    }
+    // SAFETY: file object remains alive until request completes.
+    let file = unsafe { &(*request.source.cast::<Instance<File>>()).state.file };
+    let reader = reopen_uncached(file)?;
+    let len = request.source_size as usize;
+    let offset = request.offset;
+    let skip = (offset % ALIGN as u64) as usize;
+    let start = offset - skip as u64;
+    let end = skip.checked_add(len)?;
+    let span = end.checked_next_multiple_of(ALIGN)?;
+    if start.checked_add(span as u64)? > i64::MAX as u64 {
+        return None;
+    }
+    let size = span.checked_add(ALIGN - 1)?;
+    let mut bytes = Vec::<u8>::new();
+    bytes.try_reserve_exact(size).ok()?;
+    bytes.resize(size, 0);
+    let pad = bytes.as_ptr().align_offset(ALIGN);
+    let aligned = bytes.get_mut(pad..pad.checked_add(span)?)?;
+    if reader.seek_read(aligned, start).ok()? < end {
+        return None;
+    }
+    Some(aligned[skip..end].to_vec())
+}
+
+fn inflate_with_uncached_retry(request: &Request, source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    match inflate(source, out) {
+        Ok(n) => Ok(n),
+        Err(first_err) => {
+            if let Some(fresh) = read_source_uncached(request)
+                && let Ok(n) = inflate(&fresh, out)
+            {
+                tracing::warn!(
+                    offset = request.offset,
+                    source_size = request.source_size,
+                    "dstorage: recovered failed zlib decode via uncached direct-I/O retry"
+                );
+                return Ok(n);
+            }
+            Err(first_err)
+        }
+    }
+}
+
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
 fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
+        let n = inflate_with_uncached_retry(request, &source, &mut packed)
+            .map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
         return Ok(Cow::Owned(packed));
     }
@@ -1356,7 +1429,7 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
         Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out).map_err(|hr| fail(request, hr, "zlib")),
+        None => inflate_with_uncached_retry(request, source, out).map_err(|hr| fail(request, hr, "zlib")),
     }
 }
 
