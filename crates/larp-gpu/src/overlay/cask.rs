@@ -871,7 +871,7 @@ fn whiskey_version() -> &'static str {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.3").to_owned());
+            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.5").to_owned());
         let trimmed = raw.trim_start_matches(['v', 'V']);
         format!("v{trimmed}")
     })

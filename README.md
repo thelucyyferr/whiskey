@@ -42,8 +42,8 @@ Every release ships two clean root-level ZIPs with `Whiskey.exe`, `larp.exe` (`x
 
 | Edition | Download Package | Built For |
 | :--- | :--- | :--- |
-| **NVIDIA Edition** | `Whiskey-v0.7.4-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
-| **AMD Edition** | `Whiskey-v0.7.4-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4 upscaling, FSR Frame Generation, AMD RT tuning |
+| **NVIDIA Edition** | `Whiskey-v0.7.5-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
+| **AMD Edition** | `Whiskey-v0.7.5-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4 upscaling, FSR Frame Generation, AMD RT tuning |
 
 > **Already on v0.7.0 – v0.7.3?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It pulls the right edition for your GPU, syncs `shader-replace\` and `SDL3.dll`, and leaves your saves, config, shader cache, and SDK folders untouched.
 >
@@ -133,7 +133,7 @@ A quick look at what landed since `v0.7.2` — see [CHANGELOG.md](CHANGELOG.md) 
 
 ## Setup &amp; Updating
 
-1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.4-NVIDIA-windows.zip` or `Whiskey-v0.7.4-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
+1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.5-NVIDIA-windows.zip` or `Whiskey-v0.7.5-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
 2. Extract to an internal SSD folder (e.g. `D:\WHISKEY LAUNCHER`). Everything needed (`Whiskey.exe`, `larp.exe`, `D3D12\`, `SDL3.dll`, `shader-replace\`) is already at the root.
 3. Drop your own upscaler SDK folders (`dlss\`, `fsr\`, and optionally `streamline\`) next to `larp.exe`.
 4. Launch **`Whiskey.exe`**:

@@ -3,7 +3,7 @@
     Whiskey Runtime Downloader (SHA-256 verified)
 .DESCRIPTION
     Downloads official upscaler and Frame Generation runtimes into the Whiskey root folder:
-    - NVIDIA Edition: DLSS 310.9.16, Streamline 2.14.16, optional MFG Unlocker 1.7.3 & Reflex 2 Frame Warp (nvngx_latewarp.dll)
+    - NVIDIA Edition: DLSS 310.9.16 Super Resolution (nvngx_dlss.dll) & Frame Generation (nvngx_dlssg.dll), Streamline 2.14.16, optional MFG Unlocker 1.7.3 & Reflex 2 Frame Warp (nvngx_latewarp.dll)
     - AMD Edition: AMD FidelityFX FSR 3.1.6
 .EXAMPLE
     .\scripts\get-runtimes.ps1 -Edition NVIDIA
@@ -62,6 +62,12 @@ if ($Edition -eq 'NVIDIA') {
         -Dest (Join-Path $Root 'dlss\nvngx_dlss.dll') `
         -Sha256 'D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E' `
         -Label 'NVIDIA DLSS 310.9.16'
+
+    Get-VerifiedFile `
+        -Url 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll' `
+        -Dest (Join-Path $Root 'dlss\nvngx_dlssg.dll') `
+        -Sha256 '8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7' `
+        -Label 'NVIDIA DLSS Frame Generation (nvngx_dlssg.dll)'
 
     if ($IncludeLatewarp) {
         Get-VerifiedFile `

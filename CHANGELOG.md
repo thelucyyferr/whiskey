@@ -1,5 +1,13 @@
 # Whiskey Changelog
 
+## v0.7.5 - Edition-Safe Updater & DLSS Frame Generation Runtime Fix
+
+### Bug Fixes
+- **Edition-safe app updater (`whiskey-launcher/src-tauri/src/main.rs`):** Asset selection now runs in Rust and fails closed on edition mismatch — it only picks a Whiskey ZIP (or edition-specific EXE fallback) matching the target edition, never falling back to the first ZIP or the other edition. The updater detects the installed GPU vendor via `Win32_VideoController` and self-heals to the matching edition (e.g. an AMD-edition build on an NVIDIA GPU updates to the NVIDIA build, and an NVIDIA build on an AMD-only GPU updates to the AMD build, while NVIDIA dGPU + AMD iGPU stays NVIDIA); ambiguous or failed detection falls back to the compiled edition. When no matching asset exists, the popup stays usable and "Update Now" opens the GitHub release page for manual download with a clear edition notice.
+- **Update install validation & edition-specific executable support (`apply_app_update`):** Validates the download URL filename matches the target edition before spawning the updater (rejects mismatched or ambiguous packages such as `Whiskey-Win64-Editions.zip`) and accepts `Whiskey-NVIDIA.exe` / `Whiskey-AMD.exe` when `Whiskey.exe` is not present in the package, while preserving existing copy/prune behavior and user folders (`dlss/`, `streamline/`, `fsr/`, `data/`, `mods/`, `profiles/`).
+- **DLSS Frame Generation runtime (`scripts/get-runtimes.ps1`):** Now downloads `nvngx_dlssg.dll` (DLSS Frame Generation model, SHA-256 verified), fixing `0xbad00004 FeatureNotFound` when `nvngx_dlssg.dll` is missing. NVIDIA users missing this file should re-run `scripts/get-runtimes.ps1 -Edition NVIDIA`.
+- **Version bump:** Launcher version bumped to `0.7.5`; reuses the verified `v0.7.3` `larp.exe` runtime (0% shader cache rebuild) with version fallbacks aligned to `0.7.5`.
+
 ## v0.7.4 - MFG Unlocker Installer Hotfix
 
 ### Bug Fixes

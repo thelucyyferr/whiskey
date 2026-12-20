@@ -4141,32 +4141,163 @@ try {{
     })
 }
 
+const GPU_VENDOR_PS: &str = r#"
+$gpuVendor = ''
+try {
+  $allGpus = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)
+  $virtualRx = 'Microsoft|Basic|Parsec|Virtual|Remote|Indirect|LuminonCore|Citrix|Meta|Oculus|spacedesk|DisplayLink|Mirror|RDP|VNC|TeamViewer|AnyDesk|USB'
+  $igpuRx = 'Intel\(R\)\s*(UHD|HD|Iris)|Intel\s+Graphics|AMD\s+Radeon\(TM\)\s+Graphics|Radeon\(TM\)\s+Vega|AMD\s+Radeon\s+\d{3}M'
+  $nvidiaRx = 'NVIDIA|GeForce|RTX|GTX|Quadro'
+  $amdDgpuRx = 'Radeon\s+RX|Radeon\s+Pro|Radeon\s+VII'
+  $realGpus = @($allGpus | Where-Object { $_.Name -and ($_.Name -notmatch $virtualRx) })
+  $hasNvidia = @($realGpus | Where-Object { $_.Name -match $nvidiaRx }).Count -gt 0
+  $hasAmdDgpu = @($realGpus | Where-Object { ($_.Name -match $amdDgpuRx) -and ($_.Name -notmatch $igpuRx) }).Count -gt 0
+  $hasAmdIgpu = @($realGpus | Where-Object { ($_.Name -match 'AMD|Radeon') -and (($_.Name -match $igpuRx) -or ($_.Name -notmatch $amdDgpuRx)) }).Count -gt 0
+  if ($hasNvidia -and -not $hasAmdDgpu) {
+    $gpuVendor = 'nvidia'
+  } elseif ($hasAmdDgpu -and -not $hasNvidia) {
+    $gpuVendor = 'amd'
+  } elseif (-not $hasNvidia -and -not $hasAmdDgpu -and $hasAmdIgpu) {
+    $gpuVendor = 'amd'
+  }
+} catch {
+  $gpuVendor = ''
+}
+"#;
+
+fn detect_gpu_vendor_blocking() -> String {
+    let ps = format!("{GPU_VENDOR_PS}\nWrite-Output $gpuVendor");
+    let raw = run_ps(&ps);
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "nvidia" => "nvidia".to_string(),
+        "amd" => "amd".to_string(),
+        _ => String::new(),
+    }
+}
+
+fn resolve_target_edition(vendor: &str) -> &'static str {
+    match vendor.trim().to_ascii_lowercase().as_str() {
+        "nvidia" => "nvidia",
+        "amd" => "amd",
+        _ => EDITION,
+    }
+}
+
+fn detect_target_edition_blocking() -> &'static str {
+    resolve_target_edition(&detect_gpu_vendor_blocking())
+}
+
+fn parse_release_assets(v: &serde_json::Value) -> Vec<(String, String)> {
+    let raw = &v["assets"];
+    let items: Vec<&serde_json::Value> = match raw {
+        serde_json::Value::Array(arr) => arr.iter().collect(),
+        serde_json::Value::Object(_) => vec![raw],
+        _ => Vec::new(),
+    };
+    items
+        .into_iter()
+        .filter_map(|item| {
+            let name = item["name"].as_str()?.trim();
+            let url = item["url"]
+                .as_str()
+                .or_else(|| item["browser_download_url"].as_str())?
+                .trim();
+            if name.is_empty() || url.is_empty() {
+                None
+            } else {
+                Some((name.to_string(), url.to_string()))
+            }
+        })
+        .collect()
+}
+
+fn select_edition_asset(
+    assets: &[(String, String)],
+    target_edition: &str,
+) -> Option<(String, String)> {
+    let (token, other) = match target_edition {
+        "nvidia" => ("nvidia", "amd"),
+        "amd" => ("amd", "nvidia"),
+        _ => return None,
+    };
+    let matches = |name: &str, ext: &str| -> bool {
+        let lower = name.trim().to_ascii_lowercase();
+        lower.ends_with(ext)
+            && lower.contains("whiskey")
+            && lower.contains(token)
+            && !lower.contains(other)
+    };
+    assets
+        .iter()
+        .find(|(name, url)| !url.trim().is_empty() && matches(name, ".zip"))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|(name, url)| !url.trim().is_empty() && matches(name, ".exe"))
+        })
+        .cloned()
+}
+
+fn validate_update_url_for_edition(download_url: &str, target_edition: &str) -> Result<bool, String> {
+    let (token, other, label) = match target_edition {
+        "nvidia" => ("nvidia", "amd", "NVIDIA"),
+        "amd" => ("amd", "nvidia", "AMD"),
+        _ => return Err("Unknown target edition for update.".into()),
+    };
+    let without_query = download_url
+        .trim()
+        .split(|c| c == '?' || c == '#')
+        .next()
+        .unwrap_or("");
+    let filename = without_query.rsplit('/').next().unwrap_or("").trim();
+    let lower = filename.to_ascii_lowercase();
+    let is_zip = lower.ends_with(".zip");
+    let is_exe = lower.ends_with(".exe");
+    if !filename.is_empty()
+        && lower.contains("whiskey")
+        && lower.contains(token)
+        && !lower.contains(other)
+        && (is_zip || is_exe)
+    {
+        Ok(is_zip)
+    } else {
+        let shown = if filename.is_empty() {
+            "(empty filename)"
+        } else {
+            filename
+        };
+        Err(format!(
+            "Refusing update package '{shown}': it is not a Whiskey {label} edition ZIP/EXE. Download the {label} edition manually from GitHub Releases."
+        ))
+    }
+}
+
 #[tauri::command]
 async fn check_app_update() -> UpdateCheckResult {
-    let edition_rx = if EDITION == "amd" {
-        "Whiskey.*AMD.*\\.zip$"
-    } else {
-        "Whiskey.*NVIDIA.*\\.zip$"
-    };
     let ps = format!(
         r#"
+{gpu_vendor_ps}
 try {{
   $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_REPO}/releases/latest' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
-  $asset = $rel.assets | Where-Object {{ $_.name -match '{edition_rx}' }} | Select-Object -First 1
-  if (-not $asset) {{
-    $asset = $rel.assets | Where-Object {{ $_.name -match 'Whiskey.*\.zip$|Whiskey\.exe$' }} | Select-Object -First 1
+  $assets = @()
+  foreach ($a in @($rel.assets)) {{
+    if ($a -and $a.name) {{
+      $assets += [PSCustomObject]@{{ name = [string]$a.name; url = [string]$a.browser_download_url }}
+    }}
   }}
   [PSCustomObject]@{{
     ok = $true
-    tag = $rel.tag_name
-    notes = $rel.body
-    html_url = $rel.html_url
-    download_url = if ($asset) {{ $asset.browser_download_url }} else {{ '' }}
-  }} | ConvertTo-Json -Compress
+    tag = [string]$rel.tag_name
+    notes = [string]$rel.body
+    html_url = [string]$rel.html_url
+    gpu_vendor = [string]$gpuVendor
+    assets = $assets
+  }} | ConvertTo-Json -Depth 4 -Compress
 }} catch {{
-  [PSCustomObject]@{{ ok = $false; error = $_.Exception.Message }} | ConvertTo-Json -Compress
+  [PSCustomObject]@{{ ok = $false; error = [string]$_.Exception.Message; gpu_vendor = [string]$gpuVendor }} | ConvertTo-Json -Compress
 }}
-"#
+"#,
+        gpu_vendor_ps = GPU_VENDOR_PS
     );
     let raw = tauri::async_runtime::spawn_blocking(move || run_ps(&ps))
         .await
@@ -4206,29 +4337,71 @@ try {{
     };
     let has_update = !latest_clean.is_empty() && parse_ver(&latest_clean) > parse_ver(CURRENT_VERSION);
 
+    let gpu_vendor = v["gpu_vendor"].as_str().unwrap_or("");
+    let target_edition = resolve_target_edition(gpu_vendor);
+    let assets = parse_release_assets(&v);
+    let original_notes = v["notes"].as_str().unwrap_or("").to_string();
+    let edition_label = if target_edition == "amd" { "AMD" } else { "NVIDIA" };
+
+    let (download_url, error, release_notes) = match select_edition_asset(&assets, target_edition) {
+        Some((_, url)) => (url, None, original_notes),
+        None => {
+            let error = format!(
+                "No Whiskey {edition_label} edition package was found in the latest release. Click Update Now to open GitHub Releases and download the {edition_label} ZIP manually."
+            );
+            let release_notes = if has_update {
+                let notice = format!(
+                    "- {edition_label} edition ZIP missing — click Update Now for manual download from GitHub Releases."
+                );
+                if original_notes.trim().is_empty() {
+                    notice
+                } else {
+                    format!("{notice}\n{original_notes}")
+                }
+            } else {
+                original_notes
+            };
+            (String::new(), Some(error), release_notes)
+        }
+    };
+
     UpdateCheckResult {
         ok: true,
         has_update,
         current_version: CURRENT_VERSION.into(),
         latest_version: latest_clean,
-        release_notes: v["notes"].as_str().unwrap_or("").to_string(),
-        download_url: v["download_url"].as_str().unwrap_or("").to_string(),
+        release_notes,
+        download_url,
         release_url: v["html_url"]
             .as_str()
             .unwrap_or(&format!("https://github.com/{GITHUB_REPO}/releases"))
             .to_string(),
-        error: None,
+        error,
     }
 }
 
 #[tauri::command]
-fn apply_app_update(download_url: String, app: AppHandle) -> ActionResult {
+async fn apply_app_update(download_url: String, app: AppHandle) -> ActionResult {
     if download_url.trim().is_empty() {
         return ActionResult {
             ok: false,
             message: "No downloadable binary found in the latest release.".into(),
         };
     }
+    let target_edition = tauri::async_runtime::spawn_blocking(detect_target_edition_blocking)
+        .await
+        .unwrap_or(EDITION);
+    let is_zip = match validate_update_url_for_edition(&download_url, target_edition) {
+        Ok(is_zip) => is_zip,
+        Err(message) => {
+            return ActionResult {
+                ok: false,
+                message,
+            };
+        }
+    };
+    let edition_label = if target_edition == "amd" { "AMD" } else { "NVIDIA" };
+    let is_zip_ps = if is_zip { "$true" } else { "$false" };
     let Ok(cur_exe) = std::env::current_exe() else {
         return ActionResult {
             ok: false,
@@ -4258,9 +4431,12 @@ if (Test-Path $tmpZip) {{ Remove-Item -Force $tmpZip -ErrorAction SilentlyContin
 if (Test-Path $tmpDir) {{ Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue }}
 try {{
   Invoke-WebRequest -Uri '{url_esc}' -OutFile $tmpZip -UseBasicParsing -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
-  if ('{url_esc}' -match '\.zip$') {{
+  if ({is_zip_ps}) {{
     Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
     $newExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'Whiskey.exe' | Select-Object -First 1
+    if (-not $newExe) {{
+      $newExe = Get-ChildItem -Path $tmpDir -Recurse -Filter 'Whiskey-{edition_label}.exe' | Select-Object -First 1
+    }}
     if ($newExe) {{
       for ($i = 0; $i -lt 6; $i++) {{
         try {{ Copy-Item -Force $newExe.FullName '{exe_esc}'; break }} catch {{ Start-Sleep -Milliseconds 600 }}
