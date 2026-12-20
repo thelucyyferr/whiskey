@@ -480,10 +480,17 @@ function syncSegGroups() {
   });
 }
 
-function populateForm() {
-  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ""; };
-  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+function setVal(id, v) {
+  const el = document.getElementById(id);
+  if (el) el.value = v ?? "";
+}
 
+function setChk(id, v) {
+  const el = document.getElementById(id);
+  if (el) el.checked = !!v;
+}
+
+function populateForm() {
   // Play quick controls
   setVal("play-res", cfg.resolution);
   setChk("play-6gb", cfg.optimize_6gb_vram);

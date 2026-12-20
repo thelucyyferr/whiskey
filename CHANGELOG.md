@@ -1,5 +1,11 @@
 # Whiskey Changelog
 
+## v0.7.4 - MFG Unlocker Installer Hotfix
+
+### Bug Fixes
+- **Fixed `setChk is not defined` on MFG Unlocker install/remove (`whiskey-launcher/frontend/app.js`):** Hoisted `setVal()` and `setChk()` helper functions out of `populateForm()` to top-level scope so `btn-mfg-install`, `btn-mfg-remove`, `frame_gen` `3x/4x/5x` auto-enable, and `controls_mode = auto` never throw a `ReferenceError` when updating UI switches and saving config.
+- **Note:** Reuses the exact verified `v0.7.3` `larp.exe` runtime (0% shader cache rebuild, F9 header automatically displays `W WHISKEY // v0.7.4`).
+
 ## v0.7.3 - Nothing Dot Pro F9/F10, Dynamic Weather & Rain Fix, Cutscene VRAM Guard & Anti-Freeze Overhaul
 
 ### Nothing Dot Pro In-Game HUD (F9) & Settings Menu (F10)
