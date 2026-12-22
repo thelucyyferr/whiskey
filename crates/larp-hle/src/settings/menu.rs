@@ -207,9 +207,10 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// Whether the classic panel is shown: defaults to the Nothing Dot Pro look
+/// unless `menu_style.ini` explicitly asks for `style = classic`.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() != Some("new")
+    value(s, "style").as_deref() == Some("classic")
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -888,6 +889,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
             opt.running = to;
             super::ours(def.target, to.map(|i| def.choices[i].value));
+            if def.target == Target::Upscaler && s.live && super::queue_taa_for_switch(&mut s.opts) {
+                QUEUED.store(true, std::sync::atomic::Ordering::Release);
+            }
             if w == When::Now {
                 "at once, by the layer"
             } else {
@@ -911,7 +915,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         "settings       menu: {} {} -> {}, {when}; {saved}",
         def.key,
         was,
-        opt.text(to)
+        s.opts[o].text(to)
     );
 }
 

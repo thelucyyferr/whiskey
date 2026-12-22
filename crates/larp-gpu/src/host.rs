@@ -4001,8 +4001,8 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // Streamline, only on explicit opt-in (`LARP_FG_BACKEND=streamline`):
-        // loaded before the device. Unset, nothing of it is loaded or run.
-        if crate::slfg::backend_streamline() {
+        // loaded before the device. Skipped when Intel XeSS FG owns the swap chain.
+        if !crate::xefg::on() && crate::slfg::backend_streamline() {
             crate::slfg::init();
         }
         tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
@@ -14989,6 +14989,11 @@ impl HostList {
         deferred.copies.push(Step::Fill(dst as usize, src as usize, len, from));
     }
 
+    /// Snapshot an upload whose source the title may reuse before submission (#4932).
+    pub(crate) fn fill_now(&self, dst: *mut u8, src: *const u8, len: usize) {
+        fill_at_recording(dst, src, len);
+    }
+
     /// Diagnostics: a bind of `pipeline` names `size` bytes of constants at
     /// title address `address` that the card reads in the heap view
     /// (`crate::constcheck`).
@@ -16113,6 +16118,18 @@ impl Batch {
 /// reports an unmapped page instead of faulting. Asking `VirtualQuery` first
 /// cost about 2 ms per copy in the title's big pools (it walks the page
 /// tables to the region's end), which made copies run at 100-200 MB/s.
+/// Use the same mapped read and diagnostics as a deferred footprint fill.
+/// The list owns the upload memory, so this stays in the recording phase
+/// and needs no title-memory write notification (#4932).
+pub(crate) fn fill_at_recording(dst: *mut u8, src: *const u8, len: usize) {
+    let src = crate::pieces::readable(src as u64, len as u64, crate::pieces::Reader::Fill) as *const u8;
+    let read = crate::safecopy::step();
+    copy_mapped(dst, src, len, false);
+    #[cfg(feature = "diagnostics")]
+    crate::safecopy::count_step(StepFrom::FillFootprint, read.how(), len);
+    drop(read);
+}
+
 #[track_caller]
 pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
     let _zone = larp_tracy::zone_fine!("copy of title memory");
@@ -16810,6 +16827,7 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    filter: crate::color_filter::Filter,
     hwnd: HWND,
     meter: Meter,
 }
@@ -19474,6 +19492,7 @@ impl Host {
             match resized {
                 Ok(()) => {
                     (p.width, p.height, p.format) = (width, height, format);
+                    p.filter.resize();
                     OUTPUT_SIZE.store(
                         u64::from(width) << 32 | u64::from(height),
                         Ordering::Relaxed,
@@ -19500,7 +19519,10 @@ impl Host {
         // `hudless::presented` always matches the pre-UI capture target.
         let orig_shown = shown;
         let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
-        let shown = enhanced.as_deref().unwrap_or(shown);
+        let corrected = p.filter.present(self, enhanced.as_deref().unwrap_or(shown), [own.0, own.1], format);
+        let selected = corrected.or(enhanced);
+        let shown = selected.as_deref().unwrap_or(shown);
+        let texture = &shown.texture;
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
@@ -19508,7 +19530,9 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; larp's own stays out.
         let streamline = crate::slfg::live();
+        let xefg = crate::xefg::presents();
         if !streamline
+            && !xefg
             && crate::dlssfg::present(
                 self,
                 &p.swap_chain,
@@ -19560,6 +19584,9 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
+            if let Some(scene) = selected.as_ref() {
+                copy.hold(Box::new(scene.clone()));
+            }
             let list = &copy.list;
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
@@ -19607,27 +19634,43 @@ impl Host {
             let drawn = !whole || !over.is_empty();
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
-                list.ResourceBarrier(&[transition(&back, *state, next)]);
-                *state = next;
+                if *state != next {
+                    list.ResourceBarrier(&[transition(&back, *state, next)]);
+                    *state = next;
+                }
             };
             let overlay_shown = crate::overlay::shown();
             let mut sl_hudless = if streamline {
-                crate::hudless::presented(&orig_shown.texture)
+                match crate::hudless::presented(&orig_shown.texture) {
+                    Some(h) => {
+                        let hd = h.texture.GetDesc();
+                        if hd.Width as u32 == width && hd.Height == height {
+                            Some(h)
+                        } else {
+                            retire(h);
+                            None
+                        }
+                    }
+                    None => None,
+                }
             } else {
                 None
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, src_texture);
-                // When Streamline FG runs with separate UI planes (`!over.is_empty()`)
-                // or Whiskey's F9/F10 overlay (`overlay_shown`) and no
-                // `INTERFACE_COMPOSITE` draw was captured, `src_texture` is already
-                // the clean pre-UI / pre-overlay scene. Copy it into a hudless ring
-                // texture while it is in `COPY_SOURCE` so Streamline excludes UI/F9
-                // from motion-vector interpolation.
+                if xefg {
+                    if let Some(inputs) = crate::xefg::tag(list, src_texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                        copy.hold(Box::new(inputs));
+                    }
+                }
+                // Capture the clean pre-UI / pre-overlay scene on every
+                // Streamline FG present when no `INTERFACE_COMPOSITE` draw was
+                // captured, keeping `BUFFER_HUDLESS_COLOR` consistently active
+                // across UI planes, F9/F10 overlays, and gameplay so MFG 3x-5x
+                // never drags HUD/minimap pixels into motion interpolation.
                 if streamline
                     && sl_hudless.is_none()
-                    && (!over.is_empty() || overlay_shown)
                     && let Some(copy) = crate::hudless::acquire_for_present(src_texture)
                 {
                     list.CopyResource(&copy.texture, src_texture);
@@ -19651,6 +19694,32 @@ impl Host {
                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                             D3D12_RESOURCE_STATE_COPY_SOURCE,
                         )]);
+                    }
+                    if xefg {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        if let Some(inputs) =
+                            crate::xefg::tag(list, &back, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
+                        {
+                            copy.hold(Box::new(inputs));
+                        }
+                        if !over.is_empty() {
+                            to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        }
+                    }
+                    // When `!whole` (stretched, aspect-letterboxed, exposure, or
+                    // colour-filtered), `back` now holds the exact pre-UI scene
+                    // at `[width, height]`. Copy it into a hudless ring slot
+                    // before blending separate UI planes (`over`) or overlays.
+                    if streamline
+                        && sl_hudless.is_none()
+                        && let Some(copy) = crate::hudless::acquire_for_present(&back)
+                    {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                        list.CopyResource(&copy.texture, &back);
+                        if !over.is_empty() {
+                            to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                        }
+                        sl_hudless = Some(copy);
                     }
                 }
                 for plane in &over {
@@ -19684,8 +19753,22 @@ impl Host {
             if let Some((before, after)) = to_present {
                 list.ResourceBarrier(&[transition(&back, before, after)]);
             }
+            let sl_needs_order = if streamline {
+                crate::slfg::tag_on_list(
+                    crate::reflex::presenting(),
+                    list,
+                    [width, height],
+                    format,
+                    sl_hudless.as_ref(),
+                )
+            } else {
+                false
+            };
             crate::cardzones::layer_close(list);
             copy.close();
+            if sl_needs_order {
+                self.order_frame_generation();
+            }
             let flown = match slot {
                 Some(i) => {
                     let textures = std::iter::once(std::ptr::from_ref(shown) as usize)
@@ -19699,6 +19782,9 @@ impl Host {
                     0
                 }
             };
+            if let Some(h) = sl_hudless {
+                retire(h);
+            }
             #[cfg(feature = "diagnostics")]
             crate::passrec::rows_sent(rows, flown);
             if let Some(panel) = overlay {
@@ -19715,9 +19801,6 @@ impl Host {
                 let _zone = larp_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 crate::reflex::mark_present_start(reflex_frame);
-                if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height], sl_hudless);
-                }
                 // On the present queue: in this present's turn, until the
                 // signal behind it.
                 let turn = crate::present_queue::get().map(|own| own.present());
@@ -19732,7 +19815,13 @@ impl Host {
                         }
                     }
                 }
+                if xefg {
+                    crate::xefg::before_present();
+                }
                 presented(p.swap_chain.Present(0, present_flags()));
+                if xefg {
+                    crate::xefg::after_present();
+                }
                 if let Some(turn) = turn {
                     turn.presented();
                 }
@@ -19838,27 +19927,43 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            // With Streamline's frame generation: through its factory proxy
-            // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
-            let swap_chain = match proxied {
-                Some(Ok(swap_chain)) => {
-                    crate::slfg::swap_chain_made(true, None);
-                    swap_chain
-                }
-                Some(Err(e)) => {
-                    crate::slfg::swap_chain_made(false, Some(&e));
-                    factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?
-                }
-                // On a queue of its own if it can be (`crate::present_queue`).
-                None => {
-                    let queue = crate::present_queue::make(&self.device, self.is_discrete_nvidia())
-                        .map_or(&self.queues[crate::queues::GRAPHICS], |own| own.queue());
-                    factory.CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?
+            if crate::slfg::backend_streamline() || crate::dlssfg::asked_count() != 0 {
+                static CHECK_RTSS: std::sync::Once = std::sync::Once::new();
+                CHECK_RTSS.call_once(|| {
+                    if GetModuleHandleW(w!("RTSSHooks64.dll")).is_ok() {
+                        tracing::warn!(
+                            "RTSSHooks64.dll is loaded with DLSS Frame Generation. If the game crashes, close RTSS or set Application detection level to None for larp.exe and restart the game."
+                        );
+                    }
+                });
+            }
+            let swap_chain = if let Some(intel) =
+                crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc)
+            {
+                intel
+            } else {
+                // With Streamline's frame generation: through its factory proxy
+                // and on its queue proxy, so the swap chain is its proxy.
+                let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
+                    proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
+                });
+                match proxied {
+                    Some(Ok(swap_chain)) => {
+                        crate::slfg::swap_chain_made(true, None);
+                        swap_chain
+                    }
+                    Some(Err(e)) => {
+                        crate::slfg::swap_chain_made(false, Some(&e));
+                        factory
+                            .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                            .cast::<IDXGISwapChain3>()?
+                    }
+                    // On a queue of its own if it can be (`crate::present_queue`).
+                    None => {
+                        let queue = crate::present_queue::make(&self.device, self.is_discrete_nvidia())
+                            .map_or(&self.queues[crate::queues::GRAPHICS], |own| own.queue());
+                        factory.CreateSwapChainForHwnd(queue, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?
+                    }
                 }
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
@@ -19915,6 +20020,7 @@ impl Host {
                 format,
                 copy,
                 ahead: Vec::new(),
+                filter: Default::default(),
                 hwnd,
                 meter: Meter::new(),
             })
@@ -20120,8 +20226,14 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT) {
-    crate::overlay::perf::presented();
+    record_present(result, crate::overlay::perf::presented);
+}
+
+fn record_present(result: windows::core::HRESULT, count: impl FnOnce()) {
+    // Only S_OK counts as an accepted picture for F9 (#4376): positive DXGI
+    // statuses such as DXGI_STATUS_OCCLUDED also pass HRESULT::is_ok().
     if result.0 == 0 {
+        count();
         return;
     }
     static SAID: Mutex<Vec<i32>> = Mutex::new(Vec::new());
@@ -20134,6 +20246,23 @@ pub(crate) fn presented(result: windows::core::HRESULT) {
             "swap chain: Present did not plainly succeed (said once per result)"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn f9_counts_only_accepted_swap_chain_presents() {
+    use windows::Win32::Foundation::{DXGI_STATUS_OCCLUDED, S_OK};
+    let mut pictures = 0;
+    for result in [
+        S_OK,
+        DXGI_STATUS_OCCLUDED,
+        DXGI_ERROR_DEVICE_RESET,
+        DXGI_ERROR_DEVICE_REMOVED,
+        S_OK,
+    ] {
+        record_present(result, || pictures += 1);
+    }
+    assert_eq!(pictures, 2);
 }
 
 /// What a list notes as its last use of a texture for every use that
@@ -20227,6 +20356,30 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .is_some_and(|d| d.VendorId == 0x1002)
+    }
+
+    /// Whether the host GPU adapter is an AMD RDNA 2 (RX 6000 / Navi 2x) GPU,
+    /// used to cap concurrent RT acceleration-structure builds at 4 (#4910).
+    pub(crate) fn is_amd_rdna2(&self) -> bool {
+        static RDNA2: OnceLock<bool> = OnceLock::new();
+        *RDNA2.get_or_init(|| {
+            let Some(adapter) = self.adapter.as_ref() else {
+                return false;
+            };
+            // SAFETY: plain DXGI descriptor query on live adapter.
+            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+                return false;
+            };
+            if desc.VendorId != 0x1002 {
+                return false;
+            }
+            if matches!(desc.DeviceId, 0x73a0..=0x73ff | 0x7420..=0x743f) {
+                return true;
+            }
+            let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+            let name = String::from_utf16_lossy(&desc.Description[..len]).to_ascii_uppercase();
+            name.contains("RX 6")
+        })
     }
 
     /// Whether the host GPU adapter is a discrete NVIDIA GPU (`VendorId == 0x10de`).

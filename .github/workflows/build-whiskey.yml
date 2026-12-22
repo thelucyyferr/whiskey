@@ -21,7 +21,10 @@ jobs:
           workspaces: whiskey-launcher/src-tauri
           key: launcher
 
-      - name: Build Whiskey NVIDIA & AMD Launchers
+      - name: Install tauri-cli (for NSIS Setup.exe)
+        uses: taiki-e/install-action@cargo-tauri
+
+      - name: Build Whiskey NVIDIA & AMD Launchers + NSIS Setup Installers
         shell: pwsh
         working-directory: whiskey-launcher/src-tauri
         run: |
@@ -30,6 +33,12 @@ jobs:
           Copy-Item target/release/whiskey-launcher.exe dist-editions/Whiskey-NVIDIA.exe -Force
           cargo build --release --no-default-features --features edition-amd
           Copy-Item target/release/whiskey-launcher.exe dist-editions/Whiskey-AMD.exe -Force
+          if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
+            cargo tauri build --bundles nsis -- --no-default-features --features edition-nvidia
+            Get-ChildItem target/release/bundle/nsis/*-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1 | Copy-Item -Destination dist-editions/Whiskey-NVIDIA-Setup.exe -Force
+            cargo tauri build --bundles nsis -- --no-default-features --features edition-amd
+            Get-ChildItem target/release/bundle/nsis/*-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1 | Copy-Item -Destination dist-editions/Whiskey-AMD-Setup.exe -Force
+          }
 
       - name: Upload Whiskey Launchers (NVIDIA + AMD)
         uses: actions/upload-artifact@v4
@@ -59,6 +68,8 @@ jobs:
           cargo test -p larp-gpu --lib framewarp::tests
           cargo test -p larp-gpu --lib pager::tests
           cargo test -p larp-gpu --lib cardmem::tests
+          cargo test -p larp-gpu --lib xess
+          cargo test -p larp-gpu --lib xefg
           cargo test -p larp-formats --lib xma::tests
 
       - name: Build Whiskey larp.exe (x86-64-v3)
@@ -92,10 +103,18 @@ jobs:
       - name: Package Whiskey-Win64-Editions.zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/bundle | Out-Null
+          New-Item -ItemType Directory -Force -Path dist/bundle/xess | Out-Null
           Copy-Item dist/launchers/Whiskey-NVIDIA.exe dist/bundle/Whiskey-NVIDIA.exe -Force
           Copy-Item dist/launchers/Whiskey-AMD.exe dist/bundle/Whiskey-AMD.exe -Force
+          if (Test-Path dist/launchers/Whiskey-NVIDIA-Setup.exe) { Copy-Item dist/launchers/Whiskey-NVIDIA-Setup.exe dist/bundle/Whiskey-NVIDIA-Setup.exe -Force }
+          if (Test-Path dist/launchers/Whiskey-AMD-Setup.exe) { Copy-Item dist/launchers/Whiskey-AMD-Setup.exe dist/bundle/Whiskey-AMD-Setup.exe -Force }
           Copy-Item dist/runtime/larp.exe dist/bundle/larp.exe -Force
+          Invoke-WebRequest -Uri "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip" -OutFile dist/XeSS_SDK_3.0.2.zip -UseBasicParsing
+          Expand-Archive -Path dist/XeSS_SDK_3.0.2.zip -DestinationPath dist/xess_sdk -Force
+          foreach ($dll in @("libxess.dll","libxess_fg.dll","libxell.dll")) {
+            $f = Get-ChildItem -Path dist/xess_sdk -Recurse -Filter $dll | Select-Object -First 1
+            if ($f) { Copy-Item $f.FullName -Destination "dist/bundle/xess/$dll" -Force }
+          }
           Compress-Archive -Path dist/bundle/* -DestinationPath dist/Whiskey-Win64-Editions.zip -Force
 
       - name: Upload Whiskey-Win64-Editions artifact

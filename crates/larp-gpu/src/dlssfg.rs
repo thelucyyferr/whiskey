@@ -295,16 +295,33 @@ pub fn ask(count: u32) -> u32 {
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
-            Some(n @ (1..=4)) => n,
+            Some(n @ (1..=5)) => n,
             _ => 0,
         },
         Relaxed,
     );
 }
 
+/// Multiplier (2..=4) asked for Intel XeSS FG (`frame_generator = xess` / choice 5), else `0`.
+pub(crate) fn asked_xess_multiplier() -> u32 {
+    if ASKED_GENERATOR.load(Relaxed) != 5 {
+        return 0;
+    }
+    let each = asked();
+    if each > 0 { (each + 1).clamp(2, 4) } else { 0 }
+}
+
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {
+    if crate::xefg::presents() {
+        return match crate::xefg::status() {
+            Some((version, shown)) => {
+                format!("Intel XeSS {version} {shown}x generates (chosen at startup); these entries count in a run without it.")
+            }
+            None => "Intel XeSS frame generation is on (chosen at startup), waiting for the upscaler's frames; these entries count in a run without it.".to_owned(),
+        };
+    }
     let asked = asked();
     if asked == 0 {
         return String::new();
@@ -1188,6 +1205,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     let nr_epoch = crate::dlss::nr::epoch();
     if generated_each() == 0
         && !(crate::slfg::live() && asked() != 0)
+        && !crate::xefg::presents()
         && !crate::framewarp::wants_inputs()
         && nr_epoch == 0
     {
@@ -1324,6 +1342,45 @@ pub(crate) fn submitted(lists: &[This]) {
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
 }
+
+/// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next.
+pub(crate) struct XefgInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) jitter: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    pub(crate) vectors_jittered: bool,
+    pub(crate) vectors_at_output: bool,
+    pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
+}
+
+/// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
+pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
+    let i = held(&SUBMITTED).take()?;
+    let camera = i
+        .camera
+        .as_ref()
+        .and_then(|c| View::of(c, &i))
+        .map(|v| (single(&v.from_world), single(&v.to_clip)));
+    Some(XefgInputs {
+        depth: i.copies.depth.clone(),
+        vectors: i.copies.vectors.clone(),
+        vectors_size: i.vectors_size,
+        vectors_scale: i.vectors_scale,
+        jitter: i.jitter,
+        reset: i.reset,
+        depth_inverted: i.depth_inverted,
+        vectors_jittered: i.vectors_jittered,
+        vectors_at_output: i.vectors_at_output,
+        camera,
+    })
+}
+
+/// The state our input copies rest in between lists.
+pub(crate) const XEFG_INPUT_STATE: D3D12_RESOURCE_STATES = INPUT_REST;
 
 #[cfg(test)]
 #[test]
@@ -3151,6 +3208,10 @@ pub(crate) fn present(
     // since its last present, if any, is it (`crate::hudless`). Consumed
     // here whether or not this frame is generated: a copy of an earlier
     // frame's composite is never taken for a later one's.
+    if crate::xefg::presents() {
+        // Intel's swap chain generates (`crate::xefg`): one generator at a time.
+        return false;
+    }
     let hudless = crate::hudless::presented(&shown.texture);
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
@@ -3911,15 +3972,19 @@ static SL_PREV_STEP: Mutex<Option<[f64; 3]>> = Mutex::new(None);
 /// is skipped or rejected before Streamline can consume it.
 static SL_CARRY_RESET: AtomicBool = AtomicBool::new(false);
 
-/// `LARP_SLFG_NO_CAMERA=1`: Streamline's frame generation is given identity
-/// clip-to-clip transforms and a camera at the origin, as from #590 to
-/// v1.3.0-rc.1, whatever the title's camera is.
+/// `LARP_FG_CAMERA` (`auto` / `real` / `projection`) or legacy
+/// `LARP_SLFG_NO_CAMERA=1`: controls whether Streamline FG receives the title's
+/// real camera matrices (`real`/`auto`, default) or projection-only identity
+/// clip transforms (`projection`, useful if a user prefers zero camera reprojection).
 fn streamline_without_camera() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::switch::on("LARP_SLFG_NO_CAMERA");
+        let by_mode = std::env::var("LARP_FG_CAMERA")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "projection" | "off" | "none"));
+        let on = by_mode || larp_core::switch::on("LARP_SLFG_NO_CAMERA");
         if on {
-            tracing::info!("Streamline: the title's camera is not given to frame generation (LARP_SLFG_NO_CAMERA)");
+            tracing::info!("Streamline: projection-only FG camera mode active (LARP_FG_CAMERA=projection / LARP_SLFG_NO_CAMERA)");
         }
         on
     })

@@ -28,6 +28,10 @@ pub(crate) struct GraphicsState {
     blend: D3D12_BLEND_DESC,
     sample_mask: u32,
     rasterizer: D3D12_RASTERIZER_DESC,
+    /// Original unscaled `DepthBias` from the title stream (rescaled when `d16` is true).
+    title_bias: i32,
+    /// True when the title requested console 16-bit depth+stencil (`118` -> host 24-bit `D24_UNORM_S8_UINT`).
+    d16: bool,
     depth: D3D12_DEPTH_STENCIL_DESC,
     depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
@@ -77,6 +81,8 @@ impl Default for GraphicsState {
                 DepthClipEnable: true.into(),
                 ..Default::default()
             },
+            title_bias: 0,
+            d16: false,
             depth: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
@@ -161,7 +167,30 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
+/// A title depth-bias step is 256 host steps when console 16-bit depth+stencil
+/// (`D16_UNORM_S8_UINT`, format `118`) is hosted as 24-bit `D24_UNORM_S8_UINT`
+/// (eliminates concentric headlight shadow ripples; `LARP_D16_BIAS=0` disables).
+fn d16_bias(bias: i32) -> i32 {
+    bias.saturating_mul(256)
+}
+
+fn d16_bias_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_D16_BIAS").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "no")
+        )
+    })
+}
+
 impl GraphicsState {
+    /// Either the rasterizer or the depth format may appear first in the stream.
+    fn scale_bias(&mut self) {
+        self.rasterizer.DepthBias =
+            if self.d16 && d16_bias_on() { d16_bias(self.title_bias) } else { self.title_bias };
+    }
+
     /// Whether a draw can set the quad sample mask with this pipeline (the
     /// title's dithered fade-in, `super::quad_pipeline`): depth-tested,
     /// depth format 20, triangles, one sample. Every quad mask variant seen
@@ -183,7 +212,11 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned();
+                    self.title_bias = self.rasterizer.DepthBias;
+                    self.scale_bias();
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;
@@ -245,7 +278,9 @@ impl GraphicsState {
                 }
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
+                    self.d16 = f == 118;
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.scale_bias();
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -955,6 +990,8 @@ pub(crate) struct HostPipeline {
     /// A quad mask variant (`super::quad_pipeline`) of a title pipeline with
     /// no pixel stage, which it was given (`super::quad_mask_stage`).
     pub(crate) quad_stage: bool,
+    /// Whether this compute pipeline is one of the hair resolve shaders (#4932).
+    pub(crate) hair_resolve: bool,
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
@@ -1242,6 +1279,7 @@ impl HostPipeline {
             crate::host::name(&pso, || format!("{shaders:?}"));
             let pso_unk = pso.cast::<windows::core::IUnknown>().ok();
             let root_unk = root.cast::<windows::core::IUnknown>().ok();
+            let hair_resolve = bound.first().is_some_and(|s| crate::hairtables::resolves(&s.shader.hash));
             return Some(HostPipeline {
                 compute: true,
                 mesh: false,
@@ -1258,6 +1296,7 @@ impl HostPipeline {
                 samples: 1,
                 sample_mask: u32::MAX,
                 quad_stage: false,
+                hair_resolve,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1328,6 +1367,7 @@ impl HostPipeline {
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
+                hair_resolve: false,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1481,6 +1521,7 @@ impl HostPipeline {
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
+            hair_resolve: false,
             card_name: std::sync::OnceLock::new(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);

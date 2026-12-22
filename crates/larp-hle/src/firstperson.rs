@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 const FIRST_PERSON: u32 = 2;
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Optional experimental horizontal 16:9 first-person FOV (60..=120 degrees, 0 = title default).
+static FOV_DEG: AtomicU32 = AtomicU32::new(0);
 /// The mode is ours, and what the title's was.
 static HELD: AtomicBool = AtomicBool::new(false);
 static SAVED: AtomicU32 = AtomicU32::new(0);
@@ -26,6 +28,21 @@ pub fn set(on: bool) {
 
 pub fn on() -> bool {
     ON.load(Ordering::Acquire)
+}
+
+/// Sets the experimental first-person horizontal 16:9 FOV in degrees (`60..=120`),
+/// or `None` to leave the title's native FOV untouched.
+pub fn set_fov(degrees: Option<f32>) {
+    let bits = degrees
+        .filter(|d| d.is_finite() && (60.0..=120.0).contains(d))
+        .map_or(0, f32::to_bits);
+    FOV_DEG.store(bits, Ordering::Release);
+}
+
+/// Active experimental first-person FOV override in degrees, or `None` for title default.
+pub fn fov() -> Option<f32> {
+    let bits = FOV_DEG.load(Ordering::Acquire);
+    (bits != 0).then(|| f32::from_bits(bits))
 }
 
 /// At the entry of the title's camera selector: the view mode at `mode`

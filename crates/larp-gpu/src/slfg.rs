@@ -50,6 +50,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
@@ -62,17 +63,100 @@ const VIEWPORT_FG: u32 = 0;
 /// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`: the state of rest of
 /// the input copies of `crate::dlssfg`.
 const INPUT_STATE: u32 = 0x40;
-/// `D3D12_RESOURCE_STATE_COPY_DEST`: the state of rest of `crate::hudless`
-/// pre-UI copies handed to Streamline as `BUFFER_HUDLESS_COLOR`.
-const HUDLESS_STATE: u32 = D3D12_RESOURCE_STATE_COPY_DEST.0 as u32;
-/// Retained hudless copies in flight ahead of GPU-fence retirement (`retire`).
-/// Two slots here + 1 retiring + 1 recording fits cleanly in the 4-slot 6 GB ring.
-const HUDLESS_KEEP_LIMIT: usize = 2;
-/// Elapsed gap between tagged presents above which a genuine freeze/pause
-/// occurred and we force a 1-frame temporal history reset. Kept well above
-/// normal 20 fps (~50 ms) / 100-150 ms frame jitter so Streamline FG never
-/// drops generated frames during ordinary camera movement.
-const STUTTER_RESET_GAP: std::time::Duration = std::time::Duration::from_millis(350);
+/// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`: the state `sl_hudless`
+/// is transitioned into around `slSetTagForFrame(ONLY_VALID_NOW, cmd_list)`
+/// (frame-exact shader-resource read state), then restored to `COPY_DEST`.
+const HUDLESS_STATE: u32 = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 as u32;
+/// Adaptive temporal history gap limits (adapted from larp-more-better / a73b329):
+/// - At >= 30 fps (`usual < 34 ms`), cap at 100 ms (or `3x usual`).
+/// - At low base FPS (18-25 fps, `usual >= 34 ms`), relax absolute cap to 150 ms
+///   (while keeping `3x usual`) so normal heavy frames never false-reset MFG.
+const HISTORY_GAP_CAP_HIGH_FPS: std::time::Duration = std::time::Duration::from_millis(100);
+const HISTORY_GAP_CAP_LOW_FPS: std::time::Duration = std::time::Duration::from_millis(150);
+const LOW_FPS_STEP: std::time::Duration = std::time::Duration::from_millis(34);
+
+/// Typed DXGI formats handed to `sl::DLSSGOptions` (ported from a73b329).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DlssgFormats {
+    color: u32,
+    mvec: u32,
+    depth: u32,
+    hudless: u32,
+    ui: u32,
+}
+
+pub(crate) fn normalize_dlssg_formats(
+    color: DXGI_FORMAT,
+    mvec: DXGI_FORMAT,
+    depth: DXGI_FORMAT,
+) -> DlssgFormats {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    let color = match color {
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R10G10B10A2_TYPELESS => DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_B8G8R8A8_TYPELESS => DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R8G8B8A8_TYPELESS => DXGI_FORMAT_R8G8B8A8_UNORM,
+        other if other.0 > 0 => other,
+        _ => DXGI_FORMAT_R8G8B8A8_UNORM,
+    };
+    let mvec = match mvec {
+        DXGI_FORMAT_R32G32_TYPELESS => DXGI_FORMAT_R32G32_FLOAT,
+        DXGI_FORMAT_R16G16B16A16_TYPELESS => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R32G32B32A32_TYPELESS => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        DXGI_FORMAT_R16G16_TYPELESS => DXGI_FORMAT_R16G16_FLOAT,
+        other if other.0 > 0 => other,
+        _ => DXGI_FORMAT_R16G16_FLOAT,
+    };
+    let depth = match depth {
+        DXGI_FORMAT_R32_TYPELESS => DXGI_FORMAT_R32_FLOAT,
+        DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS => DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_R24_UNORM_X8_TYPELESS => DXGI_FORMAT_D24_UNORM_S8_UINT,
+        DXGI_FORMAT_R16_TYPELESS => DXGI_FORMAT_D16_UNORM,
+        other if other.0 > 0 => other,
+        _ => DXGI_FORMAT_D32_FLOAT,
+    };
+    DlssgFormats {
+        color: color.0 as u32,
+        mvec: mvec.0 as u32,
+        depth: depth.0 as u32,
+        hudless: color.0 as u32,
+        ui: DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32,
+    }
+}
+
+fn describe_texture(texture: &ID3D12Resource, state: u32) -> abi::Resource {
+    // SAFETY: live D3D12 texture held for the duration of tagging.
+    let desc = unsafe { texture.GetDesc() };
+    abi::Resource::texture_described(
+        texture.as_raw(),
+        state,
+        desc.Width as u32,
+        desc.Height,
+        desc.Format.0 as u32,
+        u32::from(desc.MipLevels),
+        u32::from(desc.DepthOrArraySize),
+        desc.Flags.0 as u32,
+    )
+}
+
+/// Adaptive EMA hitch detector for Streamline temporal history reset.
+/// Reseeds `usual` after a hitch so a sustained frame-rate shift never keeps
+/// tripping the old relative threshold.
+fn history_gap(usual: &mut Option<std::time::Duration>, interval: std::time::Duration) -> bool {
+    let cap = if usual.is_some_and(|step| step >= LOW_FPS_STEP) {
+        HISTORY_GAP_CAP_LOW_FPS
+    } else {
+        HISTORY_GAP_CAP_HIGH_FPS
+    };
+    if interval > cap || usual.is_some_and(|step| interval > step * 3) {
+        *usual = None;
+        return true;
+    }
+    if !interval.is_zero() {
+        *usual = Some(usual.map_or(interval, |step| (step * 7 + interval) / 8));
+    }
+    false
+}
 
 macro_rules! once {
     ($level:ident, $($arg:tt)*) => {{
@@ -853,18 +937,22 @@ struct State {
     stepped_down: bool,
     /// The input copies tagged last: kept until a later present.
     kept: Vec<Box<dyn std::any::Any + Send>>,
-    /// The hudless colour copies tagged last: bounded tightly so the hudless
-    /// ring never starves on 6 GB VRAM cards, then retired behind the GPU fence.
-    kept_hudless: Vec<crate::hudless::HudlessCopy>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
+    /// Typed formats of the last usable present (reset history if changed).
+    previous_formats: Option<DlssgFormats>,
+    /// Options currently applied to `slDLSSGSetOptions` (re-applied on format/size changes).
+    applied_formats: Option<DlssgFormats>,
+    applied_color: [u32; 2],
+    applied_mvec_depth: [u32; 2],
     /// Latched when a present skips tagging, fails tagging, resizes, or loses
     /// a frame carrying `reset = true`, so the next valid frame always resets
     /// Streamline's temporal history cleanly.
     carry_reset: bool,
-    /// Wall-clock time of the last successfully tagged present (for detecting
-    /// >=350 ms genuine freeze/pause gaps where temporal history is stale).
+    /// Wall-clock time of the last successfully tagged present.
     last_tagged_at: Option<std::time::Instant>,
+    /// Exponential moving average of typical present intervals (`history_gap`).
+    usual_interval: Option<std::time::Duration>,
     /// True when the last successfully tagged present supplied a non-null
     /// `BUFFER_HUDLESS_COLOR` tag (so we only emit a clearing null tag on the
     /// transition back to untagged, never every frame).
@@ -875,10 +963,11 @@ struct State {
 #[inline]
 fn should_force_reset(
     sizes_changed: bool,
+    formats_changed: bool,
     carry_reset: bool,
-    gap: Option<std::time::Duration>,
+    hitch: bool,
 ) -> bool {
-    sizes_changed || carry_reset || gap.is_some_and(|d| d >= STUTTER_RESET_GAP)
+    sizes_changed || formats_changed || carry_reset || hitch
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -889,27 +978,48 @@ static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
-/// Before the present of frame `frame` (its Reflex number) of a picture of
-/// `size` (the back buffer's): the frame's constants and tags (including
-/// `BUFFER_HUDLESS_COLOR` when captured at matching output size), and frame
-/// generation switched as the layer's setting asks. Call only on a swap
-/// chain that is Streamline's ([`live`]).
-pub(crate) fn before_present(
-    frame: u64,
-    size: [u32; 2],
-    hudless: Option<crate::hudless::HudlessCopy>,
+fn transition_resource(
+    list: &ID3D12GraphicsCommandList,
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
 ) {
+    let barrier = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: unsafe { std::mem::transmute_copy(resource) },
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: before,
+                StateAfter: after,
+            }),
+        },
+    };
+    // SAFETY: open direct graphics command list; `resource` stays alive past submit.
+    unsafe { list.ResourceBarrier(&[barrier]) };
+}
+
+/// Records Streamline's per-frame constants and inline `ONLY_VALID_NOW` GPU
+/// snapshots (`BUFFER_DEPTH`, `BUFFER_MOTION_VECTORS`, `BUFFER_HUDLESS_COLOR`)
+/// directly on the open present graphics command list `list` before `close()`
+/// and `Present` for frame-exact anti-ghosting capture.
+///
+/// Returns `true` when the caller must call `host.order_frame_generation()`
+/// before executing `list` so compute-written depth/motion vectors are finished
+/// on the GPU prior to Streamline's inline copies.
+pub(crate) fn tag_on_list(
+    frame: u64,
+    list: &ID3D12GraphicsCommandList,
+    size: [u32; 2],
+    back_format: DXGI_FORMAT,
+    hudless: Option<&crate::hudless::HudlessCopy>,
+) -> bool {
     if !live() {
-        if let Some(h) = hudless {
-            crate::host::retire(h);
-        }
-        return;
+        return false;
     }
     let (Some(sl), Some(functions)) = (SL.get(), FUNCTIONS.get()) else {
-        if let Some(h) = hudless {
-            crate::host::retire(h);
-        }
-        return;
+        return false;
     };
     PRESENTS.fetch_add(1, Relaxed);
     crate::dlssfg::begin_streamline_present();
@@ -918,21 +1028,14 @@ pub(crate) fn before_present(
     let state = state.get_or_insert_with(State::default);
     let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0);
     let previous_sizes = state.previous_sizes.take();
+    let previous_formats = state.previous_formats.take();
     // Validate optional pre-UI colour copy against the backbuffer size so
     // window resizes never pass a mismatched extent to Streamline.
-    let valid_hudless = match hudless {
-        Some(h) => {
-            // SAFETY: live D3D12 texture held by `HudlessCopy`.
-            let desc = unsafe { h.texture.GetDesc() };
-            if desc.Width as u32 == size[0] && desc.Height == size[1] {
-                Some(h)
-            } else {
-                crate::host::retire(h);
-                None
-            }
-        }
-        None => None,
-    };
+    let valid_hudless = hudless.filter(|h| {
+        // SAFETY: live D3D12 texture held by `HudlessCopy`.
+        let desc = unsafe { h.texture.GetDesc() };
+        desc.Width as u32 == size[0] && desc.Height == size[1]
+    });
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
         if wanted != 0 {
@@ -942,11 +1045,9 @@ pub(crate) fn before_present(
             state.carry_reset = true;
         }
         state.last_tagged_at = None;
-        if let Some(h) = valid_hudless {
-            crate::host::retire(h);
-        }
-        switch(functions, state, false, wanted, size);
-        return;
+        state.usual_interval = None;
+        switch(functions, state, false, wanted, size, [0, 0], None);
+        return false;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
@@ -954,24 +1055,25 @@ pub(crate) fn before_present(
             state.carry_reset = true;
         }
         state.last_tagged_at = None;
-        if let Some(h) = valid_hudless {
-            crate::host::retire(h);
-        }
-        switch(functions, state, false, wanted, size);
-        return;
+        state.usual_interval = None;
+        switch(functions, state, false, wanted, size, [0, 0], None);
+        return false;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
+    let mvec_depth = inputs.as_ref().map_or([0, 0], |f| f.render);
+    let formats = inputs.as_ref().map(|f| {
+        // SAFETY: live D3D12 textures held inside `ForStreamline`.
+        let depth_fmt = unsafe { f.depth.GetDesc() }.Format;
+        let mvec_fmt = unsafe { f.vectors.GetDesc() }.Format;
+        normalize_dlssg_formats(back_format, mvec_fmt, depth_fmt)
+    });
     let gap = state.last_tagged_at.map(|t| t.elapsed());
-    let force_reset = should_force_reset(previous_sizes != sizes, state.carry_reset, gap);
+    let hitch = gap.is_some_and(|d| history_gap(&mut state.usual_interval, d));
+    let formats_changed = previous_formats.is_some() && previous_formats != formats;
+    let force_reset = should_force_reset(previous_sizes != sizes, formats_changed, state.carry_reset, hitch);
+    let mut needs_order = false;
     let tagged = inputs.as_ref().is_some_and(|f| {
-        // The tags name copies that a title compute list may have
-        // written; Streamline's present is not ordered by title waits.
-        if !crate::dlssfg::single_input_copy()
-            && let Some(host) = crate::host::host()
-        {
-            host.order_frame_generation();
-        }
         let constants = f.constants(force_reset);
         // SAFETY: constants for this frame and viewport.
         let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
@@ -979,29 +1081,38 @@ pub(crate) fn before_present(
             once!(warn, "Streamline: slSetConstants: {} ({code})", abi::result_name(code));
             return false;
         }
-        let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
-        let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
-        let mut hudless_res = valid_hudless
-            .as_ref()
-            .map(|h| abi::Resource::texture(h.texture.as_raw(), HUDLESS_STATE));
+        // Transition the pre-UI ring texture from its resting COPY_DEST state
+        // into NON_PIXEL_SHADER_RESOURCE for Streamline's inline GPU snapshot,
+        // then restore COPY_DEST immediately afterward.
+        if let Some(h) = valid_hudless {
+            transition_resource(
+                list,
+                &h.texture,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+            );
+        }
+        let mut depth = describe_texture(&f.depth, INPUT_STATE);
+        let mut vectors = describe_texture(&f.vectors, INPUT_STATE);
+        let mut hudless_res = valid_hudless.map(|h| describe_texture(&h.texture, HUDLESS_STATE));
         let mut tags = Vec::with_capacity(3);
         tags.push(abi::ResourceTag::new(
             &mut depth,
             abi::BUFFER_DEPTH,
-            abi::VALID_UNTIL_PRESENT,
+            abi::ONLY_VALID_NOW,
             abi::Extent::sized(f.render),
         ));
         tags.push(abi::ResourceTag::new(
             &mut vectors,
             abi::BUFFER_MOTION_VECTORS,
-            abi::VALID_UNTIL_PRESENT,
+            abi::ONLY_VALID_NOW,
             abi::Extent::sized(f.vectors_size),
         ));
         if let Some(ref mut h_res) = hudless_res {
             tags.push(abi::ResourceTag::new(
                 h_res,
                 abi::BUFFER_HUDLESS_COLOR,
-                abi::VALID_UNTIL_PRESENT,
+                abi::ONLY_VALID_NOW,
                 abi::Extent::sized(size),
             ));
         } else if state.had_hudless {
@@ -1010,22 +1121,37 @@ pub(crate) fn before_present(
             tags.push(abi::ResourceTag::new(
                 std::ptr::null_mut(),
                 abi::BUFFER_HUDLESS_COLOR,
-                abi::VALID_UNTIL_PRESENT,
+                abi::ONLY_VALID_NOW,
                 abi::Extent::sized(size),
             ));
         }
-        // SAFETY: tags of live textures of ours in their state of rest;
-        // the lists that wrote them were submitted before this present.
-        let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+        // SAFETY: tags of live layer-owned textures in NON_PIXEL_SHADER_RESOURCE
+        // recorded inline onto the open graphics command list (`ONLY_VALID_NOW`).
+        let code = unsafe {
+            (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, list.as_raw())
+        };
+        if let Some(h) = valid_hudless {
+            transition_resource(
+                list,
+                &h.texture,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
+        }
         if code != 0 {
             once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
             return false;
+        }
+        if !crate::dlssfg::single_input_copy() {
+            needs_order = true;
         }
         if hudless_res.is_some() {
             once!(
                 info,
                 back_buffer = ?size,
-                "Streamline: BUFFER_HUDLESS_COLOR active (UI/minimap/subtitle/overlay exclusion enabled)"
+                lifecycle = "ONLY_VALID_NOW",
+                hudless_state = "NON_PIXEL_SHADER_RESOURCE",
+                "Streamline: BUFFER_HUDLESS_COLOR active (inline GPU snapshot; UI/minimap/subtitle/overlay exclusion enabled)"
             );
         }
         once!(
@@ -1048,9 +1174,9 @@ pub(crate) fn before_present(
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
         let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
-            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-        // SAFETY: null tags.
-        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::ONLY_VALID_NOW, abi::Extent::sized(size)));
+        // SAFETY: null tags on the open graphics command list.
+        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, list.as_raw()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
@@ -1068,27 +1194,20 @@ pub(crate) fn before_present(
         state.carry_reset = false;
         state.last_tagged_at = Some(std::time::Instant::now());
         state.had_hudless = valid_hudless.is_some();
-        if let Some(h) = valid_hudless {
-            state.kept_hudless.push(h);
-            while state.kept_hudless.len() > HUDLESS_KEEP_LIMIT {
-                let old = state.kept_hudless.remove(0);
-                crate::host::retire(old);
-            }
-        }
     } else {
         if state.on {
             state.carry_reset = true;
         }
         state.last_tagged_at = None;
+        state.usual_interval = None;
         state.had_hudless = false;
-        if let Some(h) = valid_hudless {
-            crate::host::retire(h);
-        }
     }
-    switch(functions, state, tagged, wanted, size);
+    switch(functions, state, tagged, wanted, size, mvec_depth, formats);
     if tagged && state.on {
         state.previous_sizes = sizes;
+        state.previous_formats = formats;
     }
+    needs_order
 }
 
 /// Keeps enough prior tagged input textures alive to cover the proxy
@@ -1097,16 +1216,37 @@ fn kept_limit(swapchain_buffers: u32) -> usize {
     (swapchain_buffers as usize).saturating_add(2)
 }
 
-fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2]) {
+fn switch(
+    functions: &Functions,
+    state: &mut State,
+    on: bool,
+    wanted: u32,
+    size: [u32; 2],
+    mvec_depth: [u32; 2],
+    formats: Option<DlssgFormats>,
+) {
     let Some(set_options) = functions.dlssg_set_options else { return };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let on = on && wanted != 0;
+    let resolved_formats = formats
+        .or(state.applied_formats)
+        .unwrap_or_else(|| normalize_dlssg_formats(DXGI_FORMAT(0), DXGI_FORMAT(0), DXGI_FORMAT(0)));
+    let apply_formats = |options: &mut abi::DlssgOptions| {
+        options.num_back_buffers = buffers();
+        options.mvec_depth_width = mvec_depth[0];
+        options.mvec_depth_height = mvec_depth[1];
+        options.color_width = size[0];
+        options.color_height = size[1];
+        options.color_buffer_format = resolved_formats.color;
+        options.mvec_buffer_format = resolved_formats.mvec;
+        options.depth_buffer_format = resolved_formats.depth;
+        options.hud_less_buffer_format = resolved_formats.hudless;
+        options.ui_buffer_format = resolved_formats.ui;
+    };
     if on && state.native_most == 0 {
         crate::mfg::try_unlock_loaded_providers();
         let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
-        options.num_back_buffers = buffers();
-        options.color_width = size[0];
-        options.color_height = size[1];
+        apply_formats(&mut options);
         let mut s = abi::DlssgState::default();
         // SAFETY: a structure to fill, options informing the estimate.
         let code = functions.dlssg_get_state.map_or(-1, |get| unsafe { get(&viewport, &mut s, &options) });
@@ -1126,7 +1266,11 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         }
     }
     let generated = if on { wanted.min(state.most.max(1)) } else { 0 };
-    if on == state.on && generated == state.generated {
+    let options_changed = on
+        && (state.applied_formats != Some(resolved_formats)
+            || state.applied_color != size
+            || state.applied_mvec_depth != mvec_depth);
+    if on == state.on && generated == state.generated && !options_changed {
         return;
     }
     if on {
@@ -1136,9 +1280,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         let mut options = abi::DlssgOptions::new(if enable { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         options.num_frames_to_generate = gen_count.max(1);
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-        options.num_back_buffers = buffers();
-        options.color_width = size[0];
-        options.color_height = size[1];
+        apply_formats(&mut options);
         options.on_error_callback = Some(present_error);
         // SAFETY: filled options for viewport 0, on the presenting thread.
         unsafe { set_options(&viewport, &options) }
@@ -1152,6 +1294,11 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         }
         state.on = on;
         state.generated = generated;
+        if on {
+            state.applied_formats = Some(resolved_formats);
+            state.applied_color = size;
+            state.applied_mvec_depth = mvec_depth;
+        }
         if on && !crate::mfg::gate_patched() {
             crate::mfg::try_unlock_loaded_providers();
             let unlocked = crate::mfg::effective_max_generated(state.native_most.max(1)).clamp(1, 5);
@@ -1187,6 +1334,9 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
             if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
                 state.on = true;
                 state.generated = fallback;
+                state.applied_formats = Some(resolved_formats);
+                state.applied_color = size;
+                state.applied_mvec_depth = mvec_depth;
                 state.most = state.most.min(fallback);
                 state.stepped_down = true;
                 return;
@@ -1245,12 +1395,14 @@ pub(crate) fn resizing() {
         s.on = false;
         s.generated = 0;
         s.previous_sizes = None;
+        s.previous_formats = None;
+        s.applied_formats = None;
+        s.applied_color = [0, 0];
+        s.applied_mvec_depth = [0, 0];
         s.carry_reset = true;
         s.last_tagged_at = None;
+        s.usual_interval = None;
         s.had_hudless = false;
-        for old in s.kept_hudless.drain(..) {
-            crate::host::retire(old);
-        }
         FG_PER.store(1, Relaxed);
     }
 }
@@ -1349,14 +1501,68 @@ mod tests {
     }
 
     #[test]
-    fn should_force_reset_triggers_on_size_change_carry_or_stutter_gap() {
-        assert!(!should_force_reset(false, false, None));
-        assert!(!should_force_reset(false, false, Some(std::time::Duration::from_millis(33))));
-        assert!(!should_force_reset(false, false, Some(std::time::Duration::from_millis(150))));
-        assert!(should_force_reset(true, false, None));
-        assert!(should_force_reset(false, true, None));
-        assert!(should_force_reset(false, false, Some(STUTTER_RESET_GAP)));
-        assert!(should_force_reset(false, false, Some(std::time::Duration::from_millis(500))));
+    fn should_force_reset_triggers_on_size_format_carry_or_hitch() {
+        assert!(!should_force_reset(false, false, false, false));
+        assert!(should_force_reset(true, false, false, false));
+        assert!(should_force_reset(false, true, false, false));
+        assert!(should_force_reset(false, false, true, false));
+        assert!(should_force_reset(false, false, false, true));
+    }
+
+    #[test]
+    fn history_gap_adapts_across_60fps_and_20fps_and_reseeds() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let mut usual = None;
+        assert!(!history_gap(&mut usual, ms(0)));
+        assert_eq!(usual, None);
+        // 60 fps: 3x usual = 48 ms, cap = 100 ms.
+        assert!(!history_gap(&mut usual, ms(16)));
+        assert!(!history_gap(&mut usual, ms(48)));
+        assert_eq!(usual, Some(ms(20)));
+        assert!(history_gap(&mut usual, ms(60) + Duration::from_micros(1)));
+        assert_eq!(usual, None);
+        // 20 fps (`usual = 50 ms >= 34 ms`): cap relaxes to 150 ms so normal heavy frames don't false-reset.
+        assert!(!history_gap(&mut usual, ms(50)));
+        assert_eq!(usual, Some(ms(50)));
+        assert!(!history_gap(&mut usual, ms(120)));
+        assert!(history_gap(&mut usual, ms(151)));
+        assert_eq!(usual, None);
+        // Reseeds cleanly back to 60 fps.
+        assert!(!history_gap(&mut usual, ms(16)));
+        assert_eq!(usual, Some(ms(16)));
+    }
+
+    #[test]
+    fn normalize_dlssg_formats_preserves_typed_sdr_hdr10_scrgb_and_depth_formats() {
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        for (raw, typed) in [
+            (DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM),
+            (DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM),
+            (DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB),
+            (DXGI_FORMAT_R10G10B10A2_TYPELESS, DXGI_FORMAT_R10G10B10A2_UNORM),
+            (DXGI_FORMAT_R16G16B16A16_TYPELESS, DXGI_FORMAT_R16G16B16A16_FLOAT),
+        ] {
+            for color in [raw, typed] {
+                let f = normalize_dlssg_formats(color, DXGI_FORMAT_R16G16_TYPELESS, DXGI_FORMAT_R32_TYPELESS);
+                assert_eq!(f.color, typed.0 as u32);
+                assert_eq!(f.hudless, f.color);
+                assert_eq!(f.ui, DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32);
+                assert_eq!(f.mvec, DXGI_FORMAT_R16G16_FLOAT.0 as u32);
+                assert_eq!(f.depth, DXGI_FORMAT_R32_FLOAT.0 as u32);
+            }
+        }
+        let defaults = normalize_dlssg_formats(DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN);
+        assert_eq!(defaults.color, DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32);
+        assert_eq!(defaults.depth, DXGI_FORMAT_D32_FLOAT.0 as u32);
+        assert_eq!(defaults.mvec, DXGI_FORMAT_R16G16_FLOAT.0 as u32);
+    }
+
+    #[test]
+    fn hudless_uses_shader_resource_state_and_inline_only_valid_now_lifecycle() {
+        assert_eq!(HUDLESS_STATE, INPUT_STATE);
+        assert_eq!(HUDLESS_STATE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 as u32);
+        assert_eq!(abi::ONLY_VALID_NOW, 0);
     }
 
     #[test]

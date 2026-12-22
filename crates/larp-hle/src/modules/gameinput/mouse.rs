@@ -2301,6 +2301,117 @@ fn with_mock_os<R>(f: impl FnOnce(&mut MockOsState) -> R) -> Option<R> {
 }
 
 #[cfg(windows)]
+static DEDICATED_RAW_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" fn raw_mouse_sink_wndproc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, WM_INPUT};
+    if msg == WM_INPUT && mouse_captured() {
+        if let Some((dx, dy)) = os_raw_mouse_delta(lparam) {
+            RAW_DX.fetch_add(dx, Ordering::Relaxed);
+            RAW_DY.fetch_add(dy, Ordering::Relaxed);
+            if dx != 0 || dy != 0 {
+                crate::vehicle::note_mouse_motion();
+            }
+            if !RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed) {
+                crate::mousehook::add_motion(dx, dy);
+            }
+        }
+        return 0;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Spawns a dedicated high-priority message-only window (`HWND_MESSAGE`) using
+/// `RIDEV_INPUTSINK` so 1000 Hz raw mouse packets are drained continuously
+/// independent of the title's frame/message pump.
+#[cfg(windows)]
+fn ensure_dedicated_raw_mouse_thread() -> bool {
+    static STARTED: OnceLock<bool> = OnceLock::new();
+    *STARTED.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+        let spawned = std::thread::Builder::new()
+            .name("whiskey-raw-mouse".into())
+            .spawn(move || {
+                use windows_sys::Win32::Foundation::HWND;
+                use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                };
+                use windows_sys::Win32::UI::Input::{
+                    RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices,
+                };
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG,
+                    RegisterClassW, WNDCLASSW,
+                };
+                unsafe {
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                    let hinstance = GetModuleHandleW(std::ptr::null());
+                    let class_name: Vec<u16> = "WhiskeyRawMouseSink\0".encode_utf16().collect();
+                    let wc = WNDCLASSW {
+                        style: 0,
+                        lpfnWndProc: Some(raw_mouse_sink_wndproc),
+                        cbClsExtra: 0,
+                        cbWndExtra: 0,
+                        hInstance: hinstance,
+                        hIcon: std::ptr::null_mut(),
+                        hCursor: std::ptr::null_mut(),
+                        hbrBackground: std::ptr::null_mut(),
+                        lpszMenuName: std::ptr::null(),
+                        lpszClassName: class_name.as_ptr(),
+                    };
+                    let _ = RegisterClassW(&wc);
+                    let sink: HWND = CreateWindowExW(
+                        0,
+                        class_name.as_ptr(),
+                        class_name.as_ptr(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        HWND_MESSAGE,
+                        std::ptr::null_mut(),
+                        hinstance,
+                        std::ptr::null(),
+                    );
+                    if sink.is_null() {
+                        let _ = tx.send(false);
+                        return;
+                    }
+                    let rid = RAWINPUTDEVICE {
+                        usUsagePage: 0x01, // HID_USAGE_PAGE_GENERIC
+                        usUsage: 0x02,     // HID_USAGE_GENERIC_MOUSE
+                        dwFlags: RIDEV_INPUTSINK,
+                        hwndTarget: sink,
+                    };
+                    if RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+                        let _ = tx.send(false);
+                        return;
+                    }
+                    DEDICATED_RAW_MOUSE_ACTIVE.store(true, Ordering::Release);
+                    let _ = tx.send(true);
+                    tracing::info!("mouse: dedicated high-priority raw-input thread active (RIDEV_INPUTSINK)");
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, sink, 0, 0) > 0 {
+                        DispatchMessageW(&msg);
+                    }
+                }
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
+    })
+}
+
+#[cfg(windows)]
 fn os_register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
     #[cfg(test)]
     if let Some((default_ok, hook)) = with_mock_os(|mock| {
@@ -2308,6 +2419,9 @@ fn os_register_raw_mouse(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
         (mock.register_result, mock.register_hook.clone())
     }) {
         return hook.map_or(default_ok, |f| f(hwnd as usize));
+    }
+    if ensure_dedicated_raw_mouse_thread() {
+        return true;
     }
     use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RegisterRawInputDevices};
     let rid = RAWINPUTDEVICE {
@@ -2957,6 +3071,10 @@ pub fn handle_window_message(
             false
         }
         wm::WM_INPUT => {
+            #[cfg(windows)]
+            if DEDICATED_RAW_MOUSE_ACTIVE.load(Ordering::Relaxed) {
+                return false;
+            }
             if !owns_capture(target) {
                 return false;
             }

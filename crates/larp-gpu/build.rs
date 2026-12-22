@@ -20,7 +20,7 @@ fn read_whiskey_version() -> String {
             }
         }
     }
-    "0.7.5".to_owned()
+    "0.7.6".to_owned()
 }
 
 fn main() {

@@ -1744,6 +1744,13 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             )
         });
     }
+    // Streamed texture repair (#4020): if a higher-resolution mip change arrived
+    // incomplete (missing pieces) while the handle already displays a valid whole
+    // texture, keep showing the complete texture instead of swapping in a broken
+    // or corrupted mip chain.
+    if missing > 0 && r.shown.as_ref().is_some() && r.shown_whole {
+        return;
+    }
     // The levels it holds already, with nothing brought: no change.
     if c.new.0 == c.new.1 && r.shown.as_ref().is_some_and(|(first, ..)| *first == c.first) {
         return;
@@ -2404,7 +2411,9 @@ pub(crate) fn submission() {
     {
         drain_sent(g.get_or_insert_with(Mips::default));
     }
-    let every = if crate::cardmem::figures().is_some_and(|f| f.used > f.budget) {
+    let every = if crate::cardmem::vram_guard_over_budget() {
+        COMPACT_EVERY_PRESSURE
+    } else if crate::cardmem::figures().is_some_and(|f| f.used > f.budget) {
         COMPACT_EVERY_OVER_BUDGET
     } else {
         COMPACT_EVERY
@@ -2482,13 +2491,22 @@ fn compact_soon() {
 const COMPACT_MOST_BYTES: u64 = 12 << 20;
 const COMPACT_MOST_TEXTURES: usize = 12;
 /// The most sparse heaps looked at, and what a heap holds at most to be one
-/// (thousandths of its size).
+/// (thousandths of its size). Under over-budget VRAM pressure when no <= 50%
+/// heaps remain and >= 64-96 MiB of fragmented free space is still stranded,
+/// `compact()` steps up to `SPARSE_MILLI_PRESSURE` (75%, matching `sparse.rs`)
+/// so 51%-75% filled heaps can evacuate into fuller heaps and return blocks.
 const COMPACT_HEAPS: usize = 64;
 const SPARSE_MILLI: u64 = 500;
-/// Submissions between two looks (moderately faster off-thread when VRAM is
-/// already past WDDM budget without starving `MIPS` or thrashing hot textures).
+const SPARSE_MILLI_PRESSURE: u64 = 750;
+/// Minimum stranded free space in `texheap` pools before stepping up to
+/// `SPARSE_MILLI_PRESSURE` while VRAM is over its WDDM budget.
+const SPARSE_PRESSURE_FREE_MIN: u64 = 96 << 20;
+const SPARSE_GUARD_FREE_MIN: u64 = 64 << 20;
+/// Submissions between two looks (faster off-thread when VRAM is past WDDM
+/// budget without starving `MIPS` or thrashing hot textures).
 const COMPACT_EVERY: u64 = 24;
-const COMPACT_EVERY_OVER_BUDGET: u64 = 16;
+const COMPACT_EVERY_OVER_BUDGET: u64 = 12;
+const COMPACT_EVERY_PRESSURE: u64 = 8;
 /// Relocations refused in a look before it ends (no room in fuller heaps).
 const COMPACT_MOST_REFUSED: u32 = 4;
 /// Submissions to cool down a source heap after a `no_room` refusal.
@@ -2548,10 +2566,12 @@ fn compact_look() {
     let over_budget = crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
     let max_textures = if over_budget { COMPACT_MOST_TEXTURES * 3 } else { COMPACT_MOST_TEXTURES };
     let max_bytes = if over_budget { COMPACT_MOST_BYTES * 3 } else { COMPACT_MOST_BYTES };
+    let max_refused = if over_budget { COMPACT_MOST_REFUSED * 3 } else { COMPACT_MOST_REFUSED };
+    let heap_cooldown = if over_budget { COMPACT_HEAP_COOLDOWN / 2 } else { COMPACT_HEAP_COOLDOWN };
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     let mut placed = Vec::new();
     for g in order {
-        if moved >= max_textures || bytes >= max_bytes || refused >= COMPACT_MOST_REFUSED {
+        if moved >= max_textures || bytes >= max_bytes || refused >= max_refused {
             break;
         }
         let heap = g.hosted.heap();
@@ -2564,7 +2584,7 @@ fn compact_look() {
             refused += 1;
             COMPACTED[3].fetch_add(1, Relaxed);
             if heap != 0 {
-                cooled.insert(heap, now.saturating_add(COMPACT_HEAP_COOLDOWN));
+                cooled.insert(heap, now.saturating_add(heap_cooldown));
             }
             continue;
         };
@@ -2650,7 +2670,16 @@ fn compact(m: &mut Mips) -> Option<Vec<Group>> {
     if !crate::texheap::compaction_hysteresis(pooled, taken, crate::texheap::block(), crate::cardmem::over_target()) {
         return None;
     }
-    let (sparse, free) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS)?;
+    let (mut sparse, mut free) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS)?;
+    if sparse.is_empty() || free == 0 {
+        let stranded = pooled.saturating_sub(taken);
+        let guard_over = crate::cardmem::vram_guard_over_budget();
+        let over_budget = guard_over || crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
+        let floor = if guard_over { SPARSE_GUARD_FREE_MIN } else { SPARSE_PRESSURE_FREE_MIN };
+        if over_budget && stranded >= floor {
+            (sparse, free) = crate::texheap::sparse(SPARSE_MILLI_PRESSURE, COMPACT_HEAPS)?;
+        }
+    }
     if sparse.is_empty() || free == 0 {
         return None;
     }

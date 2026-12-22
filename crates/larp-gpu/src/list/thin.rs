@@ -238,6 +238,7 @@ impl Front {
         {
             recording.abandoned.store(true, Release);
         }
+        drop_untranslated_boxes(&self.words);
         self.words.clear();
         self.last_ref = 0;
         let refs = std::mem::take(&mut self.refs);
@@ -687,6 +688,9 @@ impl Recording {
 impl Drop for Recording {
     fn drop(&mut self) {
         let inner = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        for chunk in inner.chunks.iter().chain(inner.kept.iter()) {
+            drop_untranslated_boxes(chunk);
+        }
         give_back(inner.chunks.drain(..).chain(std::mem::take(&mut inner.kept)).collect());
         if inner.back != 0 {
             if !inner.closed {
@@ -1190,6 +1194,30 @@ const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
 // after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
 // its list table leaves those methods unimplemented, so they are not written down).
+/// Hair colour-table copy with source bytes snapshotted on the recording thread (#4932).
+const COPY_TEXTURE_SNAPSHOT: u64 = after(22);
+
+struct HairCopySnapshot(Box<[u8]>);
+
+/// Releases any boxed `UPLOAD` / `COPY_TEXTURE_SNAPSHOT` payloads embedded in an
+/// untranslated word stream when a front list is left or a recording drops early.
+fn drop_untranslated_boxes(stream: &[u64]) {
+    let mut i = 0;
+    while i < stream.len() {
+        let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
+        let args = &stream[i + 1..(i + 1 + len).min(stream.len())];
+        i += 1 + len;
+        if let Some(&ptr) = args.first() && ptr != 0 {
+            if op == UPLOAD {
+                // SAFETY: `allocate_upload` records each owned box once.
+                unsafe { drop(Box::from_raw(ptr as *mut Upload)) };
+            } else if op == COPY_TEXTURE_SNAPSHOT {
+                // SAFETY: `copy_texture_region` records each owned snapshot once.
+                unsafe { drop(Box::from_raw(ptr as *mut HairCopySnapshot)) };
+            }
+        }
+    }
+}
 
 /// Only translation that can be discarded with a fresh, unshared back.
 /// RESET's initial pipeline is just stored. SET_PIPELINE logs first use,
@@ -1538,16 +1566,26 @@ extern "system" fn copy_texture_region(
     }
     let f = front(this);
     // SAFETY: checked non-null; the title passes copy locations.
-    unsafe {
+    let snapshot = unsafe {
         f.retain((*dst).resource);
         f.retain((*src).resource);
-    }
+        super::snapshot_hair_footprint(&*dst, &*src)
+    };
     let boxed = !source_box.is_null();
-    f.put_with(
-        COPY_TEXTURE,
-        &[u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32],
-        &[bytes_of(dst, 1), bytes_of(src, 1), bytes_of(source_box, usize::from(boxed))],
-    );
+    if let Some(bytes) = snapshot {
+        let ptr = Box::into_raw(Box::new(HairCopySnapshot(bytes))) as u64;
+        f.put_with(
+            COPY_TEXTURE_SNAPSHOT,
+            &[ptr, u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32],
+            &[bytes_of(dst, 1), bytes_of(src, 1), bytes_of(source_box, usize::from(boxed))],
+        );
+    } else {
+        f.put_with(
+            COPY_TEXTURE,
+            &[u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32],
+            &[bytes_of(dst, 1), bytes_of(src, 1), bytes_of(source_box, usize::from(boxed))],
+        );
+    }
 }
 #[allow(clippy::too_many_arguments)] // the method's own arguments
 extern "system" fn copy_texture_region_x(
@@ -1592,6 +1630,10 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
             continue;
         }
         if skip && op != CLOSE && op != RESET {
+            if op == COPY_TEXTURE_SNAPSHOT {
+                // SAFETY: `copy_texture_region` records each owned snapshot once.
+                unsafe { drop(Box::from_raw(w[0] as *mut HairCopySnapshot)) };
+            }
             continue;
         }
         if run_plain(op, list, w) {
@@ -1689,6 +1731,22 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                     w[1] as u32,
                     at_or(w, 2 + step),
                     at(w, 2 + 2 * step, boxed),
+                );
+            }
+            COPY_TEXTURE_SNAPSHOT => {
+                // SAFETY: `copy_texture_region` records each owned snapshot once.
+                let snapshot = unsafe { Box::from_raw(w[0] as *mut HairCopySnapshot) };
+                let step = size_of::<CopyLocation>().div_ceil(8);
+                let boxed = (w[2] >> 32) as usize;
+                super::copy_texture_region_snapshot(
+                    list,
+                    at_or(w, 3),
+                    w[1] as u32,
+                    (w[1] >> 32) as u32,
+                    w[2] as u32,
+                    at_or(w, 3 + step),
+                    at(w, 3 + 2 * step, boxed),
+                    Some(&snapshot.0),
                 );
             }
             _ => {}

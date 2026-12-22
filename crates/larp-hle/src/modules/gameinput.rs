@@ -512,10 +512,15 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
         const CHORD_VIEW_MENU: u32 = VIEW | MENU;
         const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
+        // Controller shortcut for First-Person view: X / Square + D-Pad Down.
+        const CHORD_FIRST_PERSON: u32 = X | DOWN;
         if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
             || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
+        }
+        if (pad.buttons & CHORD_FIRST_PERSON) == CHORD_FIRST_PERSON {
+            held |= menu::FIRST_PERSON;
         }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // The left stick as a d-pad.

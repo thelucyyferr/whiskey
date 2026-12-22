@@ -178,10 +178,9 @@ extern "system" fn create_status_array(
         iid = iid_text(iid),
         "dstorage: status array"
     );
-    let entries = (0..capacity).map(|_| AtomicI32::new(S_OK)).collect();
     let array = Instance::create(
         Object::new("dstorage status array", &STATUS_VTABLE),
-        StatusArray { entries },
+        StatusArray::new(capacity as usize, scheduling().barrier_prio),
     );
     put(out, array)
 }
@@ -416,8 +415,98 @@ static FILE_VTABLE: Methods<8> = Methods([
 
 // Status arrays.
 
+/// Age in microseconds a polled status barrier must wait before its lane may
+/// preempt bulk texture reads (`LARP_DSTORAGE_BARRIER_PRIO`).
+const BARRIER_AGE_US: u64 = 50_000;
+/// Maximum remaining unread requests ahead of an aged status barrier for
+/// barrier preemption (keeps large bulk texture queues from stealing VIP slots).
+const BARRIER_TAIL: usize = 32;
+/// Maximum consecutive barrier overrides before yielding one turn to the
+/// normal weighted round-robin winner so non-barrier lanes never starve.
+const MAX_BARRIER_OVERRIDES: u8 = 3;
+/// Maximum consecutive Title-destination (`.ybn` collision, `.ydr` geometry,
+/// vehicles, animations) overrides ahead of bulk texture-mip (`Destination::Buffer`)
+/// lanes before yielding one turn back to normal WRR fairness (`LARP_DSTORAGE_TITLE_PRIO`).
+const MAX_TITLE_OVERRIDES: u8 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scheduling {
+    barrier_prio: bool,
+    land_protect: bool,
+    title_prio: bool,
+}
+
+fn storage_default_on(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    })
+}
+
+fn storage_default_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+    })
+}
+
+impl Scheduling {
+    fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            barrier_prio: storage_default_on(get("LARP_DSTORAGE_BARRIER_PRIO").as_deref()),
+            land_protect: storage_default_off(get("LARP_DSTORAGE_LAND_PROTECT").as_deref()),
+            title_prio: storage_default_on(get("LARP_DSTORAGE_TITLE_PRIO").as_deref()),
+        }
+    }
+}
+
+fn scheduling() -> &'static Scheduling {
+    static POLICY: OnceLock<Scheduling> = OnceLock::new();
+    POLICY.get_or_init(|| Scheduling::from_env(|key| std::env::var(key).ok()))
+}
+
+/// Non-zero monotonic timestamp in microseconds since first call.
+fn mono_us() -> u64 {
+    static ORIGIN: OnceLock<std::time::Instant> = OnceLock::new();
+    let origin = *ORIGIN.get_or_init(std::time::Instant::now);
+    (origin.elapsed().as_micros() as u64).max(1)
+}
+
 struct StatusArray {
     entries: Box<[AtomicI32]>,
+    first_poll_us: Box<[AtomicU64]>,
+    barrier_prio: bool,
+}
+
+impl StatusArray {
+    fn new(capacity: usize, barrier_prio: bool) -> Self {
+        Self {
+            entries: (0..capacity).map(|_| AtomicI32::new(S_OK)).collect(),
+            first_poll_us: (0..capacity).map(|_| AtomicU64::new(0)).collect(),
+            barrier_prio,
+        }
+    }
+
+    fn note_pending_poll(&self, index: usize, now_us: u64) {
+        if !self.barrier_prio {
+            return;
+        }
+        if let Some(slot) = self.first_poll_us.get(index)
+            && slot.load(Ordering::Relaxed) == 0
+        {
+            let _ = slot.compare_exchange(0, now_us.max(1), Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
+    fn clear_poll(&self, index: usize) {
+        if let Some(slot) = self.first_poll_us.get(index) {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn first_poll(&self, index: usize) -> u64 {
+        self.first_poll_us
+            .get(index)
+            .map_or(0, |s| s.load(Ordering::Relaxed))
+    }
 }
 
 type Array = *mut Instance<StatusArray>;
@@ -426,10 +515,15 @@ type Array = *mut Instance<StatusArray>;
 /// failure, or success.
 extern "system" fn status_result(this: Array, index: u32) -> HRESULT {
     // SAFETY: an array we created and the title still holds.
-    let entries = &unsafe { &*this }.state.entries;
-    entries
+    let state = &unsafe { &*this }.state;
+    let res = state
+        .entries
         .get(index as usize)
-        .map_or(E_INVALIDARG, |e| e.load(Ordering::Acquire))
+        .map_or(E_INVALIDARG, |e| e.load(Ordering::Acquire));
+    if res == E_PENDING {
+        state.note_pending_poll(index as usize, mono_us());
+    }
+    res
 }
 
 /// The title polls this (entry 0, a `Sleep(1)` loop) and never
@@ -505,6 +599,17 @@ struct Lanes {
     clock: [u64; 4],
     now: u64,
     lane_now: [u64; 4],
+    /// DirectStorage status-barrier preemption policy and fairness counter.
+    barrier_prio: bool,
+    barrier_overrides: u8,
+    /// Title-first scheduling: prioritizes non-mip `Destination::Title` reads
+    /// (collision `.ybn`, geometry `.ydr`, vehicles, animations) over bulk
+    /// texture-mip `Destination::Buffer` floods with 3:1 fairness, and reserves
+    /// 1 worker slot so texture detiling can never block all workers.
+    title_prio: bool,
+    title_overrides: u8,
+    running_buffers: usize,
+    max_buffer_workers: usize,
 }
 
 /// A queue's requests in the scheduler.
@@ -541,6 +646,12 @@ struct Job {
     into: Option<Destination>,
     staging: u64,
     queued: Stamp,
+    /// True when preempted via an aged polled status barrier (map/collision
+    /// chunk waiting on completion).
+    urgent: bool,
+    /// True when this job targets a streamed texture-mip `Destination::Buffer`
+    /// (counted against `Lanes::running_buffers`).
+    is_buffer: bool,
 }
 
 // SAFETY: as for `Lane`.
@@ -610,6 +721,12 @@ fn scheduler() -> Option<&'static Scheduler> {
                     clock: [0; 4],
                     now: 0,
                     lane_now: [0; 4],
+                    barrier_prio: scheduling().barrier_prio,
+                    barrier_overrides: 0,
+                    title_prio: scheduling().title_prio,
+                    title_overrides: 0,
+                    running_buffers: 0,
+                    max_buffer_workers: 0,
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -642,6 +759,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
+        if scheduling().title_prio && started >= 3 {
+            scheduler.lock().max_buffer_workers = started - 1;
+        }
         tracing::debug!(workers = started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
@@ -674,20 +794,29 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
-/// A worker: runs the next read of the most deserving queue.
-/// Runs across all process cores at `THREAD_PRIORITY_BELOW_NORMAL` instead of
-/// hard-pinning to E-cores so fast driving/streaming bursts can use idle P-core
-/// capacity (avoiding low-poly streaming stalls) while still yielding immediately
-/// to `NORMAL`/`ABOVE_NORMAL` title threads and `HIGHEST` audio workers.
-fn work(scheduler: &'static Scheduler) {
-    #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
+#[cfg(windows)]
+fn set_current_thread_priority(priority: i32) {
+    // SAFETY: pseudo-handle is valid for the current thread.
     unsafe {
         windows_sys::Win32::System::Threading::SetThreadPriority(
             windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+            priority,
         );
     }
+}
+
+/// A worker: runs the next read of the most deserving queue.
+/// Stays at `THREAD_PRIORITY_BELOW_NORMAL` by default so background workers
+/// sharing E-cores (`dstorage`, `mip`, `reaper`, `pipeline`) never starve one
+/// another or preempt title/audio threads. Pure queue-order preemption
+/// (`LARP_DSTORAGE_BARRIER_PRIO`) still prioritizes aged polled status barriers
+/// without changing OS thread priorities. Opt-in `LARP_DSTORAGE_LAND_PROTECT=1`
+/// elevates urgent barrier jobs only to `THREAD_PRIORITY_NORMAL` (never
+/// `ABOVE_NORMAL`).
+fn work(scheduler: &'static Scheduler) {
+    #[cfg(windows)]
+    set_current_thread_priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+    let land_protect = scheduling().land_protect;
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
@@ -695,6 +824,13 @@ fn work(scheduler: &'static Scheduler) {
             continue;
         };
         drop(lanes);
+        #[cfg(windows)]
+        let boosted = if job.urgent && land_protect {
+            set_current_thread_priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL);
+            true
+        } else {
+            false
+        };
         stats::started(job.queued);
         let result = execute(&job.request, job.into.as_ref());
         // Release source staging budget before synchronous mip landing so another
@@ -715,6 +851,10 @@ fn work(scheduler: &'static Scheduler) {
         if let Some(into) = job.into.take() {
             larp_gpu::mips::landed(into, result.is_ok());
         }
+        #[cfg(windows)]
+        if boosted {
+            set_current_thread_priority(windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+        }
         stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
@@ -726,14 +866,89 @@ fn work(scheduler: &'static Scheduler) {
 }
 
 impl Lanes {
+    fn can_start_dest(&self, into: &Option<Destination>) -> bool {
+        !(matches!(into, Some(Destination::Buffer(_)))
+            && self.max_buffer_workers > 0
+            && self.running_buffers >= self.max_buffer_workers)
+    }
+
+    /// Picks a lane whose front status barrier has been actively polled by the
+    /// title for `>= BARRIER_AGE_US` (`50 ms`) with a bounded unread tail
+    /// (`<= BARRIER_TAIL`) and a fitting front read, returning the oldest-polled
+    /// candidate so urgent map/collision loads preempt bulk distant textures.
+    fn aged_barrier_lane(&self, now_us: u64) -> Option<u64> {
+        if !self.barrier_prio || self.barrier_overrides >= MAX_BARRIER_OVERRIDES {
+            return None;
+        }
+        let staged = self.staged;
+        let staging = self.staging;
+        let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
+        self.lanes
+            .iter()
+            .filter_map(|(&id, l)| {
+                let &(status_seq, ref status) = l.statuses.front()?;
+                let first_poll = status.first_poll();
+                if first_poll == 0 || now_us.saturating_sub(first_poll) < BARRIER_AGE_US {
+                    return None;
+                }
+                let (front_seq, front_req, _, front_into) = l.reads.front()?;
+                if *front_seq >= status_seq
+                    || !fits(staging_bytes(front_req))
+                    || !self.can_start_dest(front_into)
+                {
+                    return None;
+                }
+                let remaining = l.reads.iter().take_while(|(seq, ..)| *seq < status_seq).count();
+                (remaining <= BARRIER_TAIL).then_some(((first_poll, *front_seq), id))
+            })
+            .min_by_key(|&(k, _)| k)
+            .map(|(_, id)| id)
+    }
+
+    /// Picks the best-WRR fitting lane whose front read is a non-mip
+    /// `Destination::Title` (`.ybn` collision, `.ydr` geometry, vehicles,
+    /// animations) when texture-mip `Destination::Buffer` lanes are competing,
+    /// up to `MAX_TITLE_OVERRIDES` (3:1 fairness) so speeding collision/LOD
+    /// streaming is never stuck behind a flood of texture-mip re-uploads.
+    fn title_priority_lane(&self) -> Option<u64> {
+        if !self.title_prio || self.title_overrides >= MAX_TITLE_OVERRIDES {
+            return None;
+        }
+        let has_buffer_waiting = self.lanes.values().any(|l| {
+            l.reads
+                .front()
+                .is_some_and(|(_, _, _, into)| matches!(into, Some(Destination::Buffer(_))))
+        });
+        if !has_buffer_waiting {
+            return None;
+        }
+        let clock = self.clock;
+        let staged = self.staged;
+        let staging = self.staging;
+        let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
+        let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
+        self.lanes
+            .iter()
+            .filter_map(|(&id, l)| {
+                let (seq, req, _, into) = l.reads.front()?;
+                (matches!(into, Some(Destination::Title)) && fits(staging_bytes(req)))
+                    .then_some((key(l, *seq), id))
+            })
+            .min_by_key(|&(k, _)| k)
+            .map(|(_, id)| id)
+    }
+
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
-    /// has room for it (or nothing else holds any). If the winning lane's
-    /// front request exceeds remaining staging, allows up to `MAX_HOL_BYPASS`
-    /// smaller front requests from other lanes to bypass, then pauses bypasses
-    /// until in-flight staging drains enough for the blocked winner (or
-    /// `staged == 0` for oversized requests).
+    /// has room for it (or nothing else holds any). If an aged polled status
+    /// barrier is waiting (`LARP_DSTORAGE_BARRIER_PRIO`), lets up to
+    /// `MAX_BARRIER_OVERRIDES` barrier reads preempt bulk queues before
+    /// yielding one turn back to weighted round-robin fairness.
     fn start(&mut self) -> Option<Job> {
+        self.start_at(mono_us())
+    }
+
+    fn start_at(&mut self, now_us: u64) -> Option<Job> {
         if let Some(blocked) = self.blocked {
             let still_front = self
                 .lanes
@@ -745,67 +960,95 @@ impl Lanes {
             }
         }
 
-        let clock = self.clock;
-        let staged = self.staged;
-        let staging = self.staging;
-        let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
-        let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
-
-        let (_, winner_id, winner_seq, winner_staging) = self
-            .lanes
-            .iter()
-            .filter_map(|(&id, l)| {
-                let (seq, req, _, _) = l.reads.front()?;
-                Some((key(l, *seq), id, *seq, staging_bytes(req)))
-            })
-            .min_by_key(|&(k, _, _, _)| k)?;
-
-        let id = if fits(winner_staging) {
-            if self.blocked.is_some_and(|b| b.seq == winner_seq) {
-                self.blocked = None;
-            }
-            winner_id
+        let (id, urgent) = if let Some(barrier_id) = self.aged_barrier_lane(now_us) {
+            self.barrier_overrides = self.barrier_overrides.saturating_add(1);
+            (barrier_id, true)
+        } else if let Some(title_id) = self.title_priority_lane() {
+            self.barrier_overrides = 0;
+            self.title_overrides = self.title_overrides.saturating_add(1);
+            (title_id, false)
         } else {
-            // Preserve accumulated bypasses if another blocked leader takes
-            // over while `staged > 0` so alternating leaders cannot starve.
-            let bypasses = self.blocked.map_or(0, |b| b.bypasses);
-            if self.blocked.is_none_or(|b| b.seq != winner_seq) {
-                self.blocked = Some(BlockedWinner {
-                    lane: winner_id,
-                    seq: winner_seq,
-                    bypasses,
-                });
-            }
-            if bypasses >= MAX_HOL_BYPASS {
-                self.starved = true;
-                stats::refused();
-                return None;
-            }
-            let Some(bypass_id) = self
+            let clock = self.clock;
+            let staged = self.staged;
+            let staging = self.staging;
+            let key = |l: &Lane, seq: u64| (clock[l.class], l.class, l.clock, seq);
+            let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
+            let mut skipped_by_buffer_cap = false;
+
+            let Some((_, winner_id, winner_seq, winner_staging)) = self
                 .lanes
                 .iter()
                 .filter_map(|(&id, l)| {
-                    let (seq, req, _, _) = l.reads.front()?;
-                    fits(staging_bytes(req)).then_some((key(l, *seq), id))
+                    let (seq, req, _, into) = l.reads.front()?;
+                    if !self.can_start_dest(into) {
+                        skipped_by_buffer_cap = true;
+                        return None;
+                    }
+                    Some((key(l, *seq), id, *seq, staging_bytes(req)))
                 })
-                .min_by_key(|&(k, _)| k)
-                .map(|(_, id)| id)
+                .min_by_key(|&(k, _, _, _)| k)
             else {
-                self.starved = true;
-                stats::refused();
+                if skipped_by_buffer_cap {
+                    self.starved = true;
+                }
                 return None;
             };
-            if let Some(blocked) = &mut self.blocked {
-                blocked.bypasses += 1;
-            }
-            bypass_id
+
+            let picked = if fits(winner_staging) {
+                if self.blocked.is_some_and(|b| b.seq == winner_seq) {
+                    self.blocked = None;
+                }
+                winner_id
+            } else {
+                // Preserve accumulated bypasses if another blocked leader takes
+                // over while `staged > 0` so alternating leaders cannot starve.
+                let bypasses = self.blocked.map_or(0, |b| b.bypasses);
+                if self.blocked.is_none_or(|b| b.seq != winner_seq) {
+                    self.blocked = Some(BlockedWinner {
+                        lane: winner_id,
+                        seq: winner_seq,
+                        bypasses,
+                    });
+                }
+                if bypasses >= MAX_HOL_BYPASS {
+                    self.starved = true;
+                    stats::refused();
+                    return None;
+                }
+                let Some(bypass_id) = self
+                    .lanes
+                    .iter()
+                    .filter_map(|(&id, l)| {
+                        let (seq, req, _, into) = l.reads.front()?;
+                        (self.can_start_dest(into) && fits(staging_bytes(req)))
+                            .then_some((key(l, *seq), id))
+                    })
+                    .min_by_key(|&(k, _)| k)
+                    .map(|(_, id)| id)
+                else {
+                    self.starved = true;
+                    stats::refused();
+                    return None;
+                };
+                if let Some(blocked) = &mut self.blocked {
+                    blocked.bypasses += 1;
+                }
+                bypass_id
+            };
+            self.barrier_overrides = 0;
+            self.title_overrides = 0;
+            (picked, false)
         };
         let lane = self.lanes.get_mut(&id)?;
         let class = lane.class;
         let (seq, request, queued, into) = lane.reads.pop_front()?;
+        let is_buffer = matches!(into, Some(Destination::Buffer(_)));
         let staging = staging_bytes(&request);
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
+        if is_buffer {
+            self.running_buffers += 1;
+        }
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
         self.now = self.clock[class];
         self.clock[class] += size * COST[class];
@@ -818,6 +1061,8 @@ impl Lanes {
             into,
             staging,
             queued,
+            urgent,
+            is_buffer,
         })
     }
 
@@ -827,6 +1072,9 @@ impl Lanes {
 
     fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) {
         self.staged -= job.staging;
+        if job.is_buffer {
+            self.running_buffers = self.running_buffers.saturating_sub(1);
+        }
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             if let Some(dest) = lane.running.remove(&job.seq) { self.destinations.remove(dest); }
             if let Err(hr) = result {
@@ -908,6 +1156,7 @@ impl Lane {
             let first = std::mem::replace(&mut self.failures, later)
                 .into_values()
                 .next();
+            status.clear_poll();
             status
                 .entry()
                 .store(first.unwrap_or(S_OK), Ordering::Release);
@@ -1063,6 +1312,16 @@ impl Status {
     fn entry(&self) -> &AtomicI32 {
         // SAFETY: we hold a reference; the index was checked when enqueued.
         &unsafe { &*self.array }.state.entries[self.index as usize]
+    }
+
+    fn first_poll(&self) -> u64 {
+        // SAFETY: we hold a reference; the index was checked when enqueued.
+        unsafe { &*self.array }.state.first_poll(self.index as usize)
+    }
+
+    fn clear_poll(&self) {
+        // SAFETY: we hold a reference; the index was checked when enqueued.
+        unsafe { &*self.array }.state.clear_poll(self.index as usize)
     }
 }
 
@@ -1866,7 +2125,158 @@ mod queue_tests {
             clock: [0; 4],
             now: 0,
             lane_now: [0; 4],
+            barrier_prio: false,
+            barrier_overrides: 0,
+            title_prio: false,
+            title_overrides: 0,
+            running_buffers: 0,
+            max_buffer_workers: 0,
         }
+    }
+
+    #[test]
+    fn barrier_priority_and_land_protection_default_on_with_opt_outs() {
+        let def = Scheduling::from_env(|_| None);
+        assert!(def.barrier_prio);
+        assert!(!def.land_protect);
+        assert!(def.title_prio);
+        let toggled = Scheduling::from_env(|k| match k {
+            "LARP_DSTORAGE_BARRIER_PRIO" => Some("0".to_owned()),
+            "LARP_DSTORAGE_LAND_PROTECT" => Some("1".to_owned()),
+            "LARP_DSTORAGE_TITLE_PRIO" => Some("0".to_owned()),
+            _ => None,
+        });
+        assert!(!toggled.barrier_prio);
+        assert!(toggled.land_protect);
+        assert!(!toggled.title_prio);
+    }
+
+    #[test]
+    fn title_first_preempts_texture_buffer_flood_with_fairness_and_reserves_slot() {
+        let _one = mip_buffers();
+        let mut lanes = test_lanes(64 << 20);
+        lanes.title_prio = true;
+        lanes.max_buffer_workers = 1;
+        // Lane 0: realtime texture-mip flood (priority 2 -> class 3, COST = 1, Destination::Buffer).
+        let mut tex = Lane::new(2, 32);
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let (h, ptr) = mip_handle_with_buffer(64);
+            handles.push(h);
+            tex.unsubmitted.push(Command::Read(
+                test_req(64, 0),
+                Some(larp_gpu::mips::destination(ptr as usize, 64)),
+            ));
+        }
+        lanes.lanes.insert(0, tex);
+        lanes.submit(0);
+
+        // Lane 1: normal-priority collision/geometry lane (priority 0 -> class 1, Destination::Title).
+        let mut world = Lane::new(0, 32);
+        for _ in 0..5 {
+            world.unsubmitted.push(Command::Read(test_req(1024, 0), Some(Destination::Title)));
+        }
+        lanes.lanes.insert(1, world);
+        lanes.submit(1);
+        lanes.clock[1] = 100_000;
+
+        // First MAX_TITLE_OVERRIDES (3) jobs come from Title lane 1 ahead of realtime Buffer lane 0.
+        for _ in 0..MAX_TITLE_OVERRIDES {
+            let j = lanes.start_at(1_000).expect("title job");
+            assert_eq!(j.lane, 1);
+            assert!(!j.is_buffer);
+            lanes.finish(&j, Ok(()));
+        }
+        // 4th turn yields to normal WRR (Buffer lane 0) so textures never starve.
+        let tex_job = lanes.start_at(1_000).expect("fairness buffer job");
+        assert_eq!(tex_job.lane, 0);
+        assert!(tex_job.is_buffer);
+        assert_eq!(lanes.running_buffers, 1);
+
+        // While Buffer cap (1) is saturated, Title jobs still start immediately without waiting.
+        let title_while_capped = lanes.start_at(1_000).expect("reserved title slot");
+        assert_eq!(title_while_capped.lane, 1);
+        lanes.finish(&title_while_capped, Ok(()));
+        let last_title = lanes.start_at(1_000).expect("last title job");
+        assert_eq!(last_title.lane, 1);
+        lanes.finish(&last_title, Ok(()));
+
+        // Now only Buffer jobs remain, and running_buffers == max_buffer_workers (1): blocked until finish.
+        assert!(lanes.start_at(1_000).is_none());
+        assert!(lanes.starved);
+        lanes.finish(&tex_job, Ok(()));
+        assert_eq!(lanes.running_buffers, 0);
+        let next_tex = lanes.start_at(1_000).expect("buffer resumes after finish");
+        assert_eq!(next_tex.lane, 0);
+        lanes.finish(&next_tex, Ok(()));
+
+        // Clean up remaining mip handles.
+        while let Some(j) = lanes.start_at(1_000) {
+            lanes.finish(&j, Ok(()));
+        }
+        for h in handles {
+            larp_gpu::mips::release(h);
+        }
+    }
+
+    #[test]
+    fn barrier_priority_promotes_aged_polled_lane_and_caps_overrides() {
+        let mut lanes = test_lanes(64 << 20);
+        lanes.barrier_prio = true;
+        // Lane 0: realtime bulk queue (priority 2 -> class 3, COST = 1).
+        let mut bulk = Lane::new(2, 32);
+        for _ in 0..8 {
+            bulk.unsubmitted.push(Command::Read(test_req(1024, 0), None));
+        }
+        lanes.lanes.insert(0, bulk);
+        lanes.submit(0);
+
+        // Lane 1: normal-priority map/collision lane (priority 0 -> class 1, COST = 100)
+        // behind a realtime bulk stream (`clock[1] > clock[3]`), with a polled status barrier.
+        let status_arr = Instance::create(
+            Object::new("test status array", &STATUS_VTABLE),
+            StatusArray::new(1, true),
+        ) as *mut Instance<StatusArray>;
+        // SAFETY: test owns `status_arr` until released below.
+        unsafe { &*status_arr }.state.entries[0].store(E_PENDING, Ordering::Release);
+        unsafe { &*status_arr }.state.note_pending_poll(0, 1_000);
+        let mut map = Lane::new(0, 32);
+        for _ in 0..5 {
+            map.unsubmitted.push(Command::Read(test_req(1024, 0), None));
+        }
+        add_ref_instance(status_arr);
+        map.unsubmitted.push(Command::Status(Status {
+            array: status_arr,
+            index: 0,
+            submitted: Stamp::now(),
+        }));
+        lanes.lanes.insert(1, map);
+        lanes.submit(1);
+        lanes.clock[1] = 100_000;
+
+        // Before 50 ms threshold: normal realtime lane 0 wins.
+        let j0 = lanes.start_at(1_000 + BARRIER_AGE_US - 1).expect("job");
+        assert_eq!(j0.lane, 0);
+        assert!(!j0.urgent);
+        lanes.finish(&j0, Ok(()));
+
+        // After >= 50 ms poll age: up to MAX_BARRIER_OVERRIDES (3) urgent jobs preempt lane 0,
+        // then the 4th turn yields back to normal WRR (lane 0) and resets the fairness counter.
+        let aged = 1_000 + BARRIER_AGE_US;
+        for _ in 0..MAX_BARRIER_OVERRIDES {
+            let j = lanes.start_at(aged).expect("urgent barrier job");
+            assert_eq!(j.lane, 1);
+            assert!(j.urgent);
+            lanes.finish(&j, Ok(()));
+        }
+        let fair = lanes.start_at(aged).expect("fairness yield job");
+        assert_eq!(fair.lane, 0);
+        assert!(!fair.urgent);
+        lanes.finish(&fair, Ok(()));
+
+        // Cleanup pending status references cleanly (`Status::drop` releases its ref).
+        lanes.lanes.clear();
+        release(status_arr);
     }
 
     fn test_req(source_size: u32, options: u64) -> Request {

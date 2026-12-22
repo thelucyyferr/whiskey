@@ -50,7 +50,7 @@ const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 81] = [
+const RUNTIME_ONLY: [&str; 94] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
@@ -105,6 +105,9 @@ const RUNTIME_ONLY: [&str; 81] = [
     "LARP_UPSCALER",
     "LARP_UPSCALER_SCALE",
     "LARP_DLSS_PRESET",
+    "LARP_XESS_PATH",
+    "LARP_XESS_FG",
+    "LARP_XESS_JITTER",
     "LARP_SHARPENING",
     "LARP_DISPLAY_MODE",
     "LARP_BORDERLESS_EXACT",
@@ -136,6 +139,16 @@ const RUNTIME_ONLY: [&str; 81] = [
     "LARP_COPY_SLAB_REUSE",
     "LARP_FLIP_REBASE",
     "LARP_FRAME_CATCH_UP",
+    "LARP_COLOR_FILTER",
+    "LARP_RT_ORDER_POSITION_COPIES",
+    "LARP_RT_MAX_BATCH",
+    "LARP_DSTORAGE_BARRIER_PRIO",
+    "LARP_DSTORAGE_LAND_PROTECT",
+    "LARP_DSTORAGE_TITLE_PRIO",
+    "LARP_SL_UI_RECOMP",
+    "LARP_FG_CAMERA",
+    "LARP_FIRST_PERSON_FOV",
+    "LARP_TRACE_FOV",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];

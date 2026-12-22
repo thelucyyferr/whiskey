@@ -19,8 +19,8 @@
 //! prologue matches that build's bytes.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::LazyLock;
 use std::time::Instant;
 
 use larp_loader::callhook::{self, Regs};
@@ -60,13 +60,54 @@ static AFTER: AtomicUsize = AtomicUsize::new(0);
 /// walking the HUD table on the camera thread.
 static RADIAL_WHEEL_CACHED: AtomicBool = AtomicBool::new(false);
 static RADIAL_WHEEL_CACHED_US: AtomicU64 = AtomicU64::new(0);
-/// Mouse counts not yet given to the camera.
-static CAM_DX: AtomicI32 = AtomicI32::new(0);
-static CAM_DY: AtomicI32 = AtomicI32::new(0);
+/// Lock-free packed `(dx: i32, dy: i32)` pair in a single `AtomicU64` so raw
+/// mouse accumulation and camera consumption never observe split X/Y reads.
+struct AtomicPair(AtomicU64);
+
+impl AtomicPair {
+    const fn new(dx: i32, dy: i32) -> Self {
+        Self(AtomicU64::new(Self::pack(dx, dy)))
+    }
+
+    const fn pack(dx: i32, dy: i32) -> u64 {
+        (dx as u32 as u64) | ((dy as u32 as u64) << 32)
+    }
+
+    const fn unpack(word: u64) -> (i32, i32) {
+        (word as u32 as i32, (word >> 32) as u32 as i32)
+    }
+
+    fn fetch_add(&self, dx: i32, dy: i32) {
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let _ = self.0.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |cur| {
+            let (cx, cy) = Self::unpack(cur);
+            Some(Self::pack(cx.saturating_add(dx), cy.saturating_add(dy)))
+        });
+    }
+
+    fn swap_zero(&self) -> (i32, i32) {
+        Self::unpack(self.0.swap(0, Ordering::AcqRel))
+    }
+
+    fn load(&self) -> (i32, i32) {
+        Self::unpack(self.0.load(Ordering::Acquire))
+    }
+
+    fn store(&self, dx: i32, dy: i32) {
+        self.0.store(Self::pack(dx, dy), Ordering::Release);
+    }
+}
+
+/// Mouse counts not yet given to the camera (lock-free packed `dx, dy`).
+static CAM_DELTA: AtomicPair = AtomicPair::new(0, 0);
 /// When the title last asked for the camera (µs since [`START`]; 0: never).
 static LAST_LOOK_US: AtomicU64 = AtomicU64::new(0);
-/// `(block, when, dx, dy)` of the last hand-out, for the second camera.
-static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
+/// Lock-free latch of the last hand-out `(block, when, dx, dy)` for the second camera.
+static LATCH_BLOCK: AtomicUsize = AtomicUsize::new(0);
+static LATCH_US: AtomicU64 = AtomicU64::new(0);
+static LATCH_DELTA: AtomicPair = AtomicPair::new(0, 0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn parse_direct_camera(value: Option<&str>) -> bool {
@@ -174,16 +215,14 @@ fn cached_radial_wheel_active() -> bool {
 /// Raw mouse motion (counts), from `WM_INPUT` while the mouse is captured.
 pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
-        CAM_DX.fetch_add(dx, Ordering::Relaxed);
-        CAM_DY.fetch_add(dy, Ordering::Relaxed);
+        CAM_DELTA.fetch_add(dx, dy);
     }
     larp_gpu::framewarp::record_mouse_counts(dx, dy);
 }
 
 /// Drops motion not yet given to the camera (the mouse was let go).
 pub fn clear_motion() {
-    CAM_DX.store(0, Ordering::Relaxed);
-    CAM_DY.store(0, Ordering::Relaxed);
+    CAM_DELTA.store(0, 0);
     larp_gpu::framewarp::discard_mouse();
 }
 
@@ -204,13 +243,12 @@ pub fn camera_live() -> bool {
 fn take_motion(block: usize) -> (i32, i32) {
     let now = now_us();
     let last = LAST_LOOK_US.swap(now, Ordering::Relaxed);
-    let mut latch = BLEND_LATCH.lock().unwrap_or_else(|e| e.into_inner());
-    let (last_block, last_us, last_dx, last_dy) = *latch;
+    let last_block = LATCH_BLOCK.load(Ordering::Acquire);
+    let last_us = LATCH_US.load(Ordering::Acquire);
     if block != last_block && last_block != 0 && now.saturating_sub(last_us) < BLEND_US {
-        return (last_dx, last_dy);
+        return LATCH_DELTA.load();
     }
-    let dx = CAM_DX.swap(0, Ordering::AcqRel);
-    let dy = CAM_DY.swap(0, Ordering::AcqRel);
+    let (dx, dy) = CAM_DELTA.swap_zero();
     let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US {
         larp_gpu::framewarp::discard_mouse();
         (0, 0)
@@ -218,7 +256,9 @@ fn take_motion(block: usize) -> (i32, i32) {
         larp_gpu::framewarp::mark_input_consumed([1.0, 1.0]);
         (dx, dy)
     };
-    *latch = (block, now, dx, dy);
+    LATCH_DELTA.store(dx, dy);
+    LATCH_US.store(now, Ordering::Release);
+    LATCH_BLOCK.store(block, Ordering::Release);
     (dx, dy)
 }
 
@@ -439,7 +479,17 @@ pub unsafe fn install(base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{HudMenuState, parse_direct_camera, resolve_hud_state};
+    use super::{AtomicPair, HudMenuState, parse_direct_camera, resolve_hud_state};
+
+    #[test]
+    fn atomic_pair_packs_signed_deltas_and_swaps_cleanly() {
+        let pair = AtomicPair::new(0, 0);
+        pair.fetch_add(-17, 42);
+        pair.fetch_add(7, -100);
+        assert_eq!(pair.load(), (-10, -58));
+        assert_eq!(pair.swap_zero(), (-10, -58));
+        assert_eq!(pair.load(), (0, 0));
+    }
 
     #[test]
     fn direct_camera_defaults_on_with_stick_opt_out() {

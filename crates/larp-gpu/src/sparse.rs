@@ -82,6 +82,10 @@ const IDLE_TINY_CARD_US: u64 = 1_000_000;
 /// The same while the card's use is past its target/budget (`crate::cardmem`):
 /// 0.5 s spares short-lived chunks and avoids 250 ms WDDM UpdateTileMappings churn.
 const IDLE_TIGHT_US: u64 = 500_000;
+/// Faster idle reclaim (250 ms) on `< 7 GiB` cards with `LARP_STREAMLINE_VRAM_GUARD=1`
+/// once local VRAM actually exceeds raw WDDM budget, reclaiming idle chunks
+/// before WDDM starts paging over PCIe.
+const IDLE_GUARD_OVER_US: u64 = 250_000;
 /// Faster idle reclaim strictly during cutscene/camera cuts when a `< 7 GiB`
 /// card is already over WDDM budget, so geometry from prior `>300m` shots
 /// releases before consecutive cuts stack into a VRAM spill.
@@ -556,8 +560,11 @@ pub(crate) fn send(host: &crate::host::Host) {
         || cutscene_cut
         || figs.is_some_and(|f| is_tight(f.used, f.target()) || f.used > f.budget);
     let dedicated = host.adapter_memory();
+    let guard_over = crate::cardmem::vram_guard_over_budget();
     let idle_for = if cutscene_cut && over_budget && dedicated != 0 && dedicated < TINY_CARD {
         IDLE_CUTSCENE_OVER_US
+    } else if guard_over {
+        IDLE_GUARD_OVER_US
     } else {
         idle_us_for(tight, dedicated)
     };
@@ -650,11 +657,15 @@ pub(crate) fn send(host: &crate::host::Host) {
 /// Halved from 16 MiB to 8 MiB to keep per-frame copy stalls tiny.
 const MOVE_MOST: u64 = 8 << 20;
 /// Schmitt-trigger hysteresis thresholds for movable geometry chunk compaction:
-/// enter once free slack reaches >= 64 MiB and >= 8.3% (`1/12`), keep
-/// compacting until slack drops below 32 MiB; move out of heaps at most 75%
-/// taken so sparse geometry tile heaps empty decisively without thrashing.
+/// enter once free slack reaches >= 64 MiB globally (no 8.3% ratio gate, so
+/// large ~1 GB geometry pools do not strand 70-95 MiB of dead space) or >= 32 MiB
+/// when the 6 GB VRAM guard is over WDDM budget; keep compacting until slack
+/// drops below 32 MiB globally (or 16 MiB under the 6 GB over-budget guard).
+/// Move out of heaps at most 75% taken so sparse geometry tile heaps empty
+/// decisively without thrashing.
 const MOVE_SLACK: u64 = 64 << 20;
 const MOVE_SLACK_STOP: u64 = 32 << 20;
+const MOVE_SLACK_STOP_GUARD: u64 = 16 << 20;
 const MOVE_SPARSE_MILLI: u64 = 750;
 /// Submissions between two looks for chunks to move.
 const MOVE_EVERY: u64 = 4;
@@ -678,12 +689,23 @@ fn move_from(heaps: &[(usize, u64, u64)]) -> Option<Vec<(usize, u64)>> {
     move_from_step(false, heaps).1
 }
 
+#[cfg(test)]
 fn move_from_step(active: bool, heaps: &[(usize, u64, u64)]) -> (bool, Option<Vec<(usize, u64)>>) {
-    let (free, size) = heaps.iter().fold((0, 0), |(f, s), &(_, free, size)| (f + free, s + size));
+    move_from_step_with(active, heaps, false)
+}
+
+fn move_from_step_with(
+    active: bool,
+    heaps: &[(usize, u64, u64)],
+    guard_over_budget: bool,
+) -> (bool, Option<Vec<(usize, u64)>>) {
+    let free = heaps.iter().fold(0u64, |f, &(_, free, _)| f + free);
+    let stop_floor = if guard_over_budget { MOVE_SLACK_STOP_GUARD } else { MOVE_SLACK_STOP };
+    let enter_floor = if guard_over_budget { MOVE_SLACK_STOP } else { MOVE_SLACK };
     let wanted = if active {
-        free >= MOVE_SLACK_STOP
+        free >= stop_floor
     } else {
-        free >= MOVE_SLACK && free * 12 >= size
+        free >= enter_floor
     };
     if !wanted {
         return (false, None);
@@ -824,7 +846,9 @@ pub(crate) fn moves() -> Option<Moves> {
     if !LOOKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(MOVE_EVERY) {
         return None;
     }
-    let (next_active, from) = move_from_step(MOVE_ACTIVE.load(Ordering::Relaxed), &crate::heaps::tile_heaps());
+    let guard_over = crate::cardmem::vram_guard_over_budget();
+    let (next_active, from) =
+        move_from_step_with(MOVE_ACTIVE.load(Ordering::Relaxed), &crate::heaps::tile_heaps(), guard_over);
     MOVE_ACTIVE.store(next_active, Ordering::Relaxed);
     let from = from?;
     let scratch = scratch()?;
@@ -977,11 +1001,19 @@ mod span_tests {
             (5, 14 * M, 16 * M),
         ];
         assert_eq!(move_from(&heaps), Some(vec![(0, 14 * M), (3, 8 * M), (4, 12 * M), (5, 14 * M)]));
-        // Hysteresis keeps compacting at 40 MiB once active, but does not trigger from cold.
+        // Hysteresis keeps compacting at 40 MiB once active, but does not trigger from cold globally.
         let mid: Vec<_> = (0..16).map(|i| (i, 2 * M, 16 * M)).chain([(16, 8 * M, 16 * M)]).collect();
         assert_eq!(move_from_step(false, &mid), (false, None));
         assert_eq!(move_from_step(true, &mid), (true, Some(vec![(16, 8 * M)])));
-        // Under 1/12 (8.3%) free: does not trigger from cold.
+        // Under 6 GB Guard over-budget, 40 MiB triggers cold and compacts down to 16 MiB stop floor.
+        assert_eq!(super::move_from_step_with(false, &mid, true), (true, Some(vec![(16, 8 * M)])));
+        let small = [(0, 12 * M, 16 * M), (1, 6 * M, 16 * M)];
+        assert_eq!(super::move_from_step_with(true, &small, false), (false, None));
+        assert_eq!(super::move_from_step_with(true, &small, true), (true, Some(vec![(0, 12 * M), (1, 6 * M)])));
+        // Large geometry pool (~1.1 GB) with >= 64 MiB free (< 8.3% ratio) now compacts globally instead of stranding slack.
+        let large: Vec<_> = (0..64).map(|i| (i, M, 16 * M)).chain([(64, 12 * M, 16 * M)]).collect();
+        assert_eq!(move_from(&large), Some(vec![(64, 12 * M)]));
+        // Under 64 MiB free globally: stays idle from cold.
         let full: Vec<_> = (0..40).map(|i| (i, M, 16 * M)).chain([(40, 12 * M, 16 * M)]).collect();
         assert_eq!(move_from(&full), None);
     }

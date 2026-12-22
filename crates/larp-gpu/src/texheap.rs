@@ -346,9 +346,15 @@ pub(crate) fn compaction_cool_down() {
 }
 
 fn compaction_step(active: bool, heaps: u64, taken: u64, block: u64, over_target: bool) -> bool {
-    compaction_step_with(active, heaps, taken, block, over_target, || {
-        crate::cardmem::figures().is_some_and(|f| f.used > f.budget)
-    })
+    compaction_step_with(
+        active,
+        heaps,
+        taken,
+        block,
+        over_target,
+        || crate::cardmem::figures().is_some_and(|f| f.used > f.budget),
+        crate::cardmem::vram_guard_over_budget,
+    )
 }
 
 fn compaction_step_with(
@@ -358,25 +364,34 @@ fn compaction_step_with(
     block: u64,
     over_target: bool,
     over_budget: impl FnOnce() -> bool,
+    guard_over_budget: impl FnOnce() -> bool,
 ) -> bool {
     if block == 0 || heaps == 0 {
         return false;
     }
     let free = heaps.saturating_sub(taken);
     if active {
-        free >= block * COMPACT_STOP_BLOCKS && (over_target || free * 8 >= heaps)
+        if free >= block * COMPACT_STOP_BLOCKS && (over_target || free * 8 >= heaps) {
+            return true;
+        }
+        over_target && free * 2 >= block * COMPACT_GUARD_HALF_BLOCKS && guard_over_budget()
     } else if free >= block * COMPACT_SLACK_BLOCKS {
         over_target || free * 5 >= heaps
+    } else if over_target && free >= block * COMPACT_STOP_BLOCKS && over_budget() {
+        true
     } else {
-        // Past WDDM budget, accept 2 blocks of slack so a full block is
-        // reclaimed sooner without waiting for 3 blocks to strand.
-        over_target && free >= block * COMPACT_STOP_BLOCKS && over_budget()
+        // Under the 6 GB VRAM guard while over WDDM budget, accept 1.5 blocks
+        // (24 MiB on 16 MiB tiny-card blocks) so stranded texture heaps return
+        // earlier without touching >= 8 GB cards.
+        over_target && free * 2 >= block * COMPACT_GUARD_HALF_BLOCKS && guard_over_budget()
     }
 }
 
 /// [`compaction_step`]'s enter/exit free-space thresholds, in heaps.
 const COMPACT_SLACK_BLOCKS: u64 = 3;
 const COMPACT_STOP_BLOCKS: u64 = 2;
+/// 1.5 blocks (expressed in half-blocks: `3 / 2`) for 6 GB guard over-budget compaction.
+const COMPACT_GUARD_HALF_BLOCKS: u64 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -439,6 +454,13 @@ mod tests {
         assert!(!compaction_step(false, 40 * B, 38 * B, B, true));
         assert!(compaction_step(true, 40 * B, 38 * B, B, true));
         assert!(!compaction_step(true, 40 * B, 39 * B, B, true));
+        // Guard over-budget allows 1.5-block compaction (24 MiB on 16 MiB blocks), off otherwise.
+        let b16 = 16 << 20;
+        let heaps_20 = 20 * b16;
+        let taken_18_5 = heaps_20 - (b16 * 3 / 2);
+        assert!(!compaction_step_with(false, heaps_20, taken_18_5, b16, true, || true, || false));
+        assert!(compaction_step_with(false, heaps_20, taken_18_5, b16, true, || true, || true));
+        assert!(compaction_step_with(true, heaps_20, taken_18_5, b16, true, || true, || true));
         // No heaps, or an allocator not made.
         assert!(!compaction_wanted(0, 0, B));
         assert!(!compaction_wanted(10 * B, 0, 0));

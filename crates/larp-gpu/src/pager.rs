@@ -256,10 +256,12 @@ fn scaled_category_budget(index: usize, category: u64, asked: u64, own: u64) -> 
         // thins distant mipmaps cleanly before card VRAM overflows into shared RAM.
         uniform.min(category)
     } else {
-        // Non-texture categories (animations, vehicles, buildings, geometry): protect at >=62%
-        // of native budget so animations and nearby world geometry never disappear or pop in.
-        let floor_62 = ((u128::from(category) * 62 / 100) as u64) & !0xFFFF;
-        uniform.max(floor_62).min(category)
+        // Non-texture categories (animations, vehicles, buildings, map/collision bounds):
+        // protect at >=90% of native budget so nearby collision meshes (.ybn) and world
+        // geometry never get evicted into pass-through pop-in during fast driving, while
+        // Category 0 (textures) scales proportionally to keep 6 GB VRAM under budget.
+        let floor_90 = ((u128::from(category) * 90 / 100) as u64) & !0xFFFF;
+        uniform.max(floor_90).min(category)
     }
 }
 
@@ -305,12 +307,36 @@ fn lower_budget() {
         );
         return;
     }
-    // Keep the native total pool intact (do NOT lower `t.budget`) so required loads
-    // such as animations, map and phone assets are never refused or crash TileHeap.
+    // Keep the native total pool intact at startup so loading & mandatory assets
+    // (animations, map, phone) never fail. For `< 7 GiB` cards running under the
+    // 6 GB VRAM guard (`LARP_STREAMLINE_VRAM_GUARD=1`) with auto budget, arm the
+    // elastic pool ceiling (`ELASTIC_BASE` = 3328 MiB safe floor, `ELASTIC_MOST` = `own`)
+    // in over-budget-only mode: it trims post-cutscene Geometry/RT/Streamed spikes
+    // ONLY when card VRAM actually exceeds WDDM budget (never on calm/loading), and
+    // expands immediately on any refusal while card VRAM is under budget.
+    if ASKED.load(Relaxed) == 0
+        && physical != 0
+        && physical < (7 << 30)
+        && crate::cardmem::streamline_vram_guard()
+    {
+        const ELASTIC_6GB_FLOOR: u64 = 3328 << 20;
+        let floor = ELASTIC_6GB_FLOOR.min(own) & !0xFFFF;
+        ELASTIC_BASE.store(floor, Relaxed);
+        ELASTIC_MOST.store(own, Relaxed);
+        ELASTIC_OVER_BUDGET_ONLY.store(true, Relaxed);
+        tracing::info!(
+            floor_mb = floor >> 20,
+            ceiling_mb = own >> 20,
+            "streamed memory: 6 GB guard armed elastic pool ceiling (over-budget-only shrink, immediate expand under budget)"
+        );
+    }
     // SAFETY: title init is paused in `open` before any hand-out.
     let Some(categories) = (unsafe { scale_categories(t, asked) }) else {
         return;
     };
+    if ELASTIC_BASE.load(Relaxed) != 0 {
+        ELASTIC_CAT0_BASE.store(categories[0][1], Relaxed);
+    }
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: native total pool stays {} MB; category target {} MB ({}), category budgets from {} MB to {} MB",
@@ -1516,6 +1542,30 @@ static REFUSED_FOR_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// title's own, within the arena); 0: none set, nothing moves.
 static ELASTIC_BASE: AtomicU64 = AtomicU64::new(0);
 static ELASTIC_MOST: AtomicU64 = AtomicU64::new(0);
+/// When true (6 GB guard mode), `elastic_tick()` only shrinks when `card > target`
+/// (never on `ELASTIC_CALM` during loading/menus) so normal gameplay stays refusal-free.
+static ELASTIC_OVER_BUDGET_ONLY: AtomicBool = AtomicBool::new(false);
+/// Startup-scaled Category 0 (streamed textures) budget in bytes for live
+/// AMER-style category rescaling during `elastic_tick()` (0 = disabled).
+static ELASTIC_CAT0_BASE: AtomicU64 = AtomicU64::new(0);
+
+/// Computes the live Category 0 (streamed textures) soft budget in bytes from
+/// the startup-scaled baseline (`cat0_base`), current elastic pool ceiling
+/// (`next_pool`), elastic floor (`base_pool`), and native pool (`own_pool`).
+/// Scales smoothly from 100% at `own_pool` down to 60% at `base_pool` (floored
+/// at 256 MiB) so the title's own priority fitter voluntarily evicts distant
+/// textures under VRAM spill without touching Categories 1..9.
+fn live_cat0_budget(cat0_base: u64, next_pool: u64, base_pool: u64, own_pool: u64) -> u64 {
+    if cat0_base == 0 || own_pool <= base_pool {
+        return cat0_base;
+    }
+    let span = own_pool - base_pool;
+    let pos = next_pool.saturating_sub(base_pool).min(span);
+    let pct = 60 + (40 * u128::from(pos) / u128::from(span)) as u64;
+    let scaled = ((u128::from(cat0_base) * u128::from(pct) / 100) as u64) & !0xFFFF;
+    let floor = (256u64 << 20).min(cat0_base);
+    scaled.max(floor).min(cat0_base)
+}
 /// Refusals for the budget at the last step, and frames since one.
 static ELASTIC_SEEN: AtomicU64 = AtomicU64::new(0);
 static ELASTIC_CALM_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -1550,7 +1600,9 @@ pub(crate) fn elastic_tick(card: u64, target: u64) -> Option<u64> {
     }
     let total = REFUSED_FOR_BUDGET.load(Relaxed);
     let refused = total.saturating_sub(ELASTIC_SEEN.swap(total, Relaxed));
-    let calm = if refused > 0 {
+    let calm = if ELASTIC_OVER_BUDGET_ONLY.load(Relaxed) {
+        0
+    } else if refused > 0 {
         ELASTIC_CALM_FRAMES.store(0, Relaxed);
         0
     } else {
@@ -1573,6 +1625,12 @@ pub(crate) fn elastic_tick(card: u64, target: u64) -> Option<u64> {
     // SAFETY: the title's pool budget, eight bytes in its image, written
     // under its lock as its pager reads it.
     unsafe { (l.0.budget as *mut u64).write_volatile(next) };
+    let cat0_base = ELASTIC_CAT0_BASE.load(Relaxed);
+    if cat0_base != 0 && l.0.categories != 0 {
+        let next_cat0 = live_cat0_budget(cat0_base, next, base, ELASTIC_MOST.load(Relaxed));
+        // SAFETY: `l` holds the title's pager lock; slot 0 is Category 0 (streamed textures).
+        unsafe { (l.0.categories as *mut u64).write_volatile(next_cat0) };
+    }
     drop(l);
     Some(next)
 }
@@ -1813,6 +1871,24 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn live_cat0_budget_scales_smoothly_between_60_and_100_percent() {
+        const MIB: u64 = 1 << 20;
+        let base_pool = 3328 * MIB;
+        let own_pool = 3977 * MIB;
+        let cat0_base = 444 * MIB;
+        // At full ceiling: unchanged.
+        assert_eq!(live_cat0_budget(cat0_base, own_pool, base_pool, own_pool), cat0_base);
+        // At elastic floor: 60% of 444 MiB (~266 MiB), above 256 MiB floor.
+        let at_floor = live_cat0_budget(cat0_base, base_pool, base_pool, own_pool);
+        assert!(at_floor >= 256 * MIB && at_floor <= 268 * MIB, "at_floor={} MiB", at_floor >> 20);
+        // Halfway between floor and ceiling: ~80%.
+        let mid = live_cat0_budget(cat0_base, (base_pool + own_pool) / 2, base_pool, own_pool);
+        assert!(mid > at_floor && mid < cat0_base);
+        // Small cat0_base still respects 256 MiB floor cap without exceeding cat0_base.
+        assert_eq!(live_cat0_budget(200 * MIB, base_pool, base_pool, own_pool), 200 * MIB);
+    }
+
+    #[test]
     fn the_elastic_budget_rises_for_a_scene_while_the_card_has_room_and_never_drops_under_the_use() {
         const MB: u64 = 1 << 20;
         let (base, most) = (2400 * MB, 3968 * MB);
@@ -1868,9 +1944,9 @@ mod tests {
         // Category 0 (textures) scales proportionally.
         let tex = scaled_category_budget(0, 1000 * MIB, asked, own);
         assert!(tex < 450 * MIB && tex > 400 * MIB, "tex={tex}");
-        // Non-texture category (animations/geometry) is protected at >= 62% of native.
+        // Non-texture category (map/collision .ybn/buildings/animations) is protected at >= 90% of native.
         let anim = scaled_category_budget(1, 500 * MIB, asked, own);
-        assert_eq!(anim, (500 * MIB * 62 / 100) & !0xFFFF);
+        assert_eq!(anim, (500 * MIB * 90 / 100) & !0xFFFF);
         // Small mandatory category (<= 16 MiB) stays 100% native.
         let map = scaled_category_budget(2, 12 * MIB, asked, own);
         assert_eq!(map, 12 * MIB);
@@ -2036,10 +2112,15 @@ mod tests {
         assert_eq!(scaled_category_budget(1, 0, asked, own), 0);
         assert_eq!(scaled_category_budget(1, 4 * MIB, asked, own), 4 * MIB);
         assert_eq!(scaled_category_budget(1, 16 * MIB, asked, own), 16 * MIB);
-        // > 16 MiB categories scale proportionally, 64 KiB aligned.
+        // > 16 MiB Category 0 (textures) scales proportionally, 64 KiB aligned.
         let scaled = scaled_category_budget(0, 128 * MIB, asked, own);
         assert_eq!(scaled, 90 * MIB);
         assert_eq!(scaled & 0xFFFF, 0);
+        // Non-texture categories (map/collision/buildings/vehicles) hold >=90% floor
+        // even under tight 6 GB targets so nearby collision bounds do not pop out.
+        let tight = scaled_category_budget(2, 100 * MIB, 1717 * MIB, 3977 * MIB);
+        assert_eq!(tight, 90 * MIB);
+        assert_eq!(tight & 0xFFFF, 0);
     }
 
     #[test]

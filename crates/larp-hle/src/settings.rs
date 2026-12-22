@@ -61,6 +61,31 @@ struct Opt {
     env: Option<(String, f64)>,
 }
 
+fn protect_jitter() -> bool {
+    jitter_required(
+        larp_gpu::dlss::external_requested(),
+        std::env::var("LARP_ALLOW_TAA_OFF").ok().as_deref(),
+    )
+}
+
+fn jitter_required(external: bool, allow_off: Option<&str>) -> bool {
+    external && !allow_off.is_some_and(|v| v.trim() == "1")
+}
+
+/// Re-submits an explicit `taa = 0` when switching between the title's own
+/// upscaler and an external temporal upscaler (DLSS/FSR), respecting any
+/// pending edit already queued by the user.
+pub(super) fn queue_taa_for_switch(opts: &mut [Opt]) -> bool {
+    if let Some(o) = opts.iter_mut().find(|o| o.def.key == "taa")
+        && o.queued.is_none()
+        && o.written() == Some(0.0)
+    {
+        o.queued = Some(o.running);
+        return true;
+    }
+    false
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -68,6 +93,25 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+    }
+
+    /// Resolves the value written into the title's settings block, guarding
+    /// temporal upscaler camera jitter against `taa = 0` when DLSS/FSR is active.
+    fn block_value_with(&self, value: Option<f64>, protect: bool, title: Option<f64>) -> Option<f64> {
+        if protect && self.def.key == "taa" && value == Some(0.0) {
+            static NOTE: std::sync::Once = std::sync::Once::new();
+            NOTE.call_once(|| {
+                tracing::warn!(
+                    "settings: ignoring taa = 0 to preserve temporal upscaler jitter (LARP_ALLOW_TAA_OFF=1 to override)"
+                );
+            });
+            return Some(title.filter(|&v| v > 0.0).unwrap_or(1.0));
+        }
+        value
+    }
+
+    fn block_value(&self, protect: bool, title: Option<f64>) -> Option<f64> {
+        self.block_value_with(self.written(), protect, title)
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -252,6 +296,12 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+fn parse_color_filter_env(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let percent = text.strip_suffix('%').unwrap_or(text).trim().parse::<f64>().ok()?;
+    (percent.is_finite() && (0.0..=100.0).contains(&percent)).then_some(percent)
+}
+
 fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
     let t = text.trim();
     let v = if let Some(pct) = t.strip_suffix('%') {
@@ -302,7 +352,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" => Some(1.0),
             "2" => Some(2.0),
             "3" => Some(3.0),
-            "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "4" => Some(4.0),
+            "5" if s.target == Target::FrameGenerator => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -333,6 +384,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
+        Target::ColorFilter => parse_color_filter_env(&text),
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => match text.trim().to_ascii_lowercase().as_str() {
@@ -370,6 +422,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
+        Target::FirstPersonFov => {
+            text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (60.0..=120.0).contains(v))
+        }
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::RainFix => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
@@ -421,12 +476,14 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralRendering => larp_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => larp_gpu::dlss::nr::ask_scale(value),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
+        Target::ColorFilter => larp_gpu::color_filter::ask(value),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => larp_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::FirstPersonFov => crate::firstperson::set_fov(value.map(|v| v as f32)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
@@ -481,6 +538,7 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::NeuralRendering | Target::NeuralRenderingScale => larp_gpu::dlss::nr::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
+        Target::ColorFilter => larp_gpu::color_filter::status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
@@ -489,7 +547,7 @@ fn ours_status(target: Target) -> String {
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => "Weather hook not active on this build.".to_owned(),
         Target::RainFix => String::new(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::Language | Target::FirstPerson | Target::FirstPersonFov | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -1097,11 +1155,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::ColorFilter
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::FirstPersonFov
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::RainFix
@@ -1150,11 +1210,13 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::ColorFilter
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::FirstPersonFov
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::RainFix
@@ -1187,6 +1249,7 @@ pub unsafe fn applying(block: *mut u8) {
         std::env::var("LARP_VOL_RAYMARCH_LOW").as_deref(),
         Ok("1" | "on" | "true" | "yes")
     );
+    let protect = protect_jitter();
     let mut ours = Vec::new();
     for o in &mut s.opts {
         let eff_written = if extreme_tune && o.def.key == "object_detail_distance" {
@@ -1203,7 +1266,7 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match eff_written {
+        match o.block_value_with(eff_written, protect, o.title.or(Some(was))) {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -1340,6 +1403,7 @@ pub unsafe fn asking(manager: usize) {
     unsafe {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
+    let protect = protect_jitter();
     let mut given = Vec::new();
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
@@ -1347,7 +1411,7 @@ pub unsafe fn asking(manager: usize) {
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
+            && let Some(v) = o.block_value(protect, o.title).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1534,6 +1598,40 @@ mod tests {
         // SAFETY: as above.
         unsafe { std::env::remove_var(VAR) };
         got
+    }
+
+    #[test]
+    fn taa_guard_preserves_jitter_across_external_upscaler_switches() {
+        let taa = SETTINGS.iter().find(|s| s.key == "taa").expect("taa exists");
+        let off_idx = taa.choices.iter().position(|c| c.value == 0.0).unwrap();
+        let mut opts = vec![Opt {
+            def: taa,
+            wanted: Some(off_idx),
+            running: Some(off_idx),
+            queued: None,
+            title: Some(2.0),
+            env: None,
+        }];
+        assert_eq!(opts[0].block_value(true, opts[0].title), Some(2.0));
+        assert_eq!(opts[0].block_value(false, opts[0].title), Some(0.0));
+        assert_eq!(opts[0].block_value(true, Some(0.0)), Some(1.0));
+        assert!(super::jitter_required(true, None));
+        assert!(!super::jitter_required(false, None));
+        assert!(!super::jitter_required(true, Some("1")));
+        assert!(super::queue_taa_for_switch(&mut opts));
+        assert_eq!(opts[0].queued.take(), Some(Some(off_idx)));
+        opts[0].queued = Some(None);
+        assert!(!super::queue_taa_for_switch(&mut opts));
+    }
+
+    #[test]
+    fn color_filter_env_accepts_percent_values_only_within_range() {
+        for (text, value) in [("0", 0.0), ("50%", 50.0), (" 100 ", 100.0)] {
+            assert_eq!(super::parse_color_filter_env(text), Some(value), "{text}");
+        }
+        for text in ["-1", "100.1", "NaN", "inf", "bad"] {
+            assert_eq!(super::parse_color_filter_env(text), None, "{text}");
+        }
     }
 
     #[test]

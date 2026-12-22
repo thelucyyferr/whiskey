@@ -91,10 +91,10 @@ pub(crate) const HUD_RING: usize = 6;
 /// bounded to 1 real frame, so 3 slots keep `HUD_BUSY == 0` while saving ~24 MB VRAM.
 pub(crate) const HUD_RING_CAPPED: usize = 3;
 
-/// Ring size for Streamline FG on `< 7 GiB` cards: covers 2 retained prior
-/// presents + 1 retiring + 1 recording without `HUD_BUSY` while saving ~16 MB
-/// compared to the 6-slot desktop ring.
-pub(crate) const HUD_RING_STREAMLINE_TIGHT: usize = 4;
+/// Ring size for Streamline FG on `< 7 GiB` cards with VRAM Guard: 1 slot
+/// retained in `slfg` + 1 retiring + 1 recording fits in 3 slots (~24 MB at
+/// 1080p) with zero `HUD_BUSY` while keeping `BUFFER_HUDLESS_COLOR` active.
+pub(crate) const HUD_RING_STREAMLINE_TIGHT: usize = 3;
 
 #[inline]
 fn active_ring_slots(fence_cap: bool, slfg_live: bool, tight_vram: bool) -> usize {

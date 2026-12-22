@@ -66,12 +66,38 @@ fn ensure_runtime_layout(root: &Path) {
     let _ = fs::create_dir_all(root.join("cache"));
     let _ = fs::create_dir_all(root.join("data"));
     let _ = fs::create_dir_all(root.join("logs"));
+    let _ = fs::create_dir_all(root.join("shader-replace"));
+    let _ = fs::create_dir_all(root.join("mods"));
+    let _ = fs::create_dir_all(root.join("xess"));
     if EDITION == "amd" {
         let _ = fs::create_dir_all(root.join("fsr"));
     } else {
         let _ = fs::create_dir_all(root.join("dlss"));
         let _ = fs::create_dir_all(root.join("streamline"));
         let _ = fs::create_dir_all(root.join("mfg"));
+    }
+    // Auto-recover saves from legacy 00000000 folder into 7952987A if target is empty (copy-safe).
+    let legacy_save = root.join("data").join("00000000").join("storage");
+    let target_save = root.join("data").join("7952987A").join("storage");
+    if legacy_save.is_dir() {
+        let target_empty = !target_save.is_dir()
+            || fs::read_dir(&target_save).map_or(true, |mut d| d.next().is_none());
+        if target_empty {
+            if let Ok(entries) = fs::read_dir(&legacy_save) {
+                let files: Vec<_> = entries.flatten().collect();
+                if !files.is_empty() {
+                    let _ = fs::create_dir_all(&target_save);
+                    for entry in files {
+                        let p = entry.path();
+                        if p.is_file() {
+                            if let Some(name) = p.file_name() {
+                                let _ = fs::copy(&p, target_save.join(name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -140,6 +166,20 @@ fn is_mfg_installed(root: &Path) -> bool {
         || dir_has_dll(&root.join("bin").join("mfg"), 2)
 }
 
+fn is_dlssg_installed(root: &Path) -> bool {
+    for dir in [
+        root.join("dlss"),
+        root.join("streamline"),
+        root.join("bin").join("dlss"),
+        root.join("bin").join("streamline"),
+    ] {
+        if dir.join("nvngx_dlssg.dll").exists() {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_latewarp_installed(root: &Path) -> bool {
     for dir in [
         root.join("dlss"),
@@ -200,6 +240,8 @@ struct WhiskeyConfig {
     // Game & General
     console: String,
     first_person: bool,
+    #[serde(default = "default_str_default")]
+    first_person_fov: String,
     skip_intro: bool,
     trainer: bool,
     #[serde(default)]
@@ -222,6 +264,10 @@ struct WhiskeyConfig {
     panel_scale: String,
     panel_opacity: String,
     panel_color: String,
+    #[serde(default = "default_true")]
+    panel_small_detail: bool,
+    #[serde(default = "default_f10_style")]
+    f10_style: String,
     advisor: bool,
     texture_detail: String,
     #[serde(default = "default_object_lod")]
@@ -231,17 +277,31 @@ struct WhiskeyConfig {
     #[serde(default = "default_density_100")]
     traffic_density: String,
     motion_blur: String,
+    #[serde(default = "default_str_default")]
+    motion_blur_limit: String,
+    #[serde(default = "default_str_default")]
+    motion_blur_scale: String,
     exposure: String,
+    #[serde(default = "default_str_default")]
+    gamma: String,
+    #[serde(default = "default_str_default")]
+    sync_interval: String,
+    #[serde(default = "default_color_filter")]
+    color_filter: String,
 
     // Upscaling & Frame Gen
     fps_cap: String,
     upscaler: String,
     upscaler_scale: String,
+    #[serde(default = "default_str_default")]
+    scaling_mode: String,
     dlss_preset: String,
     sharpening: String,
     frame_gen: String,
     frame_generator: String,
     fg_backend: String,
+    #[serde(default = "default_str_default")]
+    fg_camera: String,
     reflex: String,
     mfg_unlocker: bool,
     #[serde(default)]
@@ -264,6 +324,8 @@ struct WhiskeyConfig {
     invert_y: bool,
     wheel_invert: bool,
     vehicle_auto_center: String,
+    #[serde(default = "default_str_default")]
+    keyboard_driving: String,
     hide_pad_cursor: bool,
     dualsense: bool,
     ds_trigger_strength: String,
@@ -281,8 +343,16 @@ struct WhiskeyConfig {
     inflate_cache_mb: String,
     kept_mips_mb: String,
     stream_budget: String,
+    #[serde(default = "default_auto")]
+    card_budget: String,
+    #[serde(default)]
+    nvapi_cvv: bool,
     #[serde(default)]
     submit_ahead: bool,
+    #[serde(default)]
+    rt_static_fast_trace: bool,
+    #[serde(default)]
+    vrs_enabled: bool,
     #[serde(default = "default_dstorage_cache")]
     dstorage_cache_gb: String,
     #[serde(default = "default_pipeline_workers")]
@@ -340,6 +410,11 @@ fn default_frame_warp_edge_pad() -> String { "auto".into() }
 fn default_object_lod() -> String { "default".into() }
 fn default_neural_rendering_scale() -> String { "100%".into() }
 fn default_density_100() -> String { "100%".into() }
+fn default_color_filter() -> String { "default".into() }
+fn default_str_default() -> String { "default".into() }
+fn default_auto() -> String { "Auto".into() }
+fn default_f10_style() -> String { "new".into() }
+fn default_true() -> bool { true }
 
 impl Default for WhiskeyConfig {
     fn default() -> Self {
@@ -354,6 +429,7 @@ impl Default for WhiskeyConfig {
 
             console: "series-s".into(),
             first_person: false,
+            first_person_fov: "default".into(),
             skip_intro: true,
             trainer: true,
             weather_fix: false,
@@ -373,22 +449,31 @@ impl Default for WhiskeyConfig {
             panel_scale: "100".into(),
             panel_opacity: "75".into(),
             panel_color: "whiskey".into(),
+            panel_small_detail: true,
+            f10_style: "new".into(),
             advisor: true,
             texture_detail: "full".into(),
             object_lod: "default".into(),
             crowd_density: "100%".into(),
             traffic_density: "100%".into(),
             motion_blur: "default".into(),
+            motion_blur_limit: "default".into(),
+            motion_blur_scale: "default".into(),
             exposure: "default".into(),
+            gamma: "default".into(),
+            sync_interval: "default".into(),
+            color_filter: "default".into(),
 
             fps_cap: "Uncap".into(),
             upscaler: if is_amd { "fsr".into() } else { "dlss".into() },
             upscaler_scale: "0.58".into(),
+            scaling_mode: "default".into(),
             dlss_preset: "K".into(),
             sharpening: "0.3".into(),
             frame_gen: "off".into(),
             frame_generator: if is_amd { "fsr".into() } else { "dlss".into() },
             fg_backend: "ngx".into(),
+            fg_camera: "default".into(),
             reflex: if is_amd { "off".into() } else { "on".into() },
             mfg_unlocker: false,
             frame_warp: false,
@@ -404,6 +489,7 @@ impl Default for WhiskeyConfig {
             invert_y: false,
             wheel_invert: false,
             vehicle_auto_center: "1".into(),
+            keyboard_driving: "default".into(),
             hide_pad_cursor: true,
             dualsense: false,
             ds_trigger_strength: "medium".into(),
@@ -422,7 +508,11 @@ impl Default for WhiskeyConfig {
             inflate_cache_mb: "0".into(),
             kept_mips_mb: "Auto".into(),
             stream_budget: "Auto".into(),
+            card_budget: "Auto".into(),
+            nvapi_cvv: false,
             submit_ahead: false,
+            rt_static_fast_trace: false,
+            vrs_enabled: false,
             dstorage_cache_gb: "Auto".into(),
             pipeline_workers: "Auto".into(),
             xma_audio_buffer_ms: "0".into(),
@@ -521,6 +611,7 @@ struct SavesOverview {
     profile_dir: String,
     slots: Vec<SaveSlotInfo>,
     backups_count: usize,
+    stray_zero_saves: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -739,6 +830,12 @@ fn load_config() -> WhiskeyConfig {
             if sync_picture_from_settings_ini_if_newer(&mut cfg, &path) {
                 changed = true;
             }
+            if sync_menu_style_from_ini_if_newer(&mut cfg, &path) {
+                changed = true;
+            }
+            if sanitize_config(&mut cfg) {
+                changed = true;
+            }
             if changed {
                 if let Ok(json) = serde_json::to_string_pretty(&cfg) {
                     let _ = fs::write(&path, json);
@@ -750,16 +847,107 @@ fn load_config() -> WhiskeyConfig {
     let mut cfg = WhiskeyConfig::default();
     ensure_runtime_layout(Path::new(&cfg.runtime_root));
     let _ = sync_picture_from_settings_ini_if_newer(&mut cfg, &path);
+    let _ = sync_menu_style_from_ini_if_newer(&mut cfg, &path);
+    sanitize_config(&mut cfg);
     cfg
 }
 
+/// Auto-repairs invalid, corrupt, or legacy saved profile values (#4893) so
+/// saving or launching never fails or passes bad switches to `larp.exe`.
+fn sanitize_config(cfg: &mut WhiskeyConfig) -> bool {
+    let mut repaired = false;
+    fn fix(field: &mut String, allowed: &[&str], fallback: &str) -> bool {
+        let trimmed = field.trim();
+        if !allowed.iter().any(|&v| v.eq_ignore_ascii_case(trimmed)) {
+            *field = fallback.to_string();
+            true
+        } else if trimmed != field.as_str() {
+            *field = trimmed.to_string();
+            true
+        } else {
+            false
+        }
+    }
+    repaired |= fix(&mut cfg.console, &["series-s", "series-x", "ps5-pro"], "series-s");
+    repaired |= fix(
+        &mut cfg.upscaler,
+        &["off", "dlss", "fsr", "dittosr"],
+        if EDITION == "amd" { "fsr" } else { "dlss" },
+    );
+    repaired |= fix(&mut cfg.frame_gen, &["off", "2x", "3x", "4x", "5x", "6x"], "off");
+    if cfg.frame_generator.trim().eq_ignore_ascii_case("dittosr") {
+        cfg.frame_generator = "ditto".into();
+        repaired = true;
+    }
+    repaired |= fix(
+        &mut cfg.frame_generator,
+        &["dlss", "fsr", "ditto", "mvfg"],
+        if EDITION == "amd" { "fsr" } else { "dlss" },
+    );
+    repaired |= fix(&mut cfg.fg_backend, &["ngx", "streamline", "native"], "ngx");
+    repaired |= fix(&mut cfg.fg_camera, &["default", "real", "projection"], "default");
+    repaired |= fix(
+        &mut cfg.first_person_fov,
+        &["default", "60", "65", "70", "75", "80", "85", "90", "95", "100", "105", "110", "115", "120"],
+        "default",
+    );
+    repaired |= fix(
+        &mut cfg.reflex,
+        &["off", "on", "boost"],
+        if EDITION == "amd" { "off" } else { "on" },
+    );
+    repaired |= fix(&mut cfg.texture_detail, &["full", "1 level down", "2 levels down"], "full");
+    repaired |= fix(
+        &mut cfg.object_lod,
+        &["default", "0.25", "0.5", "0.6", "0.75", "0.85", "1", "1.25", "1.5", "2", "4"],
+        "default",
+    );
+    repaired |= fix(&mut cfg.motion_blur, &["default", "off", "on"], "default");
+    repaired |= fix(&mut cfg.motion_blur_limit, &["default", "4", "8", "12", "16", "24", "32"], "default");
+    repaired |= fix(&mut cfg.motion_blur_scale, &["default", "0.25", "0.5", "0.75", "1", "1.5", "2"], "default");
+    {
+        let g = cfg.gamma.trim();
+        let valid_gamma = g.eq_ignore_ascii_case("default")
+            || g.parse::<u32>().is_ok_and(|v| v <= 30);
+        if !valid_gamma {
+            cfg.gamma = "default".into();
+            repaired = true;
+        } else if g != cfg.gamma.as_str() {
+            cfg.gamma = g.to_string();
+            repaired = true;
+        }
+    }
+    repaired |= fix(&mut cfg.sync_interval, &["default", "1", "2", "3", "4"], "default");
+    repaired |= fix(&mut cfg.f10_style, &["new", "classic"], "new");
+    repaired |= fix(
+        &mut cfg.scaling_mode,
+        &["default", "1/1", "1/2", "2/3", "3/4", "4/5", "5/6", "7/8", "9/10", "11/12", "14/15", "29/30"],
+        "default",
+    );
+    repaired |= fix(&mut cfg.keyboard_driving, &["default", "on", "off"], "default");
+    repaired |= fix(&mut cfg.haptics_gain, &["0", "4", "6", "8", "10", "12", "14"], "8");
+    repaired |= fix(&mut cfg.card_budget, &["Auto", "default", "4096", "6144", "8192", "10240", "12288"], "Auto");
+    if EDITION == "amd" && cfg.nvapi_cvv {
+        cfg.nvapi_cvv = false;
+        repaired = true;
+    }
+    repaired |= fix(&mut cfg.color_filter, &["default", "0%", "25%", "50%", "75%", "100%"], "default");
+    repaired |= fix(&mut cfg.neural_rendering_scale, &["100%", "75%", "50%", "25%"], "100%");
+    repaired |= fix(&mut cfg.hud_placement, &["default", "centered", "screen edges"], "default");
+    repaired |= fix(&mut cfg.hud_scale, &["default", "50%", "75%", "100%", "125%", "150%"], "default");
+    repaired |= fix(&mut cfg.shader_rt_profile, &["stock", "balanced", "extreme"], "stock");
+    repaired
+}
+
 #[tauri::command]
-fn save_config(cfg: WhiskeyConfig) -> ActionResult {
+fn save_config(mut cfg: WhiskeyConfig) -> ActionResult {
+    sanitize_config(&mut cfg);
     let path = config_path();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = sync_picture_to_settings_ini(&cfg);
+    let _ = sync_menu_style_to_ini(&cfg);
     match serde_json::to_string_pretty(&cfg) {
         Ok(json) => match fs::write(&path, json) {
             Ok(_) => ActionResult {
@@ -857,6 +1045,20 @@ $heapTxt = ''
 if (Test-Path '{larp_esc}') {{
   try {{ $heapTxt = (& '{larp_esc}' nv-profile 2>&1 | Out-String).Trim() }} catch {{}}
 }}
+$vbs = 0
+$hvci = 0
+try {{
+  $dg = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue
+  if ($dg) {{
+    $vbs = [int]$dg.VirtualizationBasedSecurityStatus
+    if ($dg.SecurityServicesRunning -contains 2) {{ $hvci = 1 }}
+  }}
+}} catch {{}}
+$powerPlan = ''
+try {{
+  $pp = (powercfg /getactivescheme 2>&1 | Out-String).Trim()
+  if ($pp -match '\(([^)]+)\)') {{ $powerPlan = $Matches[1] }} else {{ $powerPlan = $pp }}
+}} catch {{}}
 [PSCustomObject]@{{
   gpu_name = if ($gpu) {{ $gpu.Name }} else {{ 'Unknown GPU' }}
   gpu_vram_gb = $vram
@@ -872,6 +1074,9 @@ if (Test-Path '{larp_esc}') {{
   gpu_pref = [string]$gpuPref
   overlays = ($overlays -join ', ')
   heap_txt = $heapTxt
+  vbs = $vbs
+  hvci = $hvci
+  power_plan = $powerPlan
 }} | ConvertTo-Json -Compress
 "#
     );
@@ -898,6 +1103,9 @@ if (Test-Path '{larp_esc}') {{
     let gpu_pref = v["gpu_pref"].as_str().unwrap_or("");
     let overlays = v["overlays"].as_str().unwrap_or("").trim().to_string();
     let heap_txt = v["heap_txt"].as_str().unwrap_or("");
+    let vbs_running = v["vbs"].as_i64().unwrap_or(0) == 2;
+    let hvci_running = v["hvci"].as_i64().unwrap_or(0) == 1;
+    let power_plan = v["power_plan"].as_str().unwrap_or("").trim().to_string();
 
     let game_found = Path::new(&game_dir)
         .join("game_scarlett_master.exe")
@@ -995,29 +1203,54 @@ if (Test-Path '{larp_esc}') {{
         fix_label: None,
     });
 
-    let heap_ok = heap_txt.contains("1024") || heap_txt.contains("2048");
+    let heap_2048 = heap_txt.contains("2048");
+    let heap_1024 = heap_txt.contains("1024");
     checks.push(SystemCheckItem {
         id: "nv_heap".into(),
         title: "NVIDIA Shader Heap".into(),
-        status: if heap_ok { "ok" } else { "warn" }.into(),
-        detail: if heap_ok {
-            "Expanded shader heap active in driver profile (prevents 0x887A0005 crashes).".into()
+        status: if heap_2048 || heap_1024 { "ok" } else { "warn" }.into(),
+        detail: if heap_2048 {
+            "2048 MiB shader heap active in driver profile (optimal — prevents DXCache flushes & 0x887A0005 crashes).".into()
+        } else if heap_1024 {
+            "1024 MiB shader heap active. Upgrading to 2048 MiB gives extra headroom for large shader caches.".into()
         } else {
-            "Default 512 MiB driver heap. Raising to 1024 MiB prevents GPU device-lost crashes.".into()
+            "Default 512 MiB driver heap. Raising to 2048 MiB prevents GPU device-lost crashes & driver cache stalls.".into()
         },
-        fix_action: if heap_ok {
+        fix_action: if heap_2048 {
             None
         } else {
-            Some("set_heap_1024".into())
+            Some("set_heap_2048".into())
         },
-        fix_label: if heap_ok {
+        fix_label: if heap_2048 {
             None
         } else {
-            Some("Set 1024 MiB (Admin)".into())
+            Some("Set 2048 MiB (Admin)".into())
         },
     });
 
     if EDITION == "nvidia" {
+        let dlssg_ok = is_dlssg_installed(&root_path);
+        checks.push(SystemCheckItem {
+            id: "nv_dlssg".into(),
+            title: "DLSS Frame Generation Model (nvngx_dlssg.dll)".into(),
+            status: if dlssg_ok { "ok" } else { "warn" }.into(),
+            detail: if dlssg_ok {
+                "Found nvngx_dlssg.dll (ready for DLSS Frame Generation).".into()
+            } else {
+                "Missing dlss\\nvngx_dlssg.dll — causes FeatureNotFound (0xbad00004) when enabling DLSS Frame Generation.".into()
+            },
+            fix_action: if dlssg_ok {
+                None
+            } else {
+                Some("install_dlssg".into())
+            },
+            fix_label: if dlssg_ok {
+                None
+            } else {
+                Some("Install nvngx_dlssg.dll".into())
+            },
+        });
+
         let log_path = PathBuf::from(&runtime_root).join("logs").join("play.log");
         let vsync_forced = fs::read_to_string(&log_path)
             .map(|s| s.contains("vsyncState.cpp") || s.contains("DRS VSync"))
@@ -1048,6 +1281,54 @@ if (Test-Path '{larp_esc}') {{
         fix_action: None,
         fix_label: None,
     });
+
+    checks.push(SystemCheckItem {
+        id: "vbs_hvci".into(),
+        title: "Windows Memory Integrity (HVCI / VBS)".into(),
+        status: if hvci_running || vbs_running { "warn" } else { "ok" }.into(),
+        detail: if hvci_running {
+            "Core Isolation Memory Integrity (HVCI) is ON — can reduce CPU-heavy open-world FPS by 5–15%. Turn off in Windows Security -> Device Security -> Core Isolation if you want maximum FPS.".into()
+        } else if vbs_running {
+            "Virtualization-Based Security (VBS) is active — may add mild CPU overhead in dense city areas.".into()
+        } else {
+            "Off — zero virtualization overhead on CPU frame translation.".into()
+        },
+        fix_action: if hvci_running || vbs_running {
+            Some("open_core_isolation".into())
+        } else {
+            None
+        },
+        fix_label: if hvci_running || vbs_running {
+            Some("Open Core Isolation".into())
+        } else {
+            None
+        },
+    });
+
+    if !power_plan.is_empty() {
+        let is_saver = power_plan.to_ascii_lowercase().contains("power saver")
+            || power_plan.to_ascii_lowercase().contains("hemat daya");
+        checks.push(SystemCheckItem {
+            id: "power_plan".into(),
+            title: "Windows Power Plan".into(),
+            status: if is_saver { "warn" } else { "ok" }.into(),
+            detail: if is_saver {
+                format!("Active plan is '{power_plan}' — throttles CPU turbo clocks and causes stuttering! Switch to Balanced or High Performance.")
+            } else {
+                format!("Active plan: {power_plan} (good for gaming).")
+            },
+            fix_action: if is_saver {
+                Some("open_power_plan".into())
+            } else {
+                None
+            },
+            fix_label: if is_saver {
+                Some("Open Power Options".into())
+            } else {
+                None
+            },
+        });
+    }
 
     checks.push(SystemCheckItem {
         id: "hags".into(),
@@ -1701,6 +1982,13 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
             }
         }
     }
+    if cfg.card_budget != "Auto" && cfg.card_budget != "default" {
+        if let Ok(mb) = cfg.card_budget.trim().parse::<u32>() {
+            if mb >= 2048 {
+                cmd.args(["--card-budget", &mb.to_string()]);
+            }
+        }
+    }
     cmd.arg("--");
     if cfg.skip_intro {
         cmd.arg("-skipToIIS");
@@ -1711,7 +1999,10 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     cmd.env("LARP_CACHE_DIR", &cache_dir);
     cmd.env("LARP_DATA_DIR", &data_dir);
     cmd.env("LARP_DLSS_PATH", resolve_runtime_subdir(&root, "dlss"));
-    cmd.env("LARP_FSR_PATH", resolve_runtime_subdir(&root, "fsr"));
+    let fsr_dir = resolve_runtime_subdir(&root, "fsr");
+    if EDITION == "amd" || dir_has_dll(&fsr_dir, 2) {
+        cmd.env("LARP_FSR_PATH", &fsr_dir);
+    }
     let lw_dir = resolve_runtime_subdir(&root, "dlss-latewarp");
     if lw_dir.exists() {
         cmd.env("LARP_LATEWARP_PATH", &lw_dir);
@@ -1735,6 +2026,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     // Sync all LARP [picture] options directly to settings.ini so F10 stays unlocked
     // and two-way synchronized with Whiskey Launcher (no env-lock conflicts).
     let _ = sync_picture_to_settings_ini(&cfg);
+    let _ = sync_menu_style_to_ini(&cfg);
 
     // Graphics & HUD (launch-only / overlay-cosmetic envs; F10 [picture] options live in settings.ini)
     // v0.8.1 Auto + Ultrawide fix: when resolution is "auto" / "default" / empty, omit
@@ -1763,6 +2055,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     cmd.env("LARP_PANEL_SCALE", &cfg.panel_scale);
     cmd.env("LARP_PANEL_OPACITY", &cfg.panel_opacity);
     cmd.env("LARP_PANEL_COLOR", &cfg.panel_color);
+    cmd.env("LARP_PANEL_SMALL_DETAIL", if cfg.panel_small_detail { "1" } else { "0" });
     cmd.env("LARP_NO_ADVISOR", if cfg.advisor { "0" } else { "1" });
 
     // Upscaling & Frame Gen: only pass env vars for values outside settings.ini's
@@ -1778,36 +2071,84 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     if cfg.upscaler != "off" && upscaler_scale_to_ini(&cfg.upscaler_scale).is_none() {
         cmd.env("LARP_UPSCALER_SCALE", cfg.upscaler_scale.trim());
     }
-    if cfg.upscaler == "dlss" && cfg.dlss_preset != "Default" {
-        cmd.env("LARP_DLSS_PRESET", &cfg.dlss_preset);
+    if cfg.upscaler == "dlss" {
+        if cfg.dlss_preset == "Default" || cfg.dlss_preset.trim().is_empty() {
+            let scale_f: f32 = cfg.upscaler_scale.trim().parse().unwrap_or(0.58);
+            let auto_preset = if scale_f <= 0.38 {
+                "L"
+            } else if scale_f <= 0.55 {
+                "M"
+            } else {
+                "K"
+            };
+            cmd.env("LARP_DLSS_PRESET", auto_preset);
+        } else {
+            cmd.env("LARP_DLSS_PRESET", &cfg.dlss_preset);
+        }
     }
 
-    // Enforce FG lock when MFG Unlocker is unavailable or on AMD Edition
-    let mfg_dll_path = if EDITION != "amd" && cfg.mfg_unlocker {
-        resolve_mfg_dll_path(&root)
+    // Intel XeSS / XeSS-FG runtime folder (`xess\` beside exe)
+    let xess_dir = root.join("xess");
+    let xess_path_opt = if xess_dir.join("libxess.dll").is_file() || xess_dir.join("libxess_fg.dll").is_file() {
+        Some(xess_dir.clone())
+    } else if root.join("libxess.dll").is_file() || root.join("libxess_fg.dll").is_file() {
+        Some(root.clone())
     } else {
         None
     };
-    let mfg_ready = mfg_dll_path.is_some();
-    let effective_fg = match cfg.frame_gen.as_str() {
-        "3x" | "4x" | "5x" if !mfg_ready => "2x",
-        other => other,
-    };
-    let backend = effective_fg_backend(EDITION == "amd", &cfg.fg_backend, mfg_ready, effective_fg);
-    if effective_fg != "off" {
-        cmd.env("LARP_FG_BACKEND", backend);
-        cmd.env("LARP_PRESENT_QUEUE", "1");
-    } else {
-        cmd.env("LARP_FG_BACKEND", backend);
+    if let Some(ref xp) = xess_path_opt {
+        cmd.env("LARP_XESS_PATH", xp);
     }
-    if backend == "ngx" && EDITION != "amd" && cfg.mfg_unlocker {
-        // Native NGX uses built-in Ada nvngx_dlssg.dll gate unlocker (never loads external winmm.dll -> avoids 0xBAD00001)
-        cmd.env("LARP_MFG_UNLOCKER", "1");
-    } else if let Some(ref dll_path) = mfg_dll_path {
-        cmd.env("LARP_MFG_UNLOCKER", "1");
-        cmd.env("LARP_MFG_UNLOCKER_DLL", dll_path);
+
+    // Intel XeSS Frame Generation (2x-4x swapchain proxy; skips Streamline & MFG Unlocker)
+    let xess_fg_mult: Option<&str> = if cfg.frame_generator == "xess" {
+        match cfg.frame_gen.as_str() {
+            "2x" => Some("2"),
+            "3x" => Some("3"),
+            "4x" | "5x" | "6x" => Some("4"),
+            _ => None,
+        }
     } else {
+        None
+    };
+
+    if let Some(mult) = xess_fg_mult {
+        cmd.env("LARP_XESS_FG", mult);
         cmd.env("LARP_MFG_UNLOCKER", "0");
+    } else {
+        // Enforce FG lock when MFG Unlocker is unavailable or on AMD Edition
+        let mfg_dll_path = if EDITION != "amd" && cfg.mfg_unlocker {
+            resolve_mfg_dll_path(&root)
+        } else {
+            None
+        };
+        let mfg_ready = mfg_dll_path.is_some();
+        let effective_fg = match cfg.frame_gen.as_str() {
+            "3x" | "4x" | "5x" | "6x" if !mfg_ready && cfg.frame_generator != "mvfg" => "2x",
+            other => other,
+        };
+        let backend = effective_fg_backend(EDITION == "amd", &cfg.fg_backend, mfg_ready, effective_fg);
+        if effective_fg != "off" {
+            cmd.env("LARP_FG_BACKEND", backend);
+            cmd.env("LARP_PRESENT_QUEUE", "1");
+        } else {
+            cmd.env("LARP_FG_BACKEND", backend);
+        }
+        if backend == "streamline" && EDITION != "amd" {
+            let fgc = cfg.fg_camera.trim();
+            if matches!(fgc, "projection" | "real") {
+                cmd.env("LARP_FG_CAMERA", fgc);
+            }
+        }
+        if backend == "ngx" && EDITION != "amd" && cfg.mfg_unlocker {
+            // Native NGX uses built-in Ada nvngx_dlssg.dll gate unlocker (never loads external winmm.dll -> avoids 0xBAD00001)
+            cmd.env("LARP_MFG_UNLOCKER", "1");
+        } else if let Some(ref dll_path) = mfg_dll_path {
+            cmd.env("LARP_MFG_UNLOCKER", "1");
+            cmd.env("LARP_MFG_UNLOCKER_DLL", dll_path);
+        } else {
+            cmd.env("LARP_MFG_UNLOCKER", "0");
+        }
     }
 
     // Reflex 2 Frame Warp edge pad (frame_warp & frame_warp_reach live in settings.ini)
@@ -1904,7 +2245,6 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
     }
     cmd.env("LARP_XMA_PRIORITY", "1");
     cmd.env("LARP_TITLE_WATCHDOG", "0");
-    cmd.env("LARP_SEND_AS_PREPARED", "0");
     cmd.env("LARP_HOST_FLOAT", "1");
     cmd.env("LARP_ASYNC_RESIDENT", "1");
     cmd.env("LARP_SHED_DXIL", "1");
@@ -1939,11 +2279,15 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
             cmd.env("LARP_KEPT_MIPS_MB", mb.to_string());
         }
     }
+    if cfg.whiskey_low_ram_12gb || cfg.optimize_6gb_vram {
+        cmd.env("LARP_SEND_AS_PREPARED", "0");
+    }
     if cfg.whiskey_low_ram_12gb {
         cmd.env("LARP_WHISKEY_LOW_RAM", "1");
         cmd.env("LARP_DRIVER_CACHE_QUIET", "1");
         cmd.env("LARP_DSTORAGE_STAGING_MB", "48");
-        cmd.env("LARP_DSTORAGE_WORKERS", "4");
+        let logical_cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+        cmd.env("LARP_DSTORAGE_WORKERS", if logical_cpus >= 12 { "6" } else { "4" });
         if cfg.dstorage_cache_gb == "Auto" {
             cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
         }
@@ -1959,12 +2303,19 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         if cfg.wheel_invert { "1" } else { "0" },
     );
     cmd.env("LARP_VEHICLE_AUTO_CENTER", &cfg.vehicle_auto_center);
+    if cfg.keyboard_driving.eq_ignore_ascii_case("on") {
+        cmd.env("LARP_KEYBOARD_DRIVING", "1");
+    } else if cfg.keyboard_driving.eq_ignore_ascii_case("off") {
+        cmd.env("LARP_KEYBOARD_DRIVING", "0");
+    }
     if cfg.hide_pad_cursor {
         cmd.env("LARP_MAP_MOUSE", "0");
     }
     if cfg.dualsense {
         cmd.env("LARP_DS_TRIGGERS", "1");
-        cmd.env("LARP_DS_HAPTICS", "1");
+        // Auto-standby haptics: activates only when a Sony DualSense (VID 0x054C) is
+        // connected so Xbox/GameSir controllers keep normal native rumble.
+        cmd.env("LARP_DS_HAPTICS", "auto");
         cmd.env("LARP_DS_TRIGGER_STRENGTH", &cfg.ds_trigger_strength);
         cmd.env("LARP_DS_LIGHTBAR", &cfg.ds_lightbar);
         cmd.env("LARP_HAPTICS_GAIN_DB", &cfg.haptics_gain);
@@ -2244,7 +2595,6 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         .env("LARP_CACHE_DIR", &cache_dir)
         .env("LARP_DATA_DIR", &data_dir)
         .env("LARP_DLSS_PATH", resolve_runtime_subdir(&root, "dlss"))
-        .env("LARP_FSR_PATH", resolve_runtime_subdir(&root, "fsr"))
         .env("LARP_UPSCALER", &cfg.upscaler)
         .env("LARP_TEXTURE_DETAIL", &cfg.texture_detail)
         .env("LARP_UI_HALF", if cfg.ui_half_res { "1" } else { "0" })
@@ -2252,6 +2602,10 @@ fn start_prepare_shaders(cfg: WhiskeyConfig, state: State<AppState>) -> ActionRe
         .env("LARP_SHED_DXIL", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let prep_fsr_dir = resolve_runtime_subdir(&root, "fsr");
+    if EDITION == "amd" || dir_has_dll(&prep_fsr_dir, 2) {
+        cmd.env("LARP_FSR_PATH", &prep_fsr_dir);
+    }
 
     let prep_res = cfg.resolution.trim();
     if !prep_res.is_empty()
@@ -3330,10 +3684,83 @@ fn list_saves(runtime_root: String, data_dir: String) -> SavesOverview {
         .map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count())
         .unwrap_or(0);
 
+    let zero_dir = d_root.join("00000000");
+    let stray_zero_saves = if zero_dir.is_dir() {
+        let (s_cnt, _) = count_files_and_bytes(&zero_dir.join("saves"));
+        let (st_cnt, _) = count_files_and_bytes(&zero_dir.join("storage"));
+        s_cnt + st_cnt
+    } else {
+        0
+    };
+
     SavesOverview {
         profile_dir: profile_dir.to_string_lossy().to_string(),
         slots,
         backups_count,
+        stray_zero_saves,
+    }
+}
+
+#[tauri::command]
+fn recover_zero_saves(runtime_root: String, data_dir: String) -> ActionResult {
+    let d_root = if !data_dir.trim().is_empty() {
+        PathBuf::from(data_dir.trim())
+    } else {
+        PathBuf::from(&runtime_root).join("data")
+    };
+    let src = d_root.join("00000000");
+    let dst = d_root.join("7952987A");
+    if !src.is_dir() {
+        return ActionResult {
+            ok: false,
+            message: "No stray 00000000 save folder found.".into(),
+        };
+    }
+    let mut copied = 0usize;
+    let src_saves = src.join("saves");
+    if src_saves.is_dir() {
+        let zero_guid = src_saves
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-000000000000");
+        let dst_guid = dst
+            .join("saves")
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a");
+        if zero_guid.is_dir() {
+            match copy_dir_recursive(&zero_guid, &dst_guid) {
+                Ok(n) => copied += n,
+                Err(e) => {
+                    return ActionResult {
+                        ok: false,
+                        message: format!("Save recovery failed (saves): {e}"),
+                    };
+                }
+            }
+        } else {
+            match copy_dir_recursive(&src_saves, &dst.join("saves")) {
+                Ok(n) => copied += n,
+                Err(e) => {
+                    return ActionResult {
+                        ok: false,
+                        message: format!("Save recovery failed (saves): {e}"),
+                    };
+                }
+            }
+        }
+    }
+    let src_storage = src.join("storage");
+    if src_storage.is_dir() {
+        if let Ok(n) = copy_dir_recursive(&src_storage, &dst.join("storage")) {
+            copied += n;
+        }
+    }
+    let archived = d_root.join("00000000.recovered");
+    if !archived.exists() {
+        let _ = fs::rename(&src, &archived);
+    }
+    ActionResult {
+        ok: true,
+        message: format!("Recovered {copied} save/storage files from data\\00000000 -> data\\7952987A."),
     }
 }
 
@@ -3942,6 +4369,11 @@ fn parse_console_telemetry(raw_text: &str, load_all: bool) -> ConsoleTelemetry {
         health.phys_free_mb.map_or("—".into(), |v| v.to_string()),
         health.commit_avail_mb.map_or("—".into(), |v| v.to_string()),
     );
+    if raw_text.to_ascii_lowercase().contains("rtsshooks64.dll") {
+        summary.push_str(
+            "\n[RTSS CONFLICT DETECTED] RivaTuner Statistics Server (RTSSHooks64.dll) was loaded with DLSS Frame Generation. Close RTSS or set Application detection level to None for larp.exe, then restart.\n",
+        );
+    }
     if !errors.is_empty() {
         summary.push_str("\n--- ERRORS ---\n");
         for e in errors.iter().take(20) {
@@ -4092,6 +4524,59 @@ async fn clear_shader_cache(runtime_root: String, cache_dir: String) -> ActionRe
 }
 
 #[tauri::command]
+async fn install_dlssg_runtime(runtime_root: String) -> ActionResult {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = PathBuf::from(&runtime_root);
+        let dlss_dir = resolve_runtime_subdir(&root, "dlss");
+        let _ = fs::create_dir_all(&dlss_dir);
+        let dst = dlss_dir.join("nvngx_dlssg.dll");
+        let dst_esc = dst.to_string_lossy().replace('\'', "''");
+        let ps = format!(
+            r#"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$url = 'https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll'
+$expected = '8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7'
+$tmp = '{dst_esc}.download'
+try {{
+  Invoke-WebRequest -Uri $url -OutFile $tmp -UseBasicParsing -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }}
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $stream = [IO.File]::OpenRead($tmp)
+  try {{ $actual = ([BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')).ToLower() }} finally {{ $stream.Dispose() }}
+  if ($actual -ne $expected) {{ throw "SHA-256 mismatch: $actual" }}
+  Move-Item -Force $tmp '{dst_esc}'
+  Write-Output 'OK'
+}} catch {{
+  Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+  Write-Output "ERR:$($_.Exception.Message)"
+}}
+"#
+        );
+        let out = run_ps(&ps);
+        if out.trim() == "OK" {
+            ActionResult {
+                ok: true,
+                message: format!(
+                    "Installed NVIDIA DLSS Frame Generation model (nvngx_dlssg.dll, SHA-256 verified) to {}",
+                    dst.display()
+                ),
+            }
+        } else {
+            ActionResult {
+                ok: false,
+                message: format!("DLSS Frame Generation install failed: {}", out.trim()),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|e| ActionResult {
+        ok: false,
+        message: format!("DLSS Frame Generation install failed: {e}"),
+    })
+}
+
+#[tauri::command]
 async fn install_latewarp_runtime(runtime_root: String) -> ActionResult {
     tauri::async_runtime::spawn_blocking(move || {
         let root = PathBuf::from(&runtime_root);
@@ -4211,6 +4696,44 @@ fn parse_release_assets(v: &serde_json::Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Token-boundary check so architecture labels like `amd64` never match `"amd"`.
+fn filename_has_token(lower: &str, token: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+fn parse_semver(s: &str) -> (u32, u32, u32, u32) {
+    let mut parts = s
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// Offers an update when `latest > current`, OR when the user is running the
+/// wrong GPU edition on the same release (`latest >= current && running != target`)
+/// so edition self-heal works without waiting for a version bump.
+fn should_offer_update(
+    current: &str,
+    latest: &str,
+    running_edition: &str,
+    target_edition: &str,
+) -> bool {
+    if latest.trim().is_empty() {
+        return false;
+    }
+    let cur = parse_semver(current);
+    let lat = parse_semver(latest);
+    lat > cur || (lat >= cur && running_edition != target_edition)
+}
+
 fn select_edition_asset(
     assets: &[(String, String)],
     target_edition: &str,
@@ -4223,9 +4746,9 @@ fn select_edition_asset(
     let matches = |name: &str, ext: &str| -> bool {
         let lower = name.trim().to_ascii_lowercase();
         lower.ends_with(ext)
-            && lower.contains("whiskey")
-            && lower.contains(token)
-            && !lower.contains(other)
+            && filename_has_token(&lower, "whiskey")
+            && filename_has_token(&lower, token)
+            && !filename_has_token(&lower, other)
     };
     assets
         .iter()
@@ -4254,9 +4777,9 @@ fn validate_update_url_for_edition(download_url: &str, target_edition: &str) -> 
     let is_zip = lower.ends_with(".zip");
     let is_exe = lower.ends_with(".exe");
     if !filename.is_empty()
-        && lower.contains("whiskey")
-        && lower.contains(token)
-        && !lower.contains(other)
+        && filename_has_token(&lower, "whiskey")
+        && filename_has_token(&lower, token)
+        && !filename_has_token(&lower, other)
         && (is_zip || is_exe)
     {
         Ok(is_zip)
@@ -4327,18 +4850,9 @@ try {{
 
     let tag = v["tag"].as_str().unwrap_or(CURRENT_VERSION).trim();
     let latest_clean = tag.trim_start_matches('v').to_string();
-    let parse_ver = |s: &str| -> (u32, u32, u32) {
-        let mut parts = s.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
-        (
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-            parts.next().unwrap_or(0),
-        )
-    };
-    let has_update = !latest_clean.is_empty() && parse_ver(&latest_clean) > parse_ver(CURRENT_VERSION);
-
     let gpu_vendor = v["gpu_vendor"].as_str().unwrap_or("");
     let target_edition = resolve_target_edition(gpu_vendor);
+    let has_update = should_offer_update(CURRENT_VERSION, &latest_clean, EDITION, target_edition);
     let assets = parse_release_assets(&v);
     let original_notes = v["notes"].as_str().unwrap_or("").to_string();
     let edition_label = if target_edition == "amd" { "AMD" } else { "NVIDIA" };
@@ -4378,6 +4892,82 @@ try {{
             .to_string(),
         error,
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReleaseVersionEntry {
+    tag: String,
+    name: String,
+    published_at: String,
+    html_url: String,
+    download_url: String,
+}
+
+#[tauri::command]
+async fn list_app_releases() -> Vec<ReleaseVersionEntry> {
+    let target_edition = tauri::async_runtime::spawn_blocking(detect_target_edition_blocking)
+        .await
+        .unwrap_or(EDITION);
+    let script = format!(
+        r#"
+try {{
+  $rels = Invoke-RestMethod -Uri 'https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=12' -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }} -TimeoutSec 20
+  $out = @()
+  foreach ($r in $rels) {{
+    $assets = @()
+    foreach ($a in $r.assets) {{
+      $assets += [PSCustomObject]@{{
+        name = [string]$a.name
+        url = [string]$a.browser_download_url
+      }}
+    }}
+    $out += [PSCustomObject]@{{
+      tag = [string]$r.tag_name
+      name = [string]$r.name
+      published_at = [string]$r.published_at
+      html_url = [string]$r.html_url
+      assets = @($assets)
+    }}
+  }}
+  if ($out.Count -eq 0) {{ '[]' }}
+  elseif ($out.Count -eq 1) {{ '[' + ($out[0] | ConvertTo-Json -Depth 4 -Compress) + ']' }}
+  else {{ $out | ConvertTo-Json -Depth 4 -Compress }}
+}} catch {{
+  '[]'
+}}
+"#
+    );
+    let raw = tauri::async_runtime::spawn_blocking(move || run_ps(&script))
+        .await
+        .unwrap_or_else(|_| "[]".into());
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let tag = item["tag"].as_str()?.trim().to_string();
+            if tag.is_empty() {
+                return None;
+            }
+            let assets = parse_release_assets(item);
+            let download_url = select_edition_asset(&assets, target_edition)
+                .map(|(_, url)| url)
+                .unwrap_or_default();
+            Some(ReleaseVersionEntry {
+                tag,
+                name: item["name"].as_str().unwrap_or("").trim().to_string(),
+                published_at: item["published_at"].as_str().unwrap_or("").chars().take(10).collect(),
+                html_url: item["html_url"]
+                    .as_str()
+                    .unwrap_or(&format!("https://github.com/{GITHUB_REPO}/releases"))
+                    .to_string(),
+                download_url,
+            })
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -4604,16 +5194,18 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
     let root = PathBuf::from(&cfg.runtime_root);
     let mfg_ready = EDITION != "amd" && cfg.mfg_unlocker && resolve_mfg_dll_path(&root).is_some();
     let effective_fg = match cfg.frame_gen.as_str() {
-        "3x" | "4x" | "5x" if !mfg_ready => "2x",
+        "3x" | "4x" | "5x" | "6x" if !mfg_ready && !matches!(cfg.frame_generator.as_str(), "xess" | "mvfg") => "2x",
         other => other,
     };
     let fg_ini = match effective_fg {
-        "off" | "2x" | "3x" | "4x" | "5x" => effective_fg.to_string(),
+        "off" | "2x" | "3x" | "4x" | "5x" | "6x" => effective_fg.to_string(),
         _ => "default".into(),
     };
     let fg_gen = if EDITION == "amd" && cfg.frame_generator == "dlss" {
         "fsr".to_string()
-    } else if matches!(cfg.frame_generator.as_str(), "dlss" | "fsr" | "dittosr" | "mvfg") {
+    } else if cfg.frame_generator.eq_ignore_ascii_case("dittosr") {
+        "ditto".to_string()
+    } else if matches!(cfg.frame_generator.as_str(), "dlss" | "fsr" | "ditto" | "mvfg" | "xess") {
         cfg.frame_generator.clone()
     } else {
         "default".into()
@@ -4638,10 +5230,45 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         "off" | "on" | "default" => cfg.motion_blur.trim().to_string(),
         _ => "default".into(),
     };
+    let motion_blur_limit_ini = match cfg.motion_blur_limit.trim() {
+        v @ ("4" | "8" | "12" | "16" | "24" | "32") => v.to_string(),
+        _ => "default".into(),
+    };
+    let motion_blur_scale_ini = match cfg.motion_blur_scale.trim() {
+        v @ ("0.25" | "0.5" | "0.75" | "1" | "1.5" | "2") => v.to_string(),
+        _ => "default".into(),
+    };
+    let gamma_ini = {
+        let g = cfg.gamma.trim();
+        if g.parse::<u32>().is_ok_and(|v| v <= 30) {
+            g.to_string()
+        } else {
+            "default".into()
+        }
+    };
+    let sync_interval_ini = match cfg.sync_interval.trim() {
+        v @ ("1" | "2" | "3" | "4") => v.to_string(),
+        _ => "default".into(),
+    };
+    let scaling_mode_ini = match cfg.scaling_mode.trim() {
+        v @ ("1/1" | "1/2" | "2/3" | "3/4" | "4/5" | "5/6" | "7/8" | "9/10" | "11/12" | "14/15" | "29/30") => {
+            v.to_string()
+        }
+        _ => "default".into(),
+    };
+    let nvapi_cvv_ini = if EDITION != "amd" && cfg.nvapi_cvv {
+        "on".to_string()
+    } else {
+        "off".to_string()
+    };
     let exposure_ini = if cfg.exposure.trim().is_empty() {
         "default".into()
     } else {
         cfg.exposure.trim().to_string()
+    };
+    let color_filter_ini = match cfg.color_filter.trim() {
+        v @ ("0%" | "25%" | "50%" | "75%" | "100%") => v.to_string(),
+        _ => "default".into(),
     };
     let crowd_ini = if cfg.crowd_density.trim().is_empty() {
         "default".into()
@@ -4686,22 +5313,38 @@ fn build_picture_sync_map(cfg: &WhiskeyConfig) -> Vec<(&'static str, String)> {
         ("frame_rate", fps_ini),
         ("upscaler", cfg.upscaler.clone()),
         ("upscaler_mode", upscaler_mode_ini),
+        ("scaling_mode", scaling_mode_ini),
         ("upscaler_sharpening", sharpening_to_ini(&cfg.sharpening)),
         ("neural_rendering", if nr_on { "on" } else { "off" }.into()),
         ("neural_rendering_scale", nr_scale_ini),
         ("hud_placement", hud_place_ini),
         ("hud_scale", hud_scale_ini),
         ("exposure", exposure_ini),
+        ("gamma", gamma_ini),
+        ("color_filter", color_filter_ini),
         ("frame_generation", fg_ini),
         ("frame_generator", fg_gen),
         ("reflex", reflex_ini),
         ("frame_warp", if frame_warp_on { "on" } else { "off" }.into()),
         ("frame_warp_reach", reach_ini),
         ("texture_detail", cfg.texture_detail.clone()),
+        ("nvapi_cvv", nvapi_cvv_ini),
         ("first_person", if cfg.first_person { "on" } else { "off" }.into()),
+        (
+            "first_person_fov",
+            match cfg.first_person_fov.trim() {
+                v @ ("60" | "65" | "70" | "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120") => {
+                    v.to_string()
+                }
+                _ => "default".into(),
+            },
+        ),
         ("crowd_density", crowd_ini),
         ("traffic_density", traffic_ini),
         ("motion_blur", motion_blur_ini),
+        ("motion_blur_limit", motion_blur_limit_ini),
+        ("motion_blur_scale", motion_blur_scale_ini),
+        ("sync_interval", sync_interval_ini),
     ]
 }
 
@@ -4768,7 +5411,6 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
         "hdr_paper_white",
         "panel_scale",
         "perf_alerts",
-        "first_person_fov",
         "rain_fix",
         "draw_scale",
     ];
@@ -4783,6 +5425,7 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
     let mut had_picture = false;
     let mut had_untested = false;
     let mut wrote_object_lod = false;
+    let mut wrote_vrs = false;
     let is_ps5_pro = cfg.console.trim().eq_ignore_ascii_case("ps5-pro");
     let mut seen_pro: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let pro_map: HashMap<&str, &str> = PS5_PRO_UNTESTED_OVERRIDES.iter().copied().collect();
@@ -4808,6 +5451,11 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
                         out_lines.push(format!("object_detail_distance = {lod}"));
                         wrote_object_lod = true;
                     }
+                }
+                if cfg.vrs_enabled && !wrote_vrs {
+                    out_lines.push("vrs_enabled = on".to_string());
+                    wrote_vrs = true;
+                    seen_pro.insert("vrs_enabled");
                 }
                 if is_ps5_pro {
                     for &(k, v) in PS5_PRO_UNTESTED_OVERRIDES {
@@ -4857,6 +5505,19 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
                         }
                         continue;
                     }
+                } else if key == "vrs_enabled" {
+                    if !wrote_vrs {
+                        if cfg.vrs_enabled || is_ps5_pro {
+                            out_lines.push("vrs_enabled = on".to_string());
+                        } else if cur_val.eq_ignore_ascii_case("on") {
+                            out_lines.push("vrs_enabled = default".to_string());
+                        } else {
+                            out_lines.push(raw_line.to_string());
+                        }
+                        wrote_vrs = true;
+                        seen_pro.insert("vrs_enabled");
+                    }
+                    continue;
                 } else if let Some((&canon_k, &pro_val)) = pro_map.get_key_value(key) {
                     if is_ps5_pro {
                         if !seen_pro.contains(canon_k) {
@@ -4892,7 +5553,8 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
         out_lines = pic_lines;
     }
     let need_untested_tail = (desired_object_lod.is_some() && !wrote_object_lod)
-        || (is_ps5_pro && seen_pro.len() < PS5_PRO_UNTESTED_OVERRIDES.len());
+        || (is_ps5_pro && seen_pro.len() < PS5_PRO_UNTESTED_OVERRIDES.len())
+        || (cfg.vrs_enabled && !wrote_vrs);
     if need_untested_tail {
         if !had_untested {
             if !out_lines.is_empty() && !out_lines.last().is_some_and(|l| l.is_empty()) {
@@ -4904,6 +5566,10 @@ fn sync_picture_to_settings_ini_at(path: &Path, cfg: &WhiskeyConfig) -> Result<(
             if !wrote_object_lod {
                 out_lines.push(format!("object_detail_distance = {lod}"));
             }
+        }
+        if cfg.vrs_enabled && !wrote_vrs {
+            out_lines.push("vrs_enabled = on".to_string());
+            seen_pro.insert("vrs_enabled");
         }
         if is_ps5_pro {
             for &(k, v) in PS5_PRO_UNTESTED_OVERRIDES {
@@ -4982,7 +5648,7 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
                 cfg.fps_cap = val.to_string();
                 changed = true;
             }
-            "upscaler" if matches!(val, "off" | "dlss" | "fsr" | "dittosr") && cfg.upscaler != val => {
+            "upscaler" if matches!(val, "off" | "dlss" | "fsr" | "dittosr" | "xess") && cfg.upscaler != val => {
                 cfg.upscaler = val.to_string();
                 changed = true;
             }
@@ -5020,13 +5686,32 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
                 cfg.hud_scale = val.to_string();
                 changed = true;
             }
-            "frame_generation" if matches!(val, "off" | "2x" | "3x" | "4x" | "5x") && cfg.frame_gen != val => {
+            "frame_generation" if matches!(val, "off" | "2x" | "3x" | "4x" | "5x" | "6x") && cfg.frame_gen != val => {
                 cfg.frame_gen = val.to_string();
                 changed = true;
             }
-            "frame_generator" if matches!(val, "dlss" | "fsr" | "dittosr" | "mvfg") && cfg.frame_generator != val => {
-                cfg.frame_generator = val.to_string();
+            "frame_generator" if matches!(val, "dlss" | "fsr" | "ditto" | "dittosr" | "mvfg" | "xess") => {
+                let norm = if val == "dittosr" { "ditto" } else { val };
+                if cfg.frame_generator != norm {
+                    cfg.frame_generator = norm.to_string();
+                    changed = true;
+                }
+            }
+            "scaling_mode"
+                if matches!(
+                    val,
+                    "1/1" | "1/2" | "2/3" | "3/4" | "4/5" | "5/6" | "7/8" | "9/10" | "11/12" | "14/15" | "29/30"
+                ) && cfg.scaling_mode != val =>
+            {
+                cfg.scaling_mode = val.to_string();
                 changed = true;
+            }
+            "nvapi_cvv" if matches!(val, "on" | "off") => {
+                let b = EDITION != "amd" && val == "on";
+                if cfg.nvapi_cvv != b {
+                    cfg.nvapi_cvv = b;
+                    changed = true;
+                }
             }
             "reflex" if matches!(val, "off" | "on" | "boost") && cfg.reflex != val => {
                 cfg.reflex = val.to_string();
@@ -5054,6 +5739,15 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
                     changed = true;
                 }
             }
+            "first_person_fov"
+                if matches!(
+                    val,
+                    "60" | "65" | "70" | "75" | "80" | "85" | "90" | "95" | "100" | "105" | "110" | "115" | "120"
+                ) && cfg.first_person_fov != val =>
+            {
+                cfg.first_person_fov = val.to_string();
+                changed = true;
+            }
             "crowd_density" if cfg.crowd_density != val => {
                 cfg.crowd_density = val.to_string();
                 changed = true;
@@ -5066,8 +5760,30 @@ fn apply_picture_ini_to_config(cfg: &mut WhiskeyConfig, text: &str) -> bool {
                 cfg.motion_blur = val.to_string();
                 changed = true;
             }
+            "motion_blur_limit" if matches!(val, "4" | "8" | "12" | "16" | "24" | "32") && cfg.motion_blur_limit != val => {
+                cfg.motion_blur_limit = val.to_string();
+                changed = true;
+            }
+            "motion_blur_scale" if matches!(val, "0.25" | "0.5" | "0.75" | "1" | "1.5" | "2") && cfg.motion_blur_scale != val => {
+                cfg.motion_blur_scale = val.to_string();
+                changed = true;
+            }
+            "gamma" if val.parse::<u32>().is_ok_and(|v| v <= 30) && cfg.gamma != val => {
+                cfg.gamma = val.to_string();
+                changed = true;
+            }
+            "sync_interval" if matches!(val, "1" | "2" | "3" | "4") && cfg.sync_interval != val => {
+                cfg.sync_interval = val.to_string();
+                changed = true;
+            }
             "exposure" if cfg.exposure != val => {
                 cfg.exposure = val.to_string();
+                changed = true;
+            }
+            "color_filter"
+                if matches!(val, "0%" | "25%" | "50%" | "75%" | "100%") && cfg.color_filter != val =>
+            {
+                cfg.color_filter = val.to_string();
                 changed = true;
             }
             _ => {}
@@ -5096,6 +5812,94 @@ fn sync_picture_from_settings_ini_if_newer(cfg: &mut WhiskeyConfig, cfg_json_pat
         return false;
     };
     apply_picture_ini_to_config(cfg, &text)
+}
+
+fn menu_style_ini_path(runtime_root: &str, data_dir: &str) -> PathBuf {
+    settings_ini_path(runtime_root, data_dir).with_file_name("menu_style.ini")
+}
+
+fn sync_menu_style_to_ini_at(path: &Path, style: &str) -> Result<(), String> {
+    let norm = if style.trim().eq_ignore_ascii_case("classic") {
+        "classic"
+    } else {
+        "new"
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut wrote_style = false;
+    for raw in existing.lines() {
+        let t = raw.trim();
+        if !t.is_empty() && !t.starts_with('#') && !t.starts_with(';') {
+            if let Some((k, _)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("style") {
+                    if !wrote_style {
+                        out_lines.push(format!("style = {norm}"));
+                        wrote_style = true;
+                    }
+                    continue;
+                }
+            }
+        }
+        out_lines.push(raw.to_string());
+    }
+    if !wrote_style {
+        out_lines.push(format!("style = {norm}"));
+    }
+    let content = out_lines.join("\n") + "\n";
+    let tmp = path.with_extension("ini.tmp");
+    if fs::write(&tmp, &content).and_then(|_| fs::rename(&tmp, path)).is_err() {
+        fs::write(path, &content).map_err(|e| format!("Failed to sync menu_style.ini: {e}"))?;
+    }
+    Ok(())
+}
+
+fn sync_menu_style_to_ini(cfg: &WhiskeyConfig) -> Result<(), String> {
+    if cfg.runtime_root.trim().is_empty() {
+        return Ok(());
+    }
+    let path = menu_style_ini_path(&cfg.runtime_root, &cfg.data_dir);
+    sync_menu_style_to_ini_at(&path, &cfg.f10_style)
+}
+
+fn sync_menu_style_from_ini_if_newer(cfg: &mut WhiskeyConfig, cfg_json_path: &Path) -> bool {
+    if cfg.runtime_root.trim().is_empty() {
+        return false;
+    }
+    let ini_path = menu_style_ini_path(&cfg.runtime_root, &cfg.data_dir);
+    let Ok(ini_meta) = fs::metadata(&ini_path) else {
+        return false;
+    };
+    let Ok(ini_mtime) = ini_meta.modified() else {
+        return false;
+    };
+    if let Ok(cfg_mtime) = fs::metadata(cfg_json_path).and_then(|m| m.modified()) {
+        if ini_mtime <= cfg_mtime {
+            return false;
+        }
+    }
+    let Ok(text) = fs::read_to_string(&ini_path) else {
+        return false;
+    };
+    for raw in text.lines() {
+        let t = raw.trim();
+        if let Some((k, v)) = t.split_once('=') {
+            if k.trim().eq_ignore_ascii_case("style") {
+                let norm = if v.trim().eq_ignore_ascii_case("classic") {
+                    "classic"
+                } else {
+                    "new"
+                };
+                if cfg.f10_style != norm {
+                    cfg.f10_style = norm.to_string();
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn canonical_untested_key(key: &str) -> &str {
@@ -5597,13 +6401,16 @@ fn main() {
             list_saves,
             backup_saves,
             import_saves,
+            recover_zero_saves,
             clean_old_cache,
             clear_shader_cache,
+            install_dlssg_runtime,
             install_latewarp_runtime,
             read_console_telemetry,
             read_latest_log,
             save_logs_as,
             check_app_update,
+            list_app_releases,
             apply_app_update,
             load_untested_ini,
             save_untested_ini,
@@ -5704,16 +6511,22 @@ mod whiskey_launcher_tests {
             "whiskey-settings-sync-test-{}.ini",
             std::process::id()
         ));
-        let seed = "[picture]\r\ngamma = 30\r\nmotion_blur_scale = 0.25\r\ndraw_scale = 100%\r\n\r\n[untested]\r\nobject_detail_distance = 0.75\r\n";
+        let seed = "[picture]\r\ntaa = 2\r\ndraw_scale = 100%\r\n\r\n[untested]\r\nobject_detail_distance = 0.75\r\n";
         fs::write(&tmp, seed).unwrap();
 
         let mut cfg = WhiskeyConfig::default();
         cfg.fps_cap = "30".into();
         cfg.upscaler = "dlss".into();
         cfg.upscaler_scale = "0.58".into();
+        cfg.scaling_mode = "3/4".into();
         cfg.sharpening = "0.7".into();
         cfg.frame_gen = "2x".into();
+        cfg.frame_generator = "ditto".into();
         cfg.motion_blur = "off".into();
+        cfg.motion_blur_limit = "24".into();
+        cfg.motion_blur_scale = "0.25".into();
+        cfg.gamma = "30".into();
+        cfg.sync_interval = "2".into();
         cfg.exposure = "+1.0".into();
         cfg.hud_placement = "screen edges".into();
         cfg.hud_scale = "75%".into();
@@ -5722,8 +6535,13 @@ mod whiskey_launcher_tests {
 
         sync_picture_to_settings_ini_at(&tmp, &cfg).unwrap();
         let written = fs::read_to_string(&tmp).unwrap();
+        assert!(written.contains("taa = 2"), "{written}");
         assert!(written.contains("gamma = 30"), "{written}");
+        assert!(written.contains("motion_blur_limit = 24"), "{written}");
         assert!(written.contains("motion_blur_scale = 0.25"), "{written}");
+        assert!(written.contains("sync_interval = 2"), "{written}");
+        assert!(written.contains("scaling_mode = 3/4"), "{written}");
+        assert!(written.contains("frame_generator = ditto"), "{written}");
         assert!(written.contains("object_detail_distance = 0.75"), "{written}");
         assert!(!written.contains("draw_scale"), "stale key must be stripped: {written}");
         assert!(written.contains("neural_rendering = off"), "{written}");
@@ -5736,16 +6554,25 @@ mod whiskey_launcher_tests {
         assert!(written.contains("motion_blur = off"), "{written}");
         assert!(written.contains("exposure = +1.0"), "{written}");
 
-        // Simulate F10 editing settings.ini in-game and reading back into Launcher
+        // Simulate F10 editing settings.ini in-game (including 6x FG) and reading back into Launcher
         let edited = written
             .replace("frame_rate = 30", "frame_rate = 40")
+            .replace("frame_generation = 2x", "frame_generation = 6x")
             .replace("exposure = +1.0", "exposure = +0.5")
+            .replace("gamma = 30", "gamma = 18")
             .replace("upscaler_mode = balanced", "upscaler_mode = quality")
             .replace("crowd_density = 50%", "crowd_density = 75%");
         let mut reloaded = WhiskeyConfig::default();
         assert!(apply_picture_ini_to_config(&mut reloaded, &edited));
         assert_eq!(reloaded.fps_cap, "40");
+        assert_eq!(reloaded.frame_gen, "6x");
+        assert_eq!(reloaded.frame_generator, "ditto");
+        assert_eq!(reloaded.scaling_mode, "3/4");
         assert_eq!(reloaded.exposure, "+0.5");
+        assert_eq!(reloaded.gamma, "18");
+        assert_eq!(reloaded.motion_blur_limit, "24");
+        assert_eq!(reloaded.motion_blur_scale, "0.25");
+        assert_eq!(reloaded.sync_interval, "2");
         assert_eq!(reloaded.upscaler_scale, "0.667");
         assert_eq!(reloaded.hud_placement, "screen edges");
         assert_eq!(reloaded.hud_scale, "75%");
@@ -5753,6 +6580,80 @@ mod whiskey_launcher_tests {
         assert_eq!(reloaded.traffic_density, "65%");
         assert_eq!(reloaded.motion_blur, "off");
 
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn updater_selects_edition_safely_with_amd64_and_self_heals_same_version() {
+        assert_eq!(resolve_target_edition("nvidia"), "nvidia");
+        assert_eq!(resolve_target_edition("AMD"), "amd");
+        assert_eq!(resolve_target_edition(""), EDITION);
+
+        // Same-version edition self-heal works when GPU vendor != running edition.
+        assert!(!should_offer_update("0.7.6", "0.7.6", "nvidia", "nvidia"));
+        assert!(should_offer_update("0.7.6", "0.7.6", "amd", "nvidia"));
+        assert!(should_offer_update("0.7.6", "0.7.6", "nvidia", "amd"));
+        assert!(should_offer_update("0.7.3", "0.7.3.1", "nvidia", "nvidia"));
+        assert!(!should_offer_update("0.7.6", "0.7.5", "amd", "nvidia"));
+
+        // Architecture suffix `amd64` must never reject NVIDIA packages or match AMD.
+        let assets = vec![
+            (
+                "Whiskey-v0.7.6-NVIDIA-windows-amd64.zip".into(),
+                "https://github.com/thelucyyferr/whiskey/releases/download/v0.7.6/Whiskey-v0.7.6-NVIDIA-windows-amd64.zip".into(),
+            ),
+            (
+                "Whiskey-v0.7.6-AMD-windows-amd64.zip".into(),
+                "https://github.com/thelucyyferr/whiskey/releases/download/v0.7.6/Whiskey-v0.7.6-AMD-windows-amd64.zip".into(),
+            ),
+        ];
+        let nv = select_edition_asset(&assets, "nvidia").expect("select nvidia with amd64");
+        assert!(nv.0.contains("NVIDIA"));
+        assert_eq!(validate_update_url_for_edition(&nv.1, "nvidia"), Ok(true));
+        assert!(validate_update_url_for_edition(&nv.1, "amd").is_err());
+
+        let amd = select_edition_asset(&assets, "amd").expect("select amd with amd64");
+        assert!(amd.0.contains("AMD"));
+        assert_eq!(validate_update_url_for_edition(&amd.1, "amd"), Ok(true));
+        assert!(validate_update_url_for_edition(&amd.1, "nvidia").is_err());
+    }
+
+    #[test]
+    fn sanitize_config_repairs_invalid_values_cleanly() {
+        let mut cfg = WhiskeyConfig::default();
+        cfg.console = "xbox-360".into();
+        cfg.frame_gen = "6x".into();
+        cfg.frame_generator = "dittosr".into();
+        cfg.gamma = "99".into();
+        cfg.f10_style = "broken".into();
+        cfg.color_filter = "999%".into();
+        cfg.object_lod = "invalid".into();
+        cfg.shader_rt_profile = "ultra-broken".into();
+        assert!(sanitize_config(&mut cfg));
+        assert_eq!(cfg.console, "series-s");
+        assert_eq!(cfg.frame_gen, "6x");
+        assert_eq!(cfg.frame_generator, "ditto");
+        assert_eq!(cfg.gamma, "default");
+        assert_eq!(cfg.f10_style, "new");
+        assert_eq!(cfg.color_filter, "default");
+        assert_eq!(cfg.object_lod, "default");
+        assert_eq!(cfg.shader_rt_profile, "stock");
+        assert!(!sanitize_config(&mut cfg));
+    }
+
+    #[test]
+    fn menu_style_ini_sync_preserves_other_keys() {
+        let tmp = std::env::temp_dir().join(format!(
+            "whiskey-menu-style-test-{}.ini",
+            std::process::id()
+        ));
+        fs::write(&tmp, "see = 20\nconsole = series-s\nstyle = new\n").unwrap();
+        sync_menu_style_to_ini_at(&tmp, "classic").unwrap();
+        let text = fs::read_to_string(&tmp).unwrap();
+        assert!(text.contains("see = 20"), "{text}");
+        assert!(text.contains("console = series-s"), "{text}");
+        assert!(text.contains("style = classic"), "{text}");
+        assert!(!text.contains("style = new"), "{text}");
         let _ = fs::remove_file(&tmp);
     }
 }

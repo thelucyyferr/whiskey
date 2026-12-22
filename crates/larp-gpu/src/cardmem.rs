@@ -174,7 +174,7 @@ fn guard_margin(budget: u64, guard_on: bool, fg_on: bool) -> u64 {
     }
 }
 
-fn streamline_vram_guard() -> bool {
+pub(crate) fn streamline_vram_guard() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("LARP_STREAMLINE_VRAM_GUARD")
@@ -296,12 +296,14 @@ pub fn texture_drop() -> u32 {
 static CARD_OVER_BUDGET_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// True when a `< 7 GiB` card with `LARP_STREAMLINE_VRAM_GUARD=1` is severely
 /// spilling past WDDM budget (especially during close-up cutscene prestream
-/// bursts where almost all assets sit in near Band 3). Drops Band 3 by at most
-/// 1 mip (`[2, 2, 2, 1]`) until VRAM recovers back `<= budget`, stopping WDDM
-/// PCIe paging collapses without touching GPUs `>= 8 GiB` or normal gameplay.
+/// bursts where almost all assets sit in near Band 3). Drops Band 3 by 1 mip
+/// *relative* to the user's `texture_drop()` (`0 -> 1`, `1 -> 2`) until VRAM
+/// recovers back `<= budget - 192 MiB`, stopping WDDM PCIe paging collapses and
+/// ping-pong oscillations without touching GPUs `>= 8 GiB` or normal gameplay.
 static CARD_CRITICAL_OVER_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const CRITICAL_OVER_MARGIN: u64 = 320 << 20;
-const CRITICAL_OVER_CUTSCENE_MARGIN: u64 = 192 << 20;
+const CRITICAL_OVER_MARGIN: u64 = 128 << 20;
+const CRITICAL_OVER_CUTSCENE_MARGIN: u64 = 64 << 20;
+const CRITICAL_OVER_RECOVER_MARGIN: u64 = 192 << 20;
 
 #[inline]
 fn critical_over_triggered(proactive: bool, cutscene: bool, used: u64, budget: u64) -> bool {
@@ -312,15 +314,25 @@ fn critical_over_triggered(proactive: bool, cutscene: bool, used: u64, budget: u
     used > budget.saturating_add(margin)
 }
 
+#[inline]
+fn critical_over_recovered(proactive: bool, used: u64, budget: u64) -> bool {
+    !proactive || used <= budget.saturating_sub(CRITICAL_OVER_RECOVER_MARGIN)
+}
+
 #[cfg(test)]
 #[test]
 fn critical_over_guard_triggers_earlier_in_cutscenes_and_stays_off_for_large_cards() {
     let budget = 5152 << 20;
     assert!(!critical_over_triggered(false, true, 6000 << 20, budget));
-    assert!(!critical_over_triggered(true, false, budget + (256 << 20), budget));
-    assert!(critical_over_triggered(true, false, budget + (321 << 20), budget));
-    assert!(!critical_over_triggered(true, true, budget + (180 << 20), budget));
-    assert!(critical_over_triggered(true, true, budget + (193 << 20), budget));
+    assert!(!critical_over_triggered(true, false, budget + (120 << 20), budget));
+    assert!(critical_over_triggered(true, false, budget + (129 << 20), budget));
+    assert!(!critical_over_triggered(true, true, budget + (60 << 20), budget));
+    assert!(critical_over_triggered(true, true, budget + (65 << 20), budget));
+    // Recovery requires settling <= budget - 192 MiB to prevent ping-pong.
+    assert!(!critical_over_recovered(true, budget, budget));
+    assert!(!critical_over_recovered(true, budget - (128 << 20), budget));
+    assert!(critical_over_recovered(true, budget - (192 << 20), budget));
+    assert!(critical_over_recovered(false, budget + (500 << 20), budget));
 }
 
 /// Minimum `Pool::RayTracing` VRAM residency before `world_live` releases
@@ -346,18 +358,23 @@ fn world_live_holds_preprime_across_loading_screen_pool_growth() {
     assert!(world_live_from(0, WORLD_LIVE_FALLBACK_POOL));
 }
 
+#[inline]
+fn band_drop_for(user_drop: u32, level: u32, band: u32, guard_mid_tight: bool, guard_near_relief: bool) -> u32 {
+    let drop = adaptive_drop_with_guard(level, band, guard_mid_tight);
+    let base = user_drop.max(drop);
+    if guard_near_relief && level >= 3 && band == 3 {
+        base.max(user_drop.saturating_add(1)).min(MOST_TEXTURE_DROP)
+    } else {
+        base
+    }
+}
+
 pub fn band_drop(band: u32) -> u32 {
     BAND_CALLS.fetch_add(1, Relaxed);
     let level = PRESSURE_LEVEL.load(Relaxed) as u32;
     let guard_mid_tight = CARD_OVER_BUDGET_GUARD.load(Relaxed);
     let guard_near_relief = CARD_CRITICAL_OVER_GUARD.load(Relaxed);
-    let drop = adaptive_drop_with_guard(level, band, guard_mid_tight);
-    let drop = if guard_near_relief && level >= 3 && band == 3 {
-        drop.max(1)
-    } else {
-        drop
-    };
-    texture_drop().max(drop)
+    band_drop_for(texture_drop(), level, band, guard_mid_tight, guard_near_relief)
 }
 
 /// Bands chosen since the start, for the pressure's periodic line.
@@ -609,24 +626,27 @@ pub fn auto_lod_scale() -> Option<f32> {
 }
 
 /// Hysteresis state machine for the `< 7 GiB` dynamic Auto-LOD governor.
-/// Steps down `1.0 -> 0.85` above `budget - 100 MiB` and only drops to `0.75`
-/// on genuine hard VRAM spills (`budget + 96 MiB`), then recovers cleanly after
-/// ~10 s once VRAM settles back below `budget - 96 MiB` (`0.75 -> 0.85`) and
-/// `budget - 192 MiB` (`0.85 -> 1.0`) so scenes never get stuck low-poly.
+/// Steps down `1.0 -> 0.85` above `budget - 100 MiB`, `0.85 -> 0.75` above
+/// `budget + 96 MiB`, and emergency Tier 3 `0.75 -> 0.65` above `budget + 192 MiB`
+/// (after 90 frames / ~3 s), then recovers cleanly `0.65 -> 0.75 -> 0.85 -> 1.0`
+/// once VRAM settles below `budget`, `budget - 96 MiB`, and `budget - 192 MiB`
+/// so scenes never get stuck low-poly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AutoLod {
-    /// 0 = normal (None / 1.0), 1 = 0.85, 2 = 0.75.
+    /// 0 = normal (None / 1.0), 1 = 0.85, 2 = 0.75, 3 = 0.65.
     tier: u8,
     hot: u32,
     calm: u32,
 }
 
 const AUTO_LOD_DOWN_FRAMES: u32 = 150;
+const AUTO_LOD_TIER3_DOWN_FRAMES: u32 = 90;
 const AUTO_LOD_UP_FRAMES: u32 = 300;
-const AUTO_LOD_PRE_BUDGET_MARGIN: u64 = 100 << 20;
+const AUTO_LOD_TIER1_OVER_BUDGET: u64 = 32 << 20;
 const AUTO_LOD_TIER2_OVER_BUDGET: u64 = 96 << 20;
+const AUTO_LOD_TIER3_OVER_BUDGET: u64 = 192 << 20;
 const AUTO_LOD_RECOVER_TIER2_MARGIN: u64 = 96 << 20;
-const AUTO_LOD_RECOVER_TIER1_MARGIN: u64 = 192 << 20;
+const AUTO_LOD_RECOVER_TIER1_MARGIN: u64 = 96 << 20;
 
 impl AutoLod {
     const NEW: Self = Self { tier: 0, hot: 0, calm: 0 };
@@ -635,7 +655,8 @@ impl AutoLod {
         match tier {
             0 => None,
             1 => Some(0.85),
-            _ => Some(0.75),
+            2 => Some(0.75),
+            _ => Some(0.65),
         }
     }
 
@@ -651,10 +672,15 @@ impl AutoLod {
             self.calm = 0;
             return None;
         }
-        let press_tier1 = used > budget.saturating_sub(AUTO_LOD_PRE_BUDGET_MARGIN);
+        let press_tier1 = used > budget.saturating_add(AUTO_LOD_TIER1_OVER_BUDGET);
         let press_tier2 = used > budget.saturating_add(AUTO_LOD_TIER2_OVER_BUDGET);
-        let should_step_down = (self.tier == 0 && press_tier1) || (self.tier == 1 && press_tier2);
+        let press_tier3 = used > budget.saturating_add(AUTO_LOD_TIER3_OVER_BUDGET);
+        let should_step_down = (self.tier == 0 && press_tier1)
+            || (self.tier == 1 && press_tier2)
+            || (self.tier == 2 && press_tier3);
+        let down_frames = if self.tier == 2 { AUTO_LOD_TIER3_DOWN_FRAMES } else { AUTO_LOD_DOWN_FRAMES };
         let calm_now = match self.tier {
+            3 => used <= budget,
             2 => used <= budget.saturating_sub(AUTO_LOD_RECOVER_TIER2_MARGIN),
             1 => used <= budget.saturating_sub(AUTO_LOD_RECOVER_TIER1_MARGIN),
             _ => false,
@@ -662,7 +688,7 @@ impl AutoLod {
         if should_step_down {
             self.calm = 0;
             self.hot += 1;
-            if self.hot >= AUTO_LOD_DOWN_FRAMES {
+            if self.hot >= down_frames {
                 self.hot = 0;
                 self.tier += 1;
                 return Some(Self::scale(self.tier));
@@ -738,11 +764,13 @@ pub(crate) fn pressure_tick(frame: u64) {
                         "streaming pressure: 6 GB VRAM guard enabled emergency 1-mip near-band relief to stop WDDM spill"
                     );
                 }
-            } else if (!proactive || f.used <= f.budget) && CARD_CRITICAL_OVER_GUARD.swap(false, Relaxed) {
+            } else if critical_over_recovered(proactive, f.used, f.budget)
+                && CARD_CRITICAL_OVER_GUARD.swap(false, Relaxed)
+            {
                 tracing::info!(
                     card_mb = f.used >> 20,
                     budget_mb = f.budget >> 20,
-                    "streaming pressure: 6 GB VRAM guard restored near band 3 back to full mip-0"
+                    "streaming pressure: 6 GB VRAM guard restored near band 3 back to normal detail"
                 );
             }
             let hard = if proactive {
@@ -815,8 +843,8 @@ pub(crate) fn pressure_tick(frame: u64) {
                 );
             }
         }
-        let elastic_cap = if streamline_vram_guard() && fg_active() && f.budget < STREAMLINE_GUARD_UNDER {
-            f.target()
+        let elastic_cap = if streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER {
+            f.budget
         } else {
             f.budget.saturating_sub(128 << 20).max(f.target())
         };
@@ -978,6 +1006,14 @@ pub(crate) fn over_target() -> bool {
 /// pipelines stay 100% resident.
 pub(crate) fn vram_guard_over_target() -> bool {
     figures().is_some_and(|f| streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER && f.used > f.target())
+}
+
+/// Whether a `< 7 GiB` card with `LARP_STREAMLINE_VRAM_GUARD=1` has crossed
+/// its raw WDDM VRAM budget (`used > budget`). Gates tighter sparse idle
+/// unmaps (250 ms), sparse compaction floor (16 MiB), and 1.5-block texheap
+/// compaction strictly on guarded `<= 6 GB` cards without affecting `>= 8 GB`.
+pub(crate) fn vram_guard_over_budget() -> bool {
+    figures().is_some_and(|f| streamline_vram_guard() && f.budget < STREAMLINE_GUARD_UNDER && f.used > f.budget)
 }
 
 /// Whether transient `Pool::Bind` list scratch buffers should prefer PC
@@ -1340,12 +1376,16 @@ mod tests {
         for _ in 0..500 {
             assert_eq!(lod.step(false, 5400 * MB, budget, target), None);
         }
-        // Step 0 -> 1 (0.85) after AUTO_LOD_DOWN_FRAMES above budget - 100 MiB (5052 MB).
-        for _ in 0..(AUTO_LOD_DOWN_FRAMES - 1) {
-            assert_eq!(lod.step(true, 5100 * MB, budget, target), None);
+        // Normal VRAM below budget + 32 MiB (5184 MB) must NEVER trigger Auto-LOD pop-out.
+        for _ in 0..500 {
+            assert_eq!(lod.step(true, 5140 * MB, budget, target), None);
         }
-        assert_eq!(lod.step(true, 5100 * MB, budget, target), Some(Some(0.85)));
-        // Holds 0.85 if VRAM stays between budget - 192 MiB (4960 MB) and budget + 96 MiB (5248 MB).
+        // Step 0 -> 1 (0.85) only after AUTO_LOD_DOWN_FRAMES above budget + 32 MiB (5184 MB).
+        for _ in 0..(AUTO_LOD_DOWN_FRAMES - 1) {
+            assert_eq!(lod.step(true, 5200 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 5200 * MB, budget, target), Some(Some(0.85)));
+        // Holds 0.85 if VRAM stays between budget - 96 MiB (5056 MB) and budget + 96 MiB (5248 MB).
         for _ in 0..500 {
             assert_eq!(lod.step(true, 5180 * MB, budget, target), None);
         }
@@ -1354,16 +1394,40 @@ mod tests {
             assert_eq!(lod.step(true, 5260 * MB, budget, target), None);
         }
         assert_eq!(lod.step(true, 5260 * MB, budget, target), Some(Some(0.75)));
+        // Step 2 -> 3 (0.65) on critical spill above budget + 192 MiB (5344 MB) after 90 frames.
+        for _ in 0..(AUTO_LOD_TIER3_DOWN_FRAMES - 1) {
+            assert_eq!(lod.step(true, 5360 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 5360 * MB, budget, target), Some(Some(0.65)));
+        // Recovers 0.65 -> 0.75 once back at or below budget (5152 MB) for AUTO_LOD_UP_FRAMES.
+        for _ in 0..(AUTO_LOD_UP_FRAMES - 1) {
+            assert_eq!(lod.step(true, 5140 * MB, budget, target), None);
+        }
+        assert_eq!(lod.step(true, 5140 * MB, budget, target), Some(Some(0.75)));
         // Recovers 0.75 -> 0.85 after AUTO_LOD_UP_FRAMES below budget - 96 MiB (5056 MB).
         for _ in 0..(AUTO_LOD_UP_FRAMES - 1) {
             assert_eq!(lod.step(true, 5040 * MB, budget, target), None);
         }
         assert_eq!(lod.step(true, 5040 * MB, budget, target), Some(Some(0.85)));
-        // Recovers 0.85 -> None after AUTO_LOD_UP_FRAMES below budget - 192 MiB (4960 MB).
+        // Recovers 0.85 -> None after AUTO_LOD_UP_FRAMES below budget - 96 MiB (5056 MB).
         for _ in 0..(AUTO_LOD_UP_FRAMES - 1) {
-            assert_eq!(lod.step(true, 4950 * MB, budget, target), None);
+            assert_eq!(lod.step(true, 5040 * MB, budget, target), None);
         }
-        assert_eq!(lod.step(true, 4950 * MB, budget, target), Some(None));
+        assert_eq!(lod.step(true, 5040 * MB, budget, target), Some(None));
+    }
+
+    #[test]
+    fn emergency_near_band_relief_drops_relative_to_user_texture_detail() {
+        // Default user texture detail (0): emergency drops band 3 to 1.
+        assert_eq!(band_drop_for(0, 3, 3, true, false), 0);
+        assert_eq!(band_drop_for(0, 3, 3, true, true), 1);
+        // Recommended 6 GB setting (1 level down): emergency drops band 3 from 1 -> 2 (fixes no-op bug).
+        assert_eq!(band_drop_for(1, 3, 3, true, false), 1);
+        assert_eq!(band_drop_for(1, 3, 3, true, true), 2);
+        // Already at max (2 levels down): stays capped at MOST_TEXTURE_DROP (2).
+        assert_eq!(band_drop_for(2, 3, 3, true, true), 2);
+        // Does not touch near band below level 3.
+        assert_eq!(band_drop_for(1, 2, 3, true, true), 1);
     }
 
     #[cfg(windows)]

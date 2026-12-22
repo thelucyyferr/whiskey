@@ -20,7 +20,7 @@
 
   <p>
     <a href="#screenshots">Screenshots</a> &middot;
-    <a href="#whats-new-in-v073">What's New</a> &middot;
+    <a href="#whats-new-in-v076">What's New</a> &middot;
     <a href="#pick-your-edition">Download</a> &middot;
     <a href="#setup--updating">Setup</a> &middot;
     <a href="#common-fixes">Fixes</a> &middot;
@@ -29,7 +29,7 @@
   </p>
 
   <br />
-  <img src="assets/screenshots/play-dashboard.png" alt="Whiskey v0.7.3 Dashboard" width="92%" />
+  <img src="assets/screenshots/play-dashboard.png" alt="Whiskey v0.7.6 Dashboard" width="92%" />
 </div>
 
 > **Bring your own files:** No copyrighted assets, title binaries, or proprietary upscaler SDKs (`dlss/`, `fsr/`, `streamline/`) ship in this repo or its releases.
@@ -38,14 +38,14 @@
 
 ## Pick Your Edition
 
-Every release ships two clean root-level ZIPs with `Whiskey.exe`, `larp.exe` (`x86-64-v3`, Full LTO), `D3D12\D3D12Core.dll` (Agility SDK 1.620.2), `SDL3.dll`, `shader-replace\`, and VC++ runtimes ready out of the box.
+Every release ships two clean root-level ZIPs (plus optional NSIS `.exe` installer builds) with `Whiskey.exe`, `larp.exe` (`x86-64-v3`, Full LTO), `D3D12\D3D12Core.dll` (Agility SDK 1.620.2), `SDL3.dll`, `shader-replace\`, `xess\` (Intel XeSS SDK 3.0.2), and VC++ runtimes ready out of the box.
 
 | Edition | Download Package | Built For |
 | :--- | :--- | :--- |
-| **NVIDIA Edition** | `Whiskey-v0.7.5-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
-| **AMD Edition** | `Whiskey-v0.7.5-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4 upscaling, FSR Frame Generation, AMD RT tuning |
+| **NVIDIA Edition** | `Whiskey-v0.7.6-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR (Full Presets + Smart Auto), Intel XeSS SR/FG, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
+| **AMD Edition** | `Whiskey-v0.7.6-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4, Intel XeSS SR/FG (2x–4x), MVFG (up to 6x), AMD RT tuning |
 
-> **Already on v0.7.0 – v0.7.3?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It pulls the right edition for your GPU, syncs `shader-replace\` and `SDL3.dll`, and leaves your saves, config, shader cache, and SDK folders untouched.
+> **Already on v0.7.0 – v0.7.5?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It opens the unified **Whiskey Updater &amp; Version Vault** popup — pull the latest release for your GPU or **1-click Rollback** to any previous GitHub version without touching your saves, config, shader cache, or SDK folders.
 >
 > **Clean fresh-install defaults:** Every Whiskey Tuning toggle, Dynamic Weather / Rain Fix, Frame Generation, Reflex 2 Frame Warp, and DLSS 5 starts **OFF / Stock / Auto** on a fresh install so you decide what to turn on (or hit **Auto-Apply Recommended** for your hardware).
 
@@ -66,39 +66,40 @@ Every release ships two clean root-level ZIPs with `Whiskey.exe`, `larp.exe` (`x
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/screenshots/whiskey-tuning.png" alt="Whiskey Tuning" />
-      <br /><sub><b>Whiskey Tuning</b> &mdash; Clean Stock defaults with 1-click Hardware Auto-Apply</sub>
+      <img src="assets/screenshots/whiskey-tuning.png" alt="Whiskey Tuning v0.7.6" />
+      <br /><sub><b>Whiskey Tuning</b> &mdash; 6 GB VRAM Guard, VRS, Kept Mips, Show Changed &amp; clean Play split-menu</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/screenshots/f9-overlay.png" alt="Nothing Dot Pro F9 Overlay" />
-      <br /><sub><b>Nothing Dot Pro F9 &amp; F10</b> &mdash; Procedural 5&times;7 LED FPS, dot-matrix equalizer, VRAM gauges &amp; capsule F10 menu</sub>
+      <img src="assets/screenshots/updater-vault.jpg" alt="Unified Updater & Version Vault" />
+      <br /><sub><b>Whiskey Updater &amp; Version Vault</b> &mdash; Check latest updates or 1-click Rollback to any previous release</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/screenshots/console-tab.png" alt="Console & Diagnostics" />
-      <br /><sub><b>Console &amp; Telemetry</b> &mdash; VRAM, Free RAM, Avail Commit, freeze/PSO tracking</sub>
+      <img src="assets/screenshots/f9-overlay.png" alt="SF90 Modena F9 & F10 Overlay" />
+      <br /><sub><b>SF90 Modena F9 &amp; F10</b> &mdash; Slanted hero telemetry, -12&deg; Frame Trace B speed-bars &amp; centered F10 modal</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/screenshots/splash-screen.png" alt="Startup Hardware Check" />
-      <br /><sub><b>Startup Check</b> &mdash; GPU, VRAM, physical RAM &amp; SSD Pagefile detection</sub>
+      <img src="assets/screenshots/console-tab.png" alt="Console & Diagnostics" />
+      <br /><sub><b>Console &amp; Telemetry</b> &mdash; VRAM, Free RAM, Avail Commit, freeze/PSO tracking</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## What's New in v0.7.3
+## What's New in v0.7.6
 
-A quick look at what landed since `v0.7.2` — see [CHANGELOG.md](CHANGELOG.md) for the full release history.
+A complete summary of what landed in `v0.7.6` (**0% shader cache rebuild** — keep your existing shader cache warm):
 
 | Area | What Changed |
 | :--- | :--- |
-| **Nothing Dot Pro F9 &amp; F10** | Complete native Rust redesign of both in-game overlays: procedural **5&times;7 LED dot-matrix FPS digits** (zero external font files), **34-column LED dot-matrix frametime equalizer**, 16-dot circular hardware gauges with white WDDM budget notch, dynamic `W WHISKEY // v0.7.3` header, and a matching obsidian capsule **F10 Settings Menu** synced live with all 11 panel themes. |
-| **Dynamic Weather &amp; Rain Fix** | Opt-in **Dynamic Weather Fix** (`LARP_WEATHER_FIX`, 11 atomic hooks with full rollback on mismatch) and **Free-Roam Rain Fix** (`LARP_RAIN_FIX`, live toggle in F10 + Launcher, 16-slot `MappedCache` with 0% FPS overhead) so dynamic weather cycles and free-roam rain work naturally while keeping mission/cutscene weather untouched. |
-| **6 GB Cutscene &amp; Anti-Freeze** | Verified on a **2h 42m non-stop 6 GB VRAM marathon (`0` errors, `0` crashes)**: fixed `world_live` pre-prime L3 hold, batched reused copy-slab zero-clears into `small_and_heap_send()`, restored balanced BLAS/mip compaction cadence, added emergency 1-mip near-band cutscene relief + `150 ms` sparse reclaim &amp; immediate `heaps::trim_idle()` on `>300m` camera cuts, and stopped 100 ms false FG resets (`STUTTER_RESET_GAP = 350 ms`). |
-| **Profiles, Display &amp; Input** | New **PS5 Pro &middot; 12GB+** profile (47 curated Ultra/High overrides with auto-strip on switch and `<11.5 GB` VRAM warning), **120 FPS Cap** with 60 Hz display-commit protection, **Auto + native Ultrawide** (`3840&times;1600`, `5120&times;1440`, `5120&times;2160`), DualSense/DS4 exact stick center (`128 &rarr; 0`), and Windows DLL isolation in Launcher. |
-| **Stability &amp; Pacing Bundle** | `Dispatch` clamp (`65,535`), doubled draw-record pool (`20k &rarr; 40k`), resting 4 KiB pager slots, DirectStorage uncached zlib retry, swapchain `title_window()` protection, bounded 1,024-shard `texture_layout` CPU cache, slot-reusing copy slabs, Reflex flip rebasing (`LARP_FLIP_REBASE`), and Streamline `BUFFER_HUDLESS_COLOR` + `carry_reset` hardening. |
+| **SF90 Modena F9 &amp; F10 Redesign** | Brand-new **SF90 Modena Deck** across F9 Detailed &amp; F9 Compact (`cask.rs`, `perf.rs`): 3 slanted hero telemetry cells (`SHOWN + REAL FPS`, `FRAMETIME + SPIKE`, `VRAM + TARGET`), **Frame Trace B** (36 skewed `-12&deg;` speed-bars), compact GPU/CPU/VRAM gauges, 6-pool breakdown, updated *Compiling Pipelines* banner, and a centered **WHISKEY SETTINGS** F10 modal (`look.rs`). |
+| **Intel XeSS SR + XeSS FG (2x–4x)** | Full native integration of **Intel XeSS Super Resolution** (`xess.rs`) and **Intel XeSS Frame Generation** (`xefg.rs`, SDK 3.0.2 with XeLL low-latency &amp; HUD-less tagging across both direct and exposure/filtered present paths). Works on any SM 6.4+ GPU (2x on RTX/Radeon, up to 4x on Intel Arc) with `xess\` DLLs bundled. |
+| **6 GB VRAM Compaction &amp; VRS** | Added `texheap` fragmentation compaction (`mips.rs`), `LARP_SEND_AS_PREPARED=0` for 6 GB/12 GB modes, `ELASTIC_BASE` pager fix, DLSS live leak trim + cooldown, and working **Variable-Rate Shading (`vrs_enabled = on`)** toggle. Verified on a **58-minute 6 GB RTX 4050 run (`0` errors, `0` crashes, median VRAM `5147 / 5152 MB`)**. |
+| **DLSS Presets + Smart Auto** | Expanded NVIDIA DLSS presets (`Default/Auto`, `K`, `M`, `L`, `J`, `E`, `F`, `D`, `C`, `B`, `A`). In `Default (Auto)` mode, Whiskey automatically picks **L** (`&le;38%`), **M** (`39–55%`), or **K** (`&gt;55%`). |
+| **Unified Updater + 1-Click Rollback** | **Check Update** now opens a single unified Whiskey popup with **Latest Update** and **Version Vault (Rollback)** tabs — browse up to 12 GitHub releases and **1-click download &amp; rollback** directly inside the launcher. |
+| **Launcher UX &amp; Setup Polish** | Added **Show Changed (N)** drawer with per-setting &amp; Reset All, clean **Play Split-Button Menu** (*Instant Launch*, *Warm &amp; Launch*, *Shader Pre-Warm*, *Engine Switches*, *Add-on Vault*), **First-Time Setup Wizard**, automatic `00000000 &rarr; 7952987A` save recovery, Yellow-Cast Reduction, First-Person FOV + controller shortcut, Headlight Shadow Ripple fix, 16:10 native support, and NSIS `.exe` installer config. |
 
 ---
 
@@ -114,7 +115,7 @@ A quick look at what landed since `v0.7.2` — see [CHANGELOG.md](CHANGELOG.md) 
 - **6 GB VRAM Anti-Spill Guard:** Holds a 384 MiB WDDM headroom cushion on `< 7 GB` GPUs when Frame Generation is active (Native NGX, Streamline, or FSR) so Windows stops spilling textures into Shared RAM.
 - **Anti-Freeze Shader Pacing:** Caps new graphics shader waits (`16 ms`) while P-core boosted workers finish compiling in the background, keeping high-speed city driving free of multi-second locks.
 - **Depth-2 FG Pacing &amp; Reflex 2:** Depth-2 pre-tick fence cap keeps GPU usage near 96–100% across Native NGX and Streamline FG (`2x–6x`), with Reflex 2 Frame Warp working alongside or without FG.
-- **Nothing Dot Pro F9 &amp; F10 HUD:** Procedural 5&times;7 LED dot-matrix FPS, 34-column dot-matrix frametime equalizer, 16-dot circular GPU/CPU/VRAM gauges, capsule F10 settings menu, 4 screen corners, and 11 live-synced color themes.
+- **SF90 Modena F9 &amp; F10 HUD:** Slanted hero telemetry (`SHOWN + REAL FPS`, `FRAMETIME + SPIKE`, `VRAM + TARGET`), **Frame Trace B** (`-12&deg;` speed-bars), centered **WHISKEY SETTINGS** F10 modal, 4 screen corners, and 11 live-synced color themes.
 - **Visual &amp; QoL fixes:** Replaced pixel-shader `quad_mask` anti-flicker fix, water reflection temporal-resolve neon-halo fix, live Crowd/Traffic/Object LOD controls, and auto controller/keyboard prompt switching.
 
 ---
@@ -133,7 +134,7 @@ A quick look at what landed since `v0.7.2` — see [CHANGELOG.md](CHANGELOG.md) 
 
 ## Setup &amp; Updating
 
-1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.5-NVIDIA-windows.zip` or `Whiskey-v0.7.5-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
+1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.6-NVIDIA-windows.zip` or `Whiskey-v0.7.6-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
 2. Extract to an internal SSD folder (e.g. `D:\WHISKEY LAUNCHER`). Everything needed (`Whiskey.exe`, `larp.exe`, `D3D12\`, `SDL3.dll`, `shader-replace\`) is already at the root.
 3. Drop your own upscaler SDK folders (`dlss\`, `fsr\`, and optionally `streamline\`) next to `larp.exe`.
 4. Launch **`Whiskey.exe`**:
@@ -141,7 +142,7 @@ A quick look at what landed since `v0.7.2` — see [CHANGELOG.md](CHANGELOG.md) 
    - Clear any yellow warnings in the **System** tab (NVIDIA Shader Heap 1024 MiB, High-Perf GPU, SSD Pagefile).
    - Optionally tune **Whiskey Tuning** or click **Auto-Apply Recommended**, run **Prepare Shaders** on a fresh setup, then click **Play**.
 
-**Updating from v0.7.0 – v0.7.3:** Just open Whiskey Launcher and click **Check Update** at the bottom-left.
+**Updating from v0.7.0 – v0.7.5:** Just open Whiskey Launcher and click **Check Update** at the bottom-left (or open **Version Vault** to rollback to any previous release in 1 click).
 
 ---
 
@@ -185,11 +186,11 @@ Open **NVIDIA Control Panel &rarr; Manage 3D Settings**, set **Vertical sync** t
 
 - **Edisi NVIDIA &amp; AMD terpisah:** Unduh ZIP sesuai GPU yang dipakai. User `v0.7.0` / `v0.7.1` / `v0.7.2` bisa langsung klik **Check Update** di pojok kiri bawah launcher — update otomatis tanpa menghapus save, config, shader cache, atau folder SDK.
 - **Default bersih di v0.7.3:** Semua toggle **Whiskey Tuning**, Dynamic Weather / Rain Fix, Frame Generation, Reflex 2 Frame Warp, dan DLSS 5 mulai dalam kondisi **OFF / Stock / Auto** untuk instalasi baru. Bebas atur sendiri, atau klik **Auto-Apply Recommended** biar disesuaikan sama hardware.
-- **Baru di v0.7.3:**
-  - **Desain Baru F9 &amp; F10 (Nothing Dot Pro):** Angka FPS LED dot-matrix 5&times;7 native (tanpa font eksternal), equalizer frametime 34-kolom, meteran dot GPU/CPU/VRAM dengan penanda budget WDDM, header dinamis `W WHISKEY // v0.7.3`, serta menu F10 kapsul obsidian yang sinkron langsung dengan 11 tema warna.
-  - **Dynamic Weather Fix &amp; Free-Roam Rain Fix:** Switch opt-in di Launcher &amp; live toggle F10 biar cuaca dinamis dan hujan free-roam hidup alami (0% beban FPS, tetap menjaga cuaca misi/cutscene).
-  - **Anti-Freeze &amp; Rem VRAM Cutscene 6 GB:** Teruji maraton **2 jam 42 menit non-stop (`0` error, `0` crash)** — perbaikan pre-prime L3 `world_live`, penggabungan batch copy-slab zero-clear, rem darurat 1-mip khusus cutscene spill + reclaim cepat `150 ms` saat potong kamera `>300m`, serta perbaikan pacing kamera Streamline 3&times;/4&times; FG.
-  - **Profil PS5 Pro (12GB+), 120 FPS Cap, Native Ultrawide &amp; Anti-Crash Bundle:** Tambahan profil **PS5 Pro &middot; 12GB+**, cap `120 FPS` aman untuk layar 60 Hz, dukungan Ultrawide (`3840&times;1600`, `5120&times;1440`, `5120&times;2160`), center stik DualSense/DS4 presisi (`128 &rarr; 0`), dan isolasi DLL Windows di Launcher.
+- **Baru di v0.7.6 (0% rebuild shader cache):**
+  - **Desain Baru F9 &amp; F10 (SF90 Modena + Frame Trace B):** 3 sel hero miring (`SHOWN + REAL FPS`, `FRAMETIME + SPIKE`, `VRAM + TARGET`), grafik **Frame Trace B** 36 bar miring `-12&deg;`, banner *Compiling Pipelines* baru, serta modal kotak terpusat **WHISKEY SETTINGS** (F10).
+  - **Intel XeSS SR + XeSS FG (2&times;–4&times;):** Integrasi penuh Intel XeSS Super Resolution &amp; Frame Generation (SDK 3.0.2 + XeLL) untuk semua GPU SM 6.4+ (2&times; di RTX/Radeon, hingga 4&times; di Intel Arc), lengkap dengan DLL `xess\`.
+  - **Compaction VRAM 6 GB + VRS + Smart Auto DLSS Preset:** Compaction fragmentasi `texheap`, `LARP_SEND_AS_PREPARED=0`, toggle **Variable-Rate Shading (`vrs_enabled`)**, dan preset DLSS lengkap (`Default/Auto` otomatis pilih `L` / `M` / `K`). Teruji 58 menit non-stop di RTX 4050 6 GB (`0` error, `0` crash, median VRAM `5147 / 5152 MB`).
+  - **Launcher UX Baru:** Popup **Check Update + Version Vault (1-klik Rollback)** terpadu, menu **Play** split-button bersih, drawer **Show Changed (N)**, **First-Time Setup Wizard**, auto-recovery save `00000000 &rarr; 7952987A`, Yellow-Cast Reduction, dan First-Person FOV.
 
 **Cara pasang singkat:**
 1. Unduh ZIP sesuai GPU dari [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest), ekstrak ke SSD internal (misal `D:\WHISKEY LAUNCHER`).

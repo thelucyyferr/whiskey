@@ -192,6 +192,22 @@ pub struct Resource {
 impl Resource {
     /// A 2D texture in host state `state`.
     pub fn texture(native: *mut c_void, state: u32) -> Self {
+        Self::texture_described(native, state, 0, 0, 0, 0, 0, 0)
+    }
+
+    /// A 2D texture with full D3D12 descriptor metadata so Streamline does not
+    /// have to infer or guess resource dimensions, format, or flags.
+    #[allow(clippy::too_many_arguments)]
+    pub fn texture_described(
+        native: *mut c_void,
+        state: u32,
+        width: u32,
+        height: u32,
+        native_format: u32,
+        mip_levels: u32,
+        array_layers: u32,
+        flags: u32,
+    ) -> Self {
         Resource {
             base: BaseStructure::new(RESOURCE, 1),
             kind: RESOURCE_TEX2D,
@@ -199,13 +215,13 @@ impl Resource {
             memory: std::ptr::null_mut(),
             view: std::ptr::null_mut(),
             state,
-            width: 0,
-            height: 0,
-            native_format: 0,
-            mip_levels: 0,
-            array_layers: 0,
+            width,
+            height,
+            native_format,
+            mip_levels,
+            array_layers,
             gpu_virtual_address: 0,
-            flags: 0,
+            flags,
             usage: 0,
             internal_flags: 0,
             reserved: 0,

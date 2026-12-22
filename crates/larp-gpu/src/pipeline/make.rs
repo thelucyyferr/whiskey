@@ -185,7 +185,9 @@ impl Pending {
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
         let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
-        let keep_no_depth = !compute && !keep_drawn && keep_preload_no_depth(self.graphics.as_deref());
+        let over_vram_target = crate::cardmem::over_target();
+        let keep_no_depth =
+            !compute && !keep_drawn && !over_vram_target && keep_preload_no_depth(self.graphics.as_deref());
         // A quad mask variant is kept once made, under the same commit
         // guard as the drawn ones: the runs list a few hundred
         // (`super::created::note_quad`) and make them while the title is
@@ -195,11 +197,11 @@ impl Pending {
         let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
         // One the title created during its world's load (`LARP_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
-        // commit guard and 6 GB VRAM guard as speculative prewarms.
+        // commit guard and global VRAM target guard as speculative prewarms.
         let world = !compute
             && kept_under_commit_guard(
                 self.world.load(Ordering::Relaxed),
-                DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::vram_guard_over_target(),
+                DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || over_vram_target,
             );
         let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || keep_no_depth || world;
         let warming = self.needs_blob_only(keep_resident);
@@ -1512,7 +1514,7 @@ fn world_load_admits(p: &Pending) -> bool {
     if marked.is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
         refresh_drawn_commit_guard();
     }
-    if !world_load_may_mark(marked, DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::vram_guard_over_target()) {
+    if !world_load_may_mark(marked, DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::over_target()) {
         return false;
     }
     WORLD_LOAD_MARKED.fetch_add(1, Ordering::Relaxed) < WORLD_LOAD_MAX
@@ -1540,7 +1542,7 @@ fn in_play_prewarm_admits(p: &Pending) -> bool {
     }
     if !kept_under_commit_guard(
         marked < IN_PLAY_PREWARM_MAX,
-        DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::vram_guard_over_target(),
+        DRAWN_COMMIT_LOW.load(Ordering::Relaxed) || crate::cardmem::over_target(),
     ) {
         return false;
     }

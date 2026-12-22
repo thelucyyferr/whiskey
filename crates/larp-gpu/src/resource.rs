@@ -2993,6 +2993,7 @@ impl Drop for Resource {
         }
         crate::texture::forget(this_addr);
         crate::descriptor::forget(this_addr);
+        crate::hairtables::forget(this_addr);
         crate::copyback::buffers::forget(this_addr);
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).

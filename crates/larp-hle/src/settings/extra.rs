@@ -280,6 +280,68 @@ fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io
     std::fs::write(path, out.join("\r\n") + "\r\n")
 }
 
+/// Maps a live environment variable or CLI flag value to an index in `o.values`
+/// so env-fixed rows display the active runtime choice instead of the ini default.
+fn effective_override_index(o: &Start, raw: &str) -> Option<usize> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let canonical: &str = match o.key {
+        "fg_backend" => match lower.as_str() {
+            "streamline" | "sl" => "streamline",
+            "ngx" | "native" => "ngx",
+            _ => lower.as_str(),
+        },
+        "advisor" => match lower.as_str() {
+            // `LARP_NO_ADVISOR=1` disables the advisor; `0` keeps it enabled.
+            "1" | "true" | "on" | "yes" => "0",
+            "0" | "false" | "off" | "no" => "1",
+            _ => return None,
+        },
+        "mfg_unlocker" | "invert_y" | "wheel_invert" | "stretch" | "panel_small_detail" => {
+            match lower.as_str() {
+                "1" | "true" | "on" | "yes" => "1",
+                "0" | "false" | "off" | "no" => "0",
+                _ => lower.as_str(),
+            }
+        }
+        "perf_overlay" => match lower.as_str() {
+            "0" | "off" | "false" | "no" => "0",
+            "mini" | "small" | "compact" => "mini",
+            "1" | "on" | "true" | "full" | "medium" => "1",
+            _ => lower.as_str(),
+        },
+        "ds_triggers" | "ds_haptics" => match lower.as_str() {
+            "auto" => "auto",
+            "1" | "true" | "on" | "yes" => "1",
+            "0" | "false" | "off" | "no" => "0",
+            _ => lower.as_str(),
+        },
+        _ => lower.as_str(),
+    };
+    o.values.iter().position(|(v, _)| v.eq_ignore_ascii_case(canonical))
+}
+
+fn override_raw(first: &'static str) -> Option<String> {
+    if first.starts_with("--") {
+        let mut args = std::env::args();
+        let prefix = format!("{first}=");
+        while let Some(arg) = args.next() {
+            if arg == first {
+                return args.next();
+            }
+            if let Some(rest) = arg.strip_prefix(&prefix) {
+                return Some(rest.to_owned());
+            }
+        }
+        None
+    } else {
+        std::env::var(first).ok()
+    }
+}
+
 /// The index of a start option's value as kept (0, the default, when not kept).
 pub(super) fn current(s: &State, i: usize) -> usize {
     if STARTS[i].key == "graphics_preset" {
@@ -289,6 +351,13 @@ pub(super) fn current(s: &State, i: usize) -> usize {
     if o.key == "panel_shown" {
         // (What shows now: F9 changes it too.)
         return larp_gpu::overlay::perf::size() as usize;
+    }
+    if fixed(i)
+        && let Some(first) = o.first
+        && let Some(raw) = override_raw(first)
+        && let Some(idx) = effective_override_index(o, &raw)
+    {
+        return idx;
     }
     let kept = match o.store {
         Store::Menu => menu::value(s, o.key),

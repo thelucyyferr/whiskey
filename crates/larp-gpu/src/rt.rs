@@ -4009,7 +4009,7 @@ fn record_jobs(
             // Its compacted size's qword.
             let slot = post.as_ref().filter(|_| compactable).map(|p| {
                 slots += 1;
-                (p.clone(), slots - 1)
+                (p.mapped.clone(), slots - 1)
             });
             let at = slot.as_ref().map(|s| s.1);
             if job.top {
@@ -4142,7 +4142,7 @@ fn record_jobs(
         before.push(uav_barrier());
     }
     if let Some(p) = &post {
-        before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
+        before.push(transition(p.gpu(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
     }
     // SAFETY: an open list; the post-build buffer is new, in the common state.
     if !before.is_empty() {
@@ -4170,18 +4170,24 @@ fn record_jobs(
         }
         write_copies(&ready.copies, l, &jobs, &writes, &spans);
         passes = true;
+        if order_position_copies() {
+            // Keep position copy dispatches ordered before AS builds on Radeon (#4910)
+            // and NVIDIA/vkd3d-proton (#6204); 0% overhead on native NVIDIA.
+            // SAFETY: an open list, after the position copies and before any build.
+            unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
+        }
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    let max_concurrent = rt_max_concurrent_builds();
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
-        let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
+        let post_gpu = post.as_ref().map_or(0, |p| p.gpu().GetGPUVirtualAddress());
         // Track scratch and destination intervals (and their exact host resources)
-        // written since the last UAV barrier in this batch (upstream #5464). Disjoint
-        // builds emit zero extra barriers; overlapping scratch or destination ranges
-        // emit scoped `uav_barrier_for` only on the active batch resources instead of
-        // flushing the entire GPU with a NULL UAV barrier.
+        // written since the last UAV barrier in this batch (upstream #5464, #4910).
+        // Disjoint builds emit zero extra barriers on NVIDIA; overlapping ranges
+        // or the RDNA 2 concurrent build cap (4) emit scoped `uav_barrier_for`.
         let mut active_scratch: Vec<(u64, u64)> = Vec::new();
         let mut active_dest: Vec<(u64, u64)> = Vec::new();
         let mut active_resources: Vec<ID3D12Resource> = Vec::new();
@@ -4194,10 +4200,13 @@ fn record_jobs(
             let s_range = (s_addr, s_addr.saturating_add(*need));
             let d_addr = desc.DestAccelerationStructureData;
             let d_range = (d_addr, d_addr.saturating_add(*dest_size));
-            if batch_needs_barrier(&mut active_scratch, &mut active_dest, s_range, d_range) {
+            if batch_needs_barrier_limited(&mut active_scratch, &mut active_dest, s_range, d_range, max_concurrent) {
                 if !active_resources.is_empty() {
-                    let scoped: Vec<D3D12_RESOURCE_BARRIER> =
+                    let mut scoped: Vec<D3D12_RESOURCE_BARRIER> =
                         active_resources.iter().map(uav_barrier_for).collect();
+                    if let Some(staged) = post.as_ref().and_then(|p| p.staging.as_ref()) {
+                        scoped.push(uav_barrier_for(staged));
+                    }
                     l4.ResourceBarrier(&scoped);
                 } else {
                     l4.ResourceBarrier(&[uav_barrier()]);
@@ -4240,15 +4249,17 @@ fn record_jobs(
         }
         if let Some(post) = &post {
             after.push(transition(
-                &post.resource,
+                post.gpu(),
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             ));
-            l.keep(&post.resource);
         }
         if !after.is_empty() {
             l4.ResourceBarrier(&after);
         }
+    }
+    if let Some(post) = &post {
+        post.finish(l, slots);
     }
     for (dest, resource, gpu, span, holds) in &tops {
         shown_built(l, *dest, resource, *gpu, span, holds);
@@ -4445,15 +4456,28 @@ fn ranges_overlap((a0, a1): (u64, u64), (b0, b1): (u64, u64)) -> bool {
 }
 
 /// Returns `true` when the next acceleration-structure build in a batch overlaps any scratch or
-/// destination interval written since the previous UAV barrier, resetting the active sets to this
-/// build so callers emit a `uav_barrier()` before recording it (upstream #5464).
+/// destination interval written since the previous UAV barrier, or reaches `max_concurrent_builds`
+/// (RDNA 2 stability cap `#4910`), resetting the active sets so callers emit a scoped barrier.
+#[cfg(test)]
 fn batch_needs_barrier(
     active_scratch: &mut Vec<(u64, u64)>,
     active_dest: &mut Vec<(u64, u64)>,
     scratch: (u64, u64),
     dest: (u64, u64),
 ) -> bool {
-    let overlaps = active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
+    batch_needs_barrier_limited(active_scratch, active_dest, scratch, dest, 0)
+}
+
+fn batch_needs_barrier_limited(
+    active_scratch: &mut Vec<(u64, u64)>,
+    active_dest: &mut Vec<(u64, u64)>,
+    scratch: (u64, u64),
+    dest: (u64, u64),
+    max_concurrent_builds: u32,
+) -> bool {
+    let at_limit = max_concurrent_builds != 0 && active_dest.len() >= max_concurrent_builds as usize;
+    let overlaps = at_limit
+        || active_scratch.iter().any(|&r| ranges_overlap(scratch, r))
         || active_dest.iter().any(|&r| ranges_overlap(dest, r));
     if overlaps {
         active_scratch.clear();
@@ -4464,20 +4488,86 @@ fn batch_needs_barrier(
     overlaps
 }
 
+/// Whether position copy dispatches must be separated from AS builds by a UAV
+/// barrier (`#4910` Radeon, `#6204` NVIDIA/vkd3d-proton; off on native NVIDIA).
+fn order_position_copies() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        match std::env::var("LARP_RT_ORDER_POSITION_COPIES").ok().as_deref().map(str::trim) {
+            Some("0") => false,
+            Some("1") => true,
+            _ => host().is_some_and(|h| h.is_amd() || (h.is_discrete_nvidia() && crate::host::on_wine())),
+        }
+    })
+}
+
+/// Maximum concurrent AS builds between UAV barriers (`#4910`): 4 on AMD RDNA 2,
+/// 0 (hazard-only) on NVIDIA and RDNA 3+. Overridable via `LARP_RT_MAX_BATCH`.
+fn rt_max_concurrent_builds() -> u32 {
+    static MAX: OnceLock<u32> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        std::env::var("LARP_RT_MAX_BATCH")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or_else(|| if host().is_some_and(|h| h.is_amd_rdna2()) { 4 } else { 0 })
+    })
+}
+
+/// Structures and title slots retain only the mapped results. On AMD Radeon,
+/// a separate VRAM query UAV (`staging`) avoids writing post-build sizes
+/// directly into host-visible shared memory (#4910) and lives only through reset.
+struct PostBuildOutput {
+    mapped: Arc<PostBuild>,
+    staging: Option<ID3D12Resource>,
+}
+
+impl PostBuildOutput {
+    fn gpu(&self) -> &ID3D12Resource {
+        self.staging.as_ref().unwrap_or(&self.mapped.resource)
+    }
+
+    fn finish(&self, l: &HostList, slots: u32) {
+        l.keep(&self.mapped.resource);
+        if let Some(staging) = &self.staging {
+            l.keep(staging);
+            if slots > 0 {
+                // SAFETY: both buffers cover `8 * slots` bytes and are held by `l`.
+                unsafe { l.list.CopyBufferRegion(&self.mapped.resource, 0, staging, 0, 8 * u64::from(slots)) };
+            }
+        }
+    }
+}
+
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
 const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0 as u32;
 
-/// A [`PostBuild`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
+/// A [`PostBuildOutput`] of `qwords` qwords, zeroed; `None` (counted: no buffer) when it cannot be
 /// made, and then the call's structures have no compacted size.
-fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
-    let (resource, data) = host()?.shared_scratch(crate::hostmem::Pool::RayTracing, qwords * 8).or_else(|| {
+fn post_build(qwords: u64) -> Option<PostBuildOutput> {
+    let host = host()?;
+    let pool = crate::hostmem::Pool::RayTracing;
+    let bytes = qwords * 8;
+    let allocate = || {
+        if host.is_amd() {
+            let staging = buffer(bytes, D3D12_RESOURCE_STATE_COMMON, "host ray tracing: size queries")?;
+            let resource = host.read_back_buffer(pool, bytes)?;
+            let mut data = std::ptr::null_mut();
+            // SAFETY: persistently map the READBACK buffer for its lifetime.
+            unsafe { resource.Map(0, None, Some(&mut data)) }.ok()?;
+            Some((resource, data.cast::<u8>(), Some(staging)))
+        } else {
+            let (resource, data) = host.shared_scratch(pool, bytes)?;
+            Some((resource, data, None))
+        }
+    };
+    let (resource, data, staging) = allocate().or_else(|| {
         C[C_NO_MEMORY].fetch_add(1, Ordering::Relaxed);
         None
     })?;
     crate::host::name(&resource, || "host ray tracing: compacted sizes".into());
     // SAFETY: the mapping of a buffer of that many bytes.
-    unsafe { std::ptr::write_bytes(data, 0, qwords as usize * 8) };
-    Some(Arc::new(PostBuild { resource, data }))
+    unsafe { std::ptr::write_bytes(data, 0, bytes as usize) };
+    Some(PostBuildOutput { mapped: Arc::new(PostBuild { resource, data }), staging })
 }
 
 /// After the builds of [`record_jobs`] on `l` (their post-build information
@@ -4490,7 +4580,7 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
 /// memory, or that has no copy, is not answered (counted).
 fn give_sizes(
     l: &HostList,
-    post: Option<&Arc<PostBuild>>,
+    post: Option<&PostBuildOutput>,
     jobs: &[Job],
     descs: &[(D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usize, Option<u32>)],
 ) {
@@ -4522,9 +4612,9 @@ fn give_sizes(
             // the slot remembers its answer for the title's own copy of it into the entry's
             // readback buffer ([`size_copied`]), which is what its CPU reads.
             if crate::regions::owned(dest as usize, 8) {
-                let from = post.data as usize + 8 * *slot as usize;
+                let from = post.mapped.data as usize + 8 * *slot as usize;
                 l.defer_write(dest as *mut u8, crate::queue::Written::Mapped(from), 8);
-                SLOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(dest, (post.clone(), from));
+                SLOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(dest, (post.mapped.clone(), from));
                 continue;
             }
             let Some(copy) = crate::shadow::find(dest, 8).filter(|c| c.left(dest) >= 8 && !c.owned() && !c.uploaded())
@@ -4536,7 +4626,7 @@ fn give_sizes(
             copy.gpu_writes(l, dest, 8);
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
             // kept by its refresh).
-            unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), &post.resource, 8 * u64::from(*slot), 8) };
+            unsafe { l.list.CopyBufferRegion(&copy.buffer, copy.offset(dest), post.gpu(), 8 * u64::from(*slot), 8) };
             {
                 use windows::core::Interface;
                 let ptr = copy.buffer.as_raw() as usize;
@@ -7724,6 +7814,19 @@ mod live_parts_tests {
         assert!(batch_needs_barrier(&mut scratch, &mut dest, (0x4000, 0x5000), (0x12800, 0x13800)));
         assert_eq!(scratch, vec![(0x4000, 0x5000)]);
         assert_eq!(dest, vec![(0x12800, 0x13800)]);
+
+        // RDNA 2 concurrent build limit (4) flushes every 4 disjoint builds (#4910).
+        let (mut s4, mut d4) = (Vec::new(), Vec::new());
+        for n in 0..12u64 {
+            let wait = super::batch_needs_barrier_limited(
+                &mut s4,
+                &mut d4,
+                (0x10000 + n * 256, 0x10000 + (n + 1) * 256),
+                (0x20000 + n * 256, 0x20000 + (n + 1) * 256),
+                4,
+            );
+            assert_eq!(wait, n != 0 && n % 4 == 0);
+        }
     }
 
     #[test]

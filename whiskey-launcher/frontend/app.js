@@ -51,10 +51,35 @@ const INFO_DOCS = {
     body: "Toggles the game's built-in camera motion blur pass.",
     rec: "Recommended: Off for sharper movement.",
   },
+  motion_blur_limit: {
+    title: "Motion Blur Limit",
+    body: "Caps the maximum pixel length of camera motion blur streaks (title default is 16).",
+    rec: "Recommended: Default (16) or 8 for tighter blur.",
+  },
+  motion_blur_scale: {
+    title: "Motion Blur Scale",
+    body: "Multiplier on the strength of the title's motion blur pass (title default is 1.0×).",
+    rec: "Recommended: Default (1.0×) or 0.5× for lighter motion blur.",
+  },
   exposure: {
     title: "Exposure (EV)",
     body: "Adjusts overall brightness offset in EV stops for the final image.",
     rec: "Recommended: Default (0.0 EV).",
+  },
+  gamma: {
+    title: "Gamma",
+    body: "Controls the title's output gamma curve (title default is 15 = γ 2.4; lower is brighter, higher is darker).",
+    rec: "Recommended: Default (15).",
+  },
+  sync_interval: {
+    title: "Sync Interval (VSync)",
+    body: "Sets display refresh ticks per frame (1–4) when the frame-rate cap is uncapped.",
+    rec: "Recommended: Default.",
+  },
+  color_filter: {
+    title: "Colour Filter (Yellow-Cast Reduction)",
+    body: "Live scene-only yellow-cast reduction applied before Frame Generation and UI overlays (SDR & HDR10). At 0% it allocates zero VRAM and adds zero GPU cost.",
+    rec: "Recommended: Default (0%) for original look, or 50%–75% for a cleaner neutral tone.",
   },
   hud_placement: {
     title: "HUD Placement",
@@ -91,6 +116,16 @@ const INFO_DOCS = {
     body: "Color palette & accent tint for the Cask Reserve F9 overlay, F10 menu, and pipeline banner.",
     rec: "Recommended: Whiskey Amber or Whiskey Brown.",
   },
+  f10_style: {
+    title: "F10 Menu Style",
+    body: "Switches between Nothing Dot Pro (centered floating modal) and the classic side panel layout for the in-game F10 menu.",
+    rec: "Recommended: Nothing Dot Pro.",
+  },
+  panel_small_detail: {
+    title: "Compact Panel Detail (F9)",
+    body: "Shows extra telemetry details inside the compact F9 overlay strip (LARP_PANEL_SMALL_DETAIL).",
+    rec: "Recommended: On.",
+  },
   advisor: {
     title: "In-Game Advisor Hints",
     body: "Shows helpful runtime warnings if VRAM or pagefile hits critical thresholds.",
@@ -103,7 +138,7 @@ const INFO_DOCS = {
   },
   upscaler: {
     title: "Upscaler",
-    body: "Renders internally at a lower resolution and reconstructs sharp output via NVIDIA DLSS or AMD FSR 3.1.",
+    body: "Renders internally at a lower resolution and reconstructs sharp output via NVIDIA DLSS, AMD FSR 3.1, or DittoSR.",
     rec: "Recommended: DLSS on RTX GPUs.",
   },
   upscaler_scale: {
@@ -111,10 +146,15 @@ const INFO_DOCS = {
     body: "Internal render percentage before upscaling. Lower scale gives higher FPS and lower VRAM usage.",
     rec: "Recommended: 53.3% (Balanced-Low) or 58% on RTX 4050.",
   },
+  scaling_mode: {
+    title: "Title Render Scale (Upscaler Off)",
+    body: "Controls the title's own native render resolution ratio (1/2 to 1/1) when DLSS / FSR / DittoSR upscaling is turned Off.",
+    rec: "Recommended: Default (only applies when Upscaler is Off).",
+  },
   dlss_preset: {
     title: "DLSS Model Preset",
-    body: "Selects the NVIDIA DLSS neural model. Preset K/M uses the latest transformer model for crisper motion.",
-    rec: "Recommended: Preset M or K.",
+    body: "Selects the NVIDIA NGX DLSS neural model. Presets J/K (DLSS 4) and L/M (DLSS 4.5) use Transformer models for sharpest detail and motion stability. Presets A–F use lighter CNN models (Preset E is the fastest CNN for lowest GPU ms on 6 GB cards).",
+    rec: "Recommended: Preset K (balanced), M (Performance), or E (lowest GPU ms).",
   },
   sharpening: {
     title: "Sharpening",
@@ -123,18 +163,23 @@ const INFO_DOCS = {
   },
   frame_gen: {
     title: "Frame Generation",
-    body: "Generates intermediate frames (2×, 3×, 4×) for smoother motion. 3×/4× on RTX 40 requires MFG Unlocker.",
-    rec: "Recommended: 2× (or Off if you prefer lowest input lag).",
+    body: "Generates intermediate frames (2×, 3×, 4×, 5×, 6×) for smoother motion. 3×–6× on RTX 40 require MFG Unlocker.",
+    rec: "Recommended: 2× or 3× (4×–6× if your base FPS is steady).",
   },
   frame_generator: {
     title: "Frame Generator",
-    body: "Selects which frame generation engine runs: NVIDIA DLSS FG, AMD FSR FG, or built-in MVFG.",
+    body: "Selects which frame generation engine runs: NVIDIA DLSS FG, AMD FSR FG, built-in MVFG (any GPU, up to 6×), or DittoSR FG.",
     rec: "Recommended: NVIDIA DLSS FG on RTX 40.",
   },
   fg_backend: {
     title: "Frame Gen Backend",
-    body: "Native NGX hooks directly into NVIDIA NGX; Streamline uses sl.interposer.dll for compatibility with MFG Unlocker.",
-    rec: "Recommended: Native NGX (switch to Streamline when using MFG Unlocker).",
+    body: "Native NGX hooks directly into NVIDIA NGX; Streamline uses sl.interposer.dll with inline ONLY_VALID_NOW anti-ghosting and Reflex 2 Frame Warp support.",
+    rec: "Recommended: Streamline (for clean anti-ghosting & Reflex 2) or Native NGX (lowest VRAM).",
+  },
+  fg_camera: {
+    title: "FG Camera Mode (Streamline)",
+    body: "Chooses whether Streamline DLSS Frame Generation receives the title's real camera matrices (Default) or projection-only identity clip transforms.",
+    rec: "Recommended: Auto / Real Camera (switch to Projection Only if you want to test alternative camera reprojection).",
   },
   reflex: {
     title: "NVIDIA Reflex",
@@ -142,8 +187,8 @@ const INFO_DOCS = {
     rec: "Recommended: On.",
   },
   mfg_unlocker: {
-    title: "MFG Unlocker (3×/4×/5×)",
-    body: "Enables the MFG Unlocker add-on to unlock 3×/4×/5× Multi-Frame Generation on RTX 40 cards. Multipliers above 2× stay locked until MFG Unlocker is installed and enabled.",
+    title: "MFG Unlocker (3×–6×)",
+    body: "Enables the MFG Unlocker add-on to unlock 3×/4×/5×/6× Multi-Frame Generation on RTX 40 cards. Multipliers above 2× stay locked until MFG Unlocker is installed and enabled.",
     rec: "Recommended: Off unless you installed MFG Unlocker in Add-ons.",
   },
   frame_warp: {
@@ -201,6 +246,11 @@ const INFO_DOCS = {
     body: "Automatically centers the camera behind your car while driving (also toggleable with F8).",
     rec: "Recommended: On or Auto.",
   },
+  keyboard_driving: {
+    title: "Keyboard Driving",
+    body: "Overrides LARP_KEYBOARD_DRIVING for smooth WASD steering curves when driving on keyboard. Default respects controls.ini & F10.",
+    rec: "Recommended: Default (or On if driving on keyboard).",
+  },
   invert_y: {
     title: "Invert Mouse Y-Axis",
     body: "Reverses vertical mouse look direction.",
@@ -242,9 +292,14 @@ const INFO_DOCS = {
     rec: "Keep on your fastest internal NVMe SSD.",
   },
   first_person: {
-    title: "First-Person Camera (F7)",
-    body: "Enables experimental first-person view on foot and while driving (toggle in-game with F7).",
+    title: "First-Person Camera (F7 / X+Down)",
+    body: "Enables experimental first-person view on foot and while driving (toggle in-game with F7 on keyboard or X/Square + D-Pad Down on controller).",
     rec: "Recommended: Off by default.",
+  },
+  first_person_fov: {
+    title: "First-Person FOV (Experimental)",
+    body: "Sets horizontal 16:9 field of view (60°–120°) while in first-person view while preserving aim/zoom ratio. Build 1.0.2.1 only.",
+    rec: "Recommended: Default (or 90°–100° when playing in First-Person).",
   },
   skip_intro: {
     title: "Skip Intro Logos",
@@ -336,6 +391,11 @@ const INFO_DOCS = {
     body: "Spawns 2 additional low-priority DirectStorage worker threads alongside Whiskey's 2× faster SIMD BCPack decoder to accelerate texture & world streaming when entering dense districts.",
     rec: "Optional: Great on 8+ thread CPUs with NVMe SSDs.",
   },
+  vrs_enabled: {
+    title: "Variable-Rate Shading (VRS)",
+    body: "Zero visual loss — enables hardware Variable-Rate Shading (vrs_enabled = on) on RTX 20/30/40/50 & RDNA2+ to lower pixel-shader ms.",
+    rec: "Recommended ON for 6 GB / mid-range GPUs.",
+  },
   unlock_ultimate_edition: {
     title: "Ultimate Edition Upgrade (LARP_OWNED: 9PN4LLBR8RCH)",
     body: "Passes Store ID 9PN4LLBR8RCH via LARP_OWNED so the offline store layer grants the Ultimate Edition Upgrade durable entitlement. Verification logs appear directly in Console.",
@@ -400,6 +460,16 @@ const INFO_DOCS = {
     title: "Stream Pool Budget",
     body: "Sets the soft category streaming target in MB while preserving the native total pool so animations and required assets never fail to load.",
     rec: "Recommended: Auto (Smart Category Scaling).",
+  },
+  card_budget: {
+    title: "Card VRAM Budget",
+    body: "Overrides the GPU VRAM budget (--card-budget) used for texture mip trimming and eviction pressure.",
+    rec: "Recommended: Auto (uses your GPU's real DXGI budget).",
+  },
+  nvapi_cvv: {
+    title: "NVAPI CPU-Visible VRAM (CVV)",
+    body: "Opt-in NVIDIA NVAPI CPU-Visible VRAM fallback for Resizable BAR / expanded BAR1 (>256 MiB) when D3D12 GPU_UPLOAD is unavailable (e.g. RTX 20 Turing or pre-24H2 Windows). Takes effect on next launch.",
+    rec: "Recommended: Off by default (leave off on Windows 11 24H2+ RTX 40/50).",
   },
   force_af: {
     title: "Force Anisotropic Filtering",
@@ -505,21 +575,30 @@ function populateForm() {
   setVal("cfg-object-lod", cfg.object_lod || "default");
   setVal("cfg-crowd-density", cfg.crowd_density || "100%");
   setVal("cfg-traffic-density", cfg.traffic_density || "100%");
+  setVal("cfg-mb-limit", cfg.motion_blur_limit || "default");
+  setVal("cfg-mb-scale", cfg.motion_blur_scale || "default");
   setVal("cfg-exposure", cfg.exposure);
+  setVal("cfg-gamma", cfg.gamma || "default");
+  setVal("cfg-sync-interval", cfg.sync_interval || "default");
+  setVal("cfg-color-filter", cfg.color_filter || "default");
   setVal("cfg-hud-place", cfg.hud_placement);
   setVal("cfg-hud-scale", cfg.hud_scale);
   setVal("cfg-panel-corner", cfg.panel_corner);
   setVal("cfg-panel-scale", cfg.panel_scale);
   setVal("cfg-panel-opacity", cfg.panel_opacity);
   setVal("cfg-panel-color", cfg.panel_color);
+  setVal("cfg-f10-style", cfg.f10_style || "new");
+  setChk("cfg-panel-small-detail", cfg.panel_small_detail !== false);
   setChk("cfg-advisor", cfg.advisor);
 
   // Upscaling & FG
   setVal("cfg-upscaler-scale", cfg.upscaler_scale);
+  setVal("cfg-scaling-mode", cfg.scaling_mode || "default");
   setVal("cfg-dlss-preset", cfg.dlss_preset);
   setVal("cfg-sharpening", cfg.sharpening);
   setVal("cfg-fg-gen", cfg.frame_generator);
   setVal("cfg-fg-backend", cfg.fg_backend || "ngx");
+  setVal("cfg-fg-camera", cfg.fg_camera || "default");
   setChk("cfg-mfg", cfg.mfg_unlocker);
   setChk("cfg-frame-warp", !!cfg.frame_warp);
   setVal("cfg-frame-warp-reach", cfg.frame_warp_reach || "1.9");
@@ -541,6 +620,7 @@ function populateForm() {
   // Game & Folders
   setVal("cfg-gamedir", cfg.game_dir);
   setChk("cfg-first-person", cfg.first_person);
+  setVal("cfg-fp-fov", cfg.first_person_fov || "default");
   setChk("cfg-skip-intro", cfg.skip_intro);
   setChk("cfg-trainer", cfg.trainer);
   setChk("cfg-weather-fix", !!cfg.weather_fix);
@@ -565,10 +645,13 @@ function populateForm() {
   setChk("cfg-amd-rt-min", !!cfg.amd_rt_min_preset);
   setChk("cfg-async-heap-reap", !!cfg.async_heap_reap);
   setChk("cfg-dstorage-burst", !!cfg.dstorage_burst);
+  setChk("cfg-vrs-enabled", !!cfg.vrs_enabled);
   setChk("cfg-12gb", !!cfg.whiskey_low_ram_12gb);
   setVal("cfg-inflate-mb", cfg.inflate_cache_mb || "0");
   setVal("cfg-kept-mips", cfg.kept_mips_mb || "Auto");
   setVal("cfg-stream-budget", cfg.stream_budget || "Auto");
+  setVal("cfg-card-budget", cfg.card_budget || "Auto");
+  setChk("cfg-nvapi-cvv", !!cfg.nvapi_cvv);
   setVal("cfg-dstorage-cache", cfg.dstorage_cache_gb || "Auto");
   setVal("cfg-pipeline-workers", cfg.pipeline_workers || "Auto");
   setVal("cfg-xma-buffer", cfg.xma_audio_buffer_ms || "60");
@@ -610,9 +693,10 @@ function applyEditionAndLocks() {
     if (cfg.upscaler === "dlss") cfg.upscaler = "fsr";
     if (cfg.frame_generator === "dlss") cfg.frame_generator = "fsr";
     if (cfg.fg_backend === "streamline") cfg.fg_backend = "ngx";
+    if (cfg.nvapi_cvv) cfg.nvapi_cvv = false;
   }
 
-  // Lock MFG Unlocker switch & 3x / 4x / 5x Frame Gen until MFG Unlocker is installed (NVIDIA Edition).
+  // Lock MFG Unlocker switch & 3x / 4x / 5x / 6x Frame Gen until MFG Unlocker is installed (NVIDIA Edition).
   // Unlocks automatically as soon as MFG Unlocker is installed — subtle hover nudge & tooltip only.
   const mfgInstalled = mfgInstalledKnown !== null ? mfgInstalledKnown : !!lastSysInfo?.mfg_installed;
   const mfgKnown = mfgInstalledKnown !== null || lastSysInfo !== null;
@@ -678,16 +762,16 @@ function applyEditionAndLocks() {
     mfgHint.classList.toggle("mfg-warn-hint", mfgLocked);
     if (mfgLocked) {
       mfgHint.textContent = cfg.ui_lang === "id"
-        ? "Download MFG Unlocker dulu di tab Add-ons untuk membuka switch ini & Frame Gen 3x / 4x / 5x."
-        : "Download MFG Unlocker first in the Add-ons tab to unlock this switch & 3x / 4x / 5x.";
+        ? "Download MFG Unlocker dulu di tab Add-ons untuk membuka switch ini & Frame Gen 3x / 4x / 5x / 6x."
+        : "Download MFG Unlocker first in the Add-ons tab to unlock this switch & 3x / 4x / 5x / 6x.";
     } else if (mfgInstalled) {
       mfgHint.textContent = cfg.mfg_unlocker
         ? (cfg.ui_lang === "id"
-            ? "MFG Unlocker aktif — Frame Gen 3x / 4x / 5x terbuka."
-            : "MFG Unlocker active — 3x / 4x / 5x unlocked.")
+            ? "MFG Unlocker aktif — Frame Gen 3x / 4x / 5x / 6x terbuka."
+            : "MFG Unlocker active — 3x / 4x / 5x / 6x unlocked.")
         : (cfg.ui_lang === "id"
-            ? "MFG Unlocker terpasang — nyalakan switch atau pilih 3x / 4x / 5x untuk mengaktifkan."
-            : "MFG Unlocker installed — turn on or select 3x / 4x / 5x to activate.");
+            ? "MFG Unlocker terpasang — nyalakan switch atau pilih 3x / 4x / 5x / 6x untuk mengaktifkan."
+            : "MFG Unlocker installed — turn on or select 3x / 4x / 5x / 6x to activate.");
     } else {
       mfgHint.textContent = cfg.ui_lang === "id"
         ? "Memeriksa status MFG Unlocker…"
@@ -695,8 +779,8 @@ function applyEditionAndLocks() {
     }
   }
 
-  // Only clamp saved 3x/4x/5x back to 2x AFTER disk detection confirmed MFG is missing
-  if (mfgLocked && ["3x", "4x", "5x"].includes(cfg.frame_gen)) {
+  // Only clamp saved 3x/4x/5x/6x back to 2x AFTER disk detection confirmed MFG is missing
+  if (mfgLocked && ["3x", "4x", "5x", "6x"].includes(cfg.frame_gen)) {
     cfg.frame_gen = "2x";
     autoCorrected = true;
     syncSegGroups();
@@ -860,10 +944,35 @@ const INFO_DOCS_ID = {
     body: "Mengaktifkan atau mematikan efek blur pergerakan kamera bawaan game.",
     rec: "Rekomendasi: Off agar gambar lebih tajam.",
   },
+  motion_blur_limit: {
+    title: "Batas Panjang Motion Blur",
+    body: "Membatasi panjang maksimum garis motion blur kamera (bawaan game: 16).",
+    rec: "Rekomendasi: Default (16) atau 8 agar blur lebih rapi.",
+  },
+  motion_blur_scale: {
+    title: "Kekuatan Motion Blur",
+    body: "Pengali kekuatan motion blur bawaan game (bawaan: 1.0×).",
+    rec: "Rekomendasi: Default (1.0×) atau 0.5× untuk efek lebih halus.",
+  },
   exposure: {
     title: "Eksposur (EV)",
     body: "Mengatur kecerahan gambar akhir dalam satuan EV secara langsung.",
     rec: "Rekomendasi: Default (0.0 EV).",
+  },
+  gamma: {
+    title: "Gamma",
+    body: "Mengatur kurva gamma gambar (bawaan 15 = γ 2.4; makin kecil makin terang, makin besar makin gelap).",
+    rec: "Rekomendasi: Default (15).",
+  },
+  sync_interval: {
+    title: "Sync Interval (VSync)",
+    body: "Jumlah refresh layar per frame (1–4) saat batas FPS tidak dikunci.",
+    rec: "Rekomendasi: Default.",
+  },
+  color_filter: {
+    title: "Filter Warna (Kurangi Tone Kuning)",
+    body: "Mengurangi tone kekuningan pada scene secara live sebelum Frame Generation & UI (mendukung SDR & HDR10). Di 0% nol VRAM dan nol beban GPU.",
+    rec: "Rekomendasi: Default (0%) untuk warna bawaan, atau 50%–75% agar warna lebih netral.",
   },
   hud_placement: {
     title: "Posisi HUD",
@@ -900,6 +1009,16 @@ const INFO_DOCS_ID = {
     body: "Memilih nuansa warna & aksen panel performa F9, menu F10, dan banner pipeline.",
     rec: "Rekomendasi: Whiskey Amber atau Whiskey Brown.",
   },
+  f10_style: {
+    title: "Gaya Menu F10",
+    body: "Memilih tampilan menu F10 antara Nothing Dot Pro (kotak melayang di tengah) atau panel samping klasik.",
+    rec: "Rekomendasi: Nothing Dot Pro.",
+  },
+  panel_small_detail: {
+    title: "Detail Panel Ringkas (F9)",
+    body: "Menampilkan detail telemetri tambahan pada mode ringkas panel F9 (LARP_PANEL_SMALL_DETAIL).",
+    rec: "Rekomendasi: On.",
+  },
   advisor: {
     title: "Peringatan Advisor In-Game",
     body: "Menampilkan pemberitahuan otomatis jika VRAM atau pagefile mendekati batas kritis.",
@@ -912,7 +1031,7 @@ const INFO_DOCS_ID = {
   },
   upscaler: {
     title: "Upscaler",
-    body: "Merender di resolusi internal lebih rendah lalu menajamkannya dengan NVIDIA DLSS atau AMD FSR 3.1.",
+    body: "Merender di resolusi internal lebih rendah lalu menajamkannya dengan NVIDIA DLSS, AMD FSR 3.1, atau DittoSR.",
     rec: "Rekomendasi: DLSS untuk GPU RTX.",
   },
   upscaler_scale: {
@@ -920,10 +1039,15 @@ const INFO_DOCS_ID = {
     body: "Persentase resolusi render internal sebelum upscaling. Makin rendah, FPS makin tinggi & VRAM makin hemat.",
     rec: "Rekomendasi: 53.3% (Balanced-Low) atau 58% pada RTX 4050.",
   },
+  scaling_mode: {
+    title: "Skala Render Bawaan Game (Upscaler Off)",
+    body: "Mengatur rasio resolusi render bawaan game (1/2 hingga 1/1) saat upscaler DLSS / FSR / DittoSR dimatikan.",
+    rec: "Rekomendasi: Default (hanya aktif saat Upscaler = Off).",
+  },
   dlss_preset: {
     title: "Preset Model DLSS",
-    body: "Memilih model neural DLSS. Preset K/M memakai model transformer terbaru yang jauh lebih tajam saat bergerak.",
-    rec: "Rekomendasi: Preset M atau K.",
+    body: "Memilih model neural NVIDIA NGX DLSS. Preset J/K (DLSS 4) & L/M (DLSS 4.5) memakai model Transformer yang paling tajam dan stabil. Preset A–F memakai model CNN yang lebih ringan (Preset E paling cepat untuk menekan ms GPU di kartu 6 GB).",
+    rec: "Rekomendasi: Preset K (seimbang), M (Performance), atau E (ms paling rendah).",
   },
   sharpening: {
     title: "Penajaman (Sharpening)",
@@ -932,18 +1056,23 @@ const INFO_DOCS_ID = {
   },
   frame_gen: {
     title: "Frame Generation",
-    body: "Menghasilkan frame tambahan (2×, 3×, 4×) agar gerakan lebih mulus. 3×/4× di RTX 40 butuh MFG Unlocker.",
-    rec: "Rekomendasi: 2× (atau Off jika ingin input lag terendah).",
+    body: "Menghasilkan frame tambahan (2×, 3×, 4×, 5×, 6×) agar gerakan lebih mulus. 3×–6× di RTX 40 butuh MFG Unlocker.",
+    rec: "Rekomendasi: 2× atau 3× (4×–6× jika base FPS sudah stabil).",
   },
   frame_generator: {
     title: "Mesin Frame Generator",
-    body: "Memilih engine frame generation: NVIDIA DLSS FG, AMD FSR FG, atau MVFG bawaan.",
+    body: "Memilih engine frame generation: NVIDIA DLSS FG, AMD FSR FG, MVFG bawaan (semua GPU, hingga 6×), atau DittoSR FG.",
     rec: "Rekomendasi: NVIDIA DLSS FG di RTX 40.",
   },
   fg_backend: {
     title: "Backend Frame Gen",
-    body: "Native NGX langsung ke driver NVIDIA; Streamline memakai sl.interposer.dll (wajib untuk MFG Unlocker).",
-    rec: "Rekomendasi: Native NGX (ganti Streamline jika memakai MFG Unlocker).",
+    body: "Native NGX langsung ke driver NVIDIA; Streamline memakai sl.interposer.dll dengan anti-ghosting inline ONLY_VALID_NOW dan dukungan Reflex 2 Frame Warp.",
+    rec: "Rekomendasi: Streamline (anti-ghosting terbaik & Reflex 2) atau Native NGX (VRAM paling irit).",
+  },
+  fg_camera: {
+    title: "Mode Kamera FG (Streamline)",
+    body: "Memilih apakah Streamline DLSS FG memakai matriks kamera asli game (Default) atau projection-only.",
+    rec: "Rekomendasi: Auto / Real Camera.",
   },
   reflex: {
     title: "NVIDIA Reflex",
@@ -951,8 +1080,8 @@ const INFO_DOCS_ID = {
     rec: "Rekomendasi: On.",
   },
   mfg_unlocker: {
-    title: "MFG Unlocker",
-    body: "Mengaktifkan add-on MFG Unlocker untuk membuka 3×/4× Multi-Frame Generation di seri RTX 40.",
+    title: "MFG Unlocker (3×–6×)",
+    body: "Mengaktifkan add-on MFG Unlocker untuk membuka 3×/4×/5×/6× Multi-Frame Generation di seri RTX 40.",
     rec: "Rekomendasi: Off kecuali sudah menginstall MFG Unlocker di tab Add-ons.",
   },
   frame_warp: {
@@ -1005,6 +1134,11 @@ const INFO_DOCS_ID = {
     body: "Otomatis meluruskan kamera ke belakang mobil saat menyetir (bisa diubah cepat pakai F8).",
     rec: "Rekomendasi: On atau Auto.",
   },
+  keyboard_driving: {
+    title: "Menyetir Keyboard (Keyboard Driving)",
+    body: "Mengatur LARP_KEYBOARD_DRIVING untuk kurva belok WASD yang lebih halus saat menyetir pakai keyboard. Default mengikuti controls.ini & F10.",
+    rec: "Rekomendasi: Default (atau On jika menyetir pakai keyboard).",
+  },
   invert_y: {
     title: "Balik Sumbu Y Mouse",
     body: "Membalik arah pandang atas/bawah mouse.",
@@ -1046,9 +1180,14 @@ const INFO_DOCS_ID = {
     rec: "Simpan di NVMe SSD internal tercepat.",
   },
   first_person: {
-    title: "Kamera Orang Pertama (F7)",
-    body: "Mengaktifkan mode sudut pandang orang pertama saat jalan & menyetir (tekan F7 di game).",
+    title: "Kamera Orang Pertama (F7 / X+Bawah)",
+    body: "Mengaktifkan mode sudut pandang orang pertama saat jalan & menyetir (tekan F7 di keyboard atau X/Kotak + D-Pad Bawah di stik).",
     rec: "Rekomendasi: Off secara default.",
+  },
+  first_person_fov: {
+    title: "FOV Orang Pertama (Eksperimental)",
+    body: "Mengatur sudut pandang horizontal 16:9 (60°–120°) saat mode First-Person sambil menjaga rasio zoom/aim. Khusus build 1.0.2.1.",
+    rec: "Rekomendasi: Default (atau 90°–100° saat pakai First-Person).",
   },
   skip_intro: {
     title: "Lewati Logo Intro",
@@ -1140,6 +1279,11 @@ const INFO_DOCS_ID = {
     body: "Menambah 2 worker dekompresi tekstur SIMD prioritas rendah untuk mempercepat loading aset kota saat melaju kencang.",
     rec: "Opsional: Cocok untuk CPU 8+ thread dengan SSD NVMe.",
   },
+  vrs_enabled: {
+    title: "Variable-Rate Shading (VRS)",
+    body: "0% turun kualitas — mengaktifkan VRS hardware RTX/RDNA2+ untuk memangkas ms pixel shader tanpa mengorbankan detail.",
+    rec: "Direkomendasikan ON untuk GPU 6 GB.",
+  },
   unlock_ultimate_edition: {
     title: "Ultimate Edition Upgrade (9PN4LLBR8RCH)",
     body: "Mengirim Store ID 9PN4LLBR8RCH lewat LARP_OWNED agar konten bonus Ultimate Edition aktif otomatis (status granted muncul di Console).",
@@ -1204,6 +1348,16 @@ const INFO_DOCS_ID = {
     title: "Batas Stream Pool",
     body: "Mengatur target kategori streaming (MB) tanpa memotong total pool bawaan sehingga animasi dan aset penting tidak pernah gagal dimuat.",
     rec: "Rekomendasi: Auto (Smart Category Scaling).",
+  },
+  card_budget: {
+    title: "Batas VRAM Kartu Grafis",
+    body: "Menentukan batas VRAM (--card-budget) yang dipakai engine untuk trimming mip tekstur dan eviksi memori.",
+    rec: "Rekomendasi: Auto (mengikuti budget DXGI asli GPU).",
+  },
+  nvapi_cvv: {
+    title: "NVAPI CPU-Visible VRAM (CVV)",
+    body: "Fallback opsional NVIDIA NVAPI CPU-Visible VRAM untuk Resizable BAR / BAR1 >256 MiB saat D3D12 GPU_UPLOAD tidak tersedia (misal RTX 20 Turing atau Windows pra-24H2). Aktif di launch berikutnya.",
+    rec: "Rekomendasi: Off secara default (biarkan mati di Windows 11 24H2+ RTX 40/50).",
   },
   force_af: {
     title: "Paksa Anisotropic Filtering",
@@ -1286,7 +1440,16 @@ const PHRASE_ID = {
   "HDR Paper White (nits)": "HDR Paper White (nits)",
   "Texture Detail": "Detail Tekstur",
   "Motion Blur": "Motion Blur",
+  "Motion Blur Limit": "Batas Motion Blur",
+  "Motion Blur Scale": "Kekuatan Motion Blur",
   "Exposure (EV)": "Eksposur (EV)",
+  "Gamma": "Gamma",
+  "Sync Interval (VSync)": "Sync Interval (VSync)",
+  "F10 Menu Style": "Gaya Menu F10",
+  "Compact Panel Detail (F9)": "Detail Panel Ringkas (F9)",
+  "Title Render Scale (Upscaler Off)": "Skala Render Bawaan (Upscaler Off)",
+  "Keyboard Driving": "Menyetir Keyboard",
+  "Card VRAM Budget": "Batas VRAM Kartu Grafis",
   "HUD & Performance Overlay": "HUD & Panel Performa",
   "HUD Placement": "Posisi HUD",
   "HUD Scale": "Skala HUD",
@@ -2268,10 +2431,22 @@ async function pickAndResolveGameFolder() {
 async function runSystemFix(action) {
   if (!invoke) return;
   logEvent("info", `Running system action: ${action}`);
-  if (action === "set_heap_1024") {
-    const res = await invoke("set_shader_heap", { runtimeRoot: cfg.runtime_root, mb: 1024 });
-    logEvent(res.ok ? "info" : "error", `set_shader_heap(1024): ${res.message}`);
+  if (action === "install_dlssg") {
+    showToast(cfg.ui_lang === "id" ? "Mengunduh nvngx_dlssg.dll (verifikasi SHA-256)..." : "Downloading nvngx_dlssg.dll (SHA-256 verified)...", 4000);
+    const res = await invoke("install_dlssg_runtime", { runtimeRoot: cfg.runtime_root });
+    logEvent(res.ok ? "info" : "error", `install_dlssg_runtime: ${res.message}`);
+    showToast(res.message, 5500);
+  } else if (action === "set_heap_1024" || action === "set_heap_2048") {
+    const mb = action === "set_heap_2048" ? 2048 : 1024;
+    const res = await invoke("set_shader_heap", { runtimeRoot: cfg.runtime_root, mb });
+    logEvent(res.ok ? "info" : "error", `set_shader_heap(${mb}): ${res.message}`);
     showToast(res.message);
+  } else if (action === "open_core_isolation") {
+    await invoke("open_url", { url: "windowsdefender://coreisolation" });
+    return;
+  } else if (action === "open_power_plan") {
+    await invoke("open_url", { url: "ms-settings:powersleep" });
+    return;
   } else if (action === "set_high_perf_gpu") {
     const res = await invoke("set_high_perf_gpu", { runtimeRoot: cfg.runtime_root });
     logEvent(res.ok ? "info" : "error", `set_high_perf_gpu: ${res.message}`);
@@ -2409,13 +2584,40 @@ async function refreshSaves() {
   document.getElementById("saves-backup-count").textContent = `${data.backups_count} Backup${data.backups_count === 1 ? "" : "s"}`;
 
   const list = document.getElementById("saves-list");
+  const recoverBanner =
+    data.stray_zero_saves > 0
+      ? `<div class="save-row" style="border:1px solid var(--accent);background:rgba(226,147,59,0.08);margin-bottom:8px;">
+          <div>
+            <strong>${cfg.ui_lang === "id" ? `Ditemukan ${data.stray_zero_saves} file save nyasar di data\\00000000` : `Found ${data.stray_zero_saves} stray save files in data\\00000000`}</strong>
+            <div class="muted" style="font-size:12px">${cfg.ui_lang === "id" ? "Klik pulihkan untuk memindahkan ke profil aktif data\\7952987A." : "Click recover to move them into your active data\\7952987A profile."}</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-recover-zero-saves">${cfg.ui_lang === "id" ? "Pulihkan Save" : "Recover Saves"}</button>
+        </div>`
+      : "";
   if (!data.slots.length) {
-    list.innerHTML = `<div class="muted" style="padding:14px 4px">No save slots found yet. Play once or click <strong>Import Saves…</strong> to bring in existing saves.</div>`;
-    return;
+    list.innerHTML =
+      recoverBanner +
+      `<div class="muted" style="padding:14px 4px">No save slots found yet. Play once or click <strong>Import Saves…</strong> to bring in existing saves.</div>`;
+  } else {
+    list.innerHTML =
+      recoverBanner +
+      data.slots
+        .map((s) => `<div class="save-row"><strong>${s.name}</strong><span>${s.size_kb} KB · ${s.modified}</span></div>`)
+        .join("");
   }
-  list.innerHTML = data.slots
-    .map((s) => `<div class="save-row"><strong>${s.name}</strong><span>${s.size_kb} KB · ${s.modified}</span></div>`)
-    .join("");
+  const recBtn = document.getElementById("btn-recover-zero-saves");
+  if (recBtn) {
+    recBtn.addEventListener("click", async () => {
+      recBtn.disabled = true;
+      const res = await invoke("recover_zero_saves", {
+        runtimeRoot: cfg.runtime_root,
+        dataDir: cfg.data_dir || "",
+      });
+      logEvent(res.ok ? "info" : "error", `recover_zero_saves: ${res.message}`);
+      showToast(res.message, 5000);
+      await refreshSaves();
+    });
+  }
 }
 
 // ---------------- Console ----------------
@@ -2730,6 +2932,88 @@ async function initUpdateWindow() {
   const btnLater = document.getElementById("btn-upd-later");
 
   let latestReleaseUrl = "https://github.com/thelucyyferr/whiskey/releases";
+  let currentVerTag = "";
+  let vaultLoaded = false;
+
+  const tabLatest = document.getElementById("upd-tab-latest");
+  const tabVault = document.getElementById("upd-tab-vault");
+  const paneLatest = document.getElementById("upd-latest-pane");
+  const paneVault = document.getElementById("upd-vault-pane");
+  const vaultList = document.getElementById("upd-vault-list");
+
+  const loadVault = async () => {
+    if (vaultLoaded || !vaultList) return;
+    vaultLoaded = true;
+    vaultList.innerHTML = `<div class="loading-box centered-load"><span class="spinner"></span><span>Loading release history…</span></div>`;
+    try {
+      const rels = await invoke("list_app_releases");
+      if (!rels || !rels.length) {
+        vaultList.innerHTML = `<div class="upd-vault-note" style="text-align:center;padding:18px 0;">No releases found on GitHub.</div>`;
+        return;
+      }
+      vaultList.innerHTML = "";
+      for (const r of rels) {
+        const isCurrent = currentVerTag && (r.tag === currentVerTag || r.tag === `v${currentVerTag}`);
+        const hasDirect = !!(r.download_url && r.download_url.trim());
+        const row = document.createElement("div");
+        row.className = `upd-vault-row${isCurrent ? " current" : ""}`;
+        const btnLabel = isCurrent ? "Notes" : (hasDirect ? "Rollback" : "GitHub");
+        row.innerHTML = `
+          <div class="upd-vault-meta">
+            <div class="upd-vault-tag">
+              <span>${r.tag}</span>
+              ${isCurrent ? `<span class="upd-vault-pill">INSTALLED</span>` : ""}
+            </div>
+            <span class="upd-vault-date">${r.published_at || "GitHub Release"}</span>
+          </div>
+          <button type="button" class="btn ${isCurrent ? "btn-soft" : "btn-primary"} btn-sm">
+            ${btnLabel}
+          </button>`;
+        const actionBtn = row.querySelector("button");
+        actionBtn?.addEventListener("click", async () => {
+          if (isCurrent || !hasDirect) {
+            await invoke("open_url", { url: r.html_url });
+            return;
+          }
+          const vDl = document.getElementById("upd-vault-dl");
+          const vDlTxt = document.getElementById("upd-vault-dl-text");
+          const vNote = document.getElementById("upd-vault-note");
+          vaultList.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+          if (vDlTxt) vDlTxt.textContent = `Downloading ${r.tag} & preparing restart…`;
+          if (vDl) vDl.hidden = false;
+          btnLater.hidden = true;
+          const applyRes = await invoke("apply_app_update", { downloadUrl: r.download_url });
+          if (!applyRes.ok) {
+            if (vDl) vDl.hidden = true;
+            btnLater.hidden = false;
+            vaultList.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+            if (vNote) vNote.textContent = applyRes.message || `Failed to rollback to ${r.tag}.`;
+          }
+        });
+        vaultList.appendChild(row);
+      }
+    } catch {
+      vaultList.innerHTML = `<div class="upd-vault-note" style="text-align:center;padding:18px 0;">Could not load GitHub releases.</div>`;
+      vaultLoaded = false;
+    }
+  };
+
+  if (tabLatest && tabVault && paneLatest && paneVault) {
+    tabLatest.addEventListener("click", () => {
+      tabLatest.classList.add("active");
+      tabVault.classList.remove("active");
+      paneLatest.hidden = false;
+      paneVault.hidden = true;
+    });
+    tabVault.addEventListener("click", () => {
+      tabVault.classList.add("active");
+      tabLatest.classList.remove("active");
+      paneLatest.hidden = true;
+      paneVault.hidden = false;
+      loadVault();
+    });
+  }
+
   title.textContent = t("checking_upd");
   loadingTxt.textContent = t("contacting_gh");
   summaryLbl.textContent = cfg.ui_lang === "id" ? "Ringkasan Update" : "What's New";
@@ -2764,6 +3048,7 @@ async function initUpdateWindow() {
   });
 
   const res = await invoke("check_app_update");
+  if (res.current_version) currentVerTag = res.current_version;
   loadingBox.hidden = true;
   body.hidden = false;
 
@@ -2990,15 +3275,15 @@ async function init() {
           btn.classList.add("lock-bump");
           showToast(
             btn.dataset.lockTip || btn.title || (cfg.ui_lang === "id"
-              ? "Download MFG Unlocker di tab Add-ons dulu untuk membuka 3x / 4x / 5x."
-              : "Install MFG Unlocker in the Add-ons tab first to unlock 3x / 4x / 5x."),
+              ? "Download MFG Unlocker di tab Add-ons dulu untuk membuka 3x / 4x / 5x / 6x."
+              : "Install MFG Unlocker in the Add-ons tab first to unlock 3x / 4x / 5x / 6x."),
             3500
           );
           return;
         }
         const currentEdition = (lastSysInfo?.edition || document.body.dataset.edition || "nvidia").toLowerCase();
         cfg[key] = btn.dataset.val;
-        if (key === "frame_gen" && ["3x", "4x", "5x"].includes(btn.dataset.val)) {
+        if (key === "frame_gen" && ["3x", "4x", "5x", "6x"].includes(btn.dataset.val)) {
           let changedMsg = false;
           if (!cfg.mfg_unlocker) {
             cfg.mfg_unlocker = true;
@@ -3104,16 +3389,24 @@ async function init() {
   bindVal("cfg-object-lod", "object_lod");
   bindVal("cfg-crowd-density", "crowd_density");
   bindVal("cfg-traffic-density", "traffic_density");
+  bindVal("cfg-mb-limit", "motion_blur_limit");
+  bindVal("cfg-mb-scale", "motion_blur_scale");
   bindVal("cfg-exposure", "exposure");
+  bindVal("cfg-gamma", "gamma");
+  bindVal("cfg-sync-interval", "sync_interval");
+  bindVal("cfg-color-filter", "color_filter");
   bindVal("cfg-hud-place", "hud_placement");
   bindVal("cfg-hud-scale", "hud_scale");
   bindVal("cfg-panel-corner", "panel_corner");
   bindVal("cfg-panel-scale", "panel_scale");
   bindVal("cfg-panel-opacity", "panel_opacity");
   bindVal("cfg-panel-color", "panel_color");
+  bindVal("cfg-f10-style", "f10_style");
+  bindChk("cfg-panel-small-detail", "panel_small_detail");
   bindChk("cfg-advisor", "advisor");
 
   bindVal("cfg-upscaler-scale", "upscaler_scale");
+  bindVal("cfg-scaling-mode", "scaling_mode");
   bindVal("cfg-dlss-preset", "dlss_preset");
   bindVal("cfg-sharpening", "sharpening");
   document.querySelectorAll('.seg-group[data-bind="console"] .seg-btn[data-val="ps5-pro"]').forEach((btn) => {
@@ -3131,6 +3424,7 @@ async function init() {
   });
   bindVal("cfg-fg-gen", "frame_generator");
   bindVal("cfg-fg-backend", "fg_backend");
+  bindVal("cfg-fg-camera", "fg_camera");
   bindChk("cfg-mfg", "mfg_unlocker", "addon-mfg-toggle");
   bindChk("addon-mfg-toggle", "mfg_unlocker", "cfg-mfg");
   document.getElementById("cfg-mfg")?.addEventListener("change", applyEditionAndLocks);
@@ -3203,6 +3497,7 @@ async function init() {
 
   bindVal("cfg-gamedir", "game_dir");
   bindChk("cfg-first-person", "first_person");
+  bindVal("cfg-fp-fov", "first_person_fov");
   bindChk("cfg-trainer", "trainer");
   bindChk("cfg-weather-fix", "weather_fix");
   bindChk("cfg-rain-fix", "rain_fix");
@@ -3224,9 +3519,12 @@ async function init() {
   bindChk("cfg-amd-rt-min", "amd_rt_min_preset");
   bindChk("cfg-async-heap-reap", "async_heap_reap");
   bindChk("cfg-dstorage-burst", "dstorage_burst");
+  bindChk("cfg-vrs-enabled", "vrs_enabled");
   bindVal("cfg-inflate-mb", "inflate_cache_mb");
   bindVal("cfg-kept-mips", "kept_mips_mb");
   bindVal("cfg-stream-budget", "stream_budget");
+  bindVal("cfg-card-budget", "card_budget");
+  bindChk("cfg-nvapi-cvv", "nvapi_cvv");
   bindVal("cfg-dstorage-cache", "dstorage_cache_gb");
   bindVal("cfg-pipeline-workers", "pipeline_workers");
   bindVal("cfg-xma-buffer", "xma_audio_buffer_ms");
@@ -3428,7 +3726,7 @@ async function init() {
     await runSystemFix("trim_ram");
   });
 
-  document.getElementById("btn-heap-1024").addEventListener("click", () => runSystemFix("set_heap_1024"));
+  document.getElementById("btn-heap-1024").addEventListener("click", () => runSystemFix("set_heap_2048"));
   document.getElementById("btn-gpu-pref").addEventListener("click", () => runSystemFix("set_high_perf_gpu"));
 
   // Native Explorer Folder / File Pickers
@@ -3671,7 +3969,7 @@ async function init() {
       hdr_paper_white: "150", hud_placement: "default", hud_scale: "default",
       perf_overlay: "0", panel_corner: "top-left", panel_scale: "100",
       panel_opacity: "75", panel_color: "whiskey", advisor: true,
-      texture_detail: "full", crowd_density: "100%", traffic_density: "100%", motion_blur: "default", exposure: "default",
+      texture_detail: "full", crowd_density: "100%", traffic_density: "100%", motion_blur: "default", exposure: "default", color_filter: "default",
     });
     populateForm();
     await persistConfig();
@@ -3688,12 +3986,303 @@ async function init() {
     showToast("Appearance reset to Whiskey defaults");
   });
 
-  // Sidebar footer: Check Update & GitHub
-  document.getElementById("btn-check-update").addEventListener("click", () => openUpdateCheck(false));
+  // Sidebar footer: Update Popover & GitHub
+  wirePaketBUx();
   document.getElementById("btn-check-update-folders").addEventListener("click", () => openUpdateCheck(false));
+  const btnRunWiz = document.getElementById("btn-run-setup-wizard");
+  if (btnRunWiz) btnRunWiz.addEventListener("click", () => openSetupWizard(true));
   document.getElementById("btn-github").addEventListener("click", async () => {
     await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey" });
   });
+
+  // Auto-open First-Time Setup Wizard when brand-new user hasn't configured game_dir yet
+  if (invoke && !cfg.has_configured && lastSysInfo && !lastSysInfo.game_found) {
+    openSetupWizard(false);
+  }
+}
+
+// ==================== PAKET B UX: SHOW CHANGED, SPLIT PLAY, UPDATE POPOVER, SETUP WIZARD ====================
+const WHISKEY_TRACKED_DEFAULTS = [
+  ["resolution", "Resolution", "1920x1080"],
+  ["display_mode", "Display Mode", "borderless"],
+  ["console", "Console Profile", "series-s"],
+  ["fps_cap", "FPS Cap", "30"],
+  ["upscaler", "Upscaler", "dlss"],
+  ["upscaler_scale", "Upscaler Scale", "0.6667"],
+  ["dlss_preset", "DLSS Model Preset", "K"],
+  ["sharpening", "Sharpening", "0.5"],
+  ["frame_gen", "Frame Generation", "off"],
+  ["fg_backend", "Frame Gen Backend", "ngx"],
+  ["reflex", "NVIDIA Reflex", "on"],
+  ["mfg_unlocker", "MFG Unlocker", false],
+  ["frame_warp", "Reflex 2 Frame Warp", false],
+  ["texture_detail", "Texture Detail", "0"],
+  ["crowd_density", "Crowd Density", "100%"],
+  ["traffic_density", "Traffic Density", "100%"],
+  ["optimize_6gb_vram", "6 GB VRAM Optimization", false],
+  ["ui_half_res", "UI Half-Res Targets", false],
+  ["shader_rt_profile", "Shader & RT Profile", "stock"],
+  ["vol_raymarch_low", "Lower Volumetric Raymarch", false],
+  ["alpha_trans_low", "Lower Alpha Transmission", false],
+  ["rt_fast_trace", "RT Fast-Trace TLAS", false],
+  ["vrs_enabled", "Variable-Rate Shading (VRS)", false],
+  ["keep_drawn_pipelines", "Keep Drawn Pipelines", false],
+  ["anti_freeze_wait", "Anti-Freeze Shader Wait", false],
+  ["streamline_vram_guard", "6 GB VRAM Anti-Spill Guard", false],
+  ["async_heap_reap", "Background GPU Heap Teardown", false],
+  ["dstorage_burst", "DirectStorage Burst Unpack", false],
+  ["whiskey_low_ram_12gb", "Whiskey <=12 GB RAM Mode", false],
+  ["kept_mips_mb", "Kept Mips VRAM Cap", "Auto"],
+  ["dstorage_cache_gb", "DirectStorage NVMe Cache", "Auto"],
+  ["force_af", "Force Anisotropic Filtering", "16"],
+  ["no_tearing", "Disable DXGI Tearing", false],
+  ["extra_switches", "Extra Environment Switches", ""],
+];
+
+function getChangedSettings() {
+  const out = [];
+  for (const [key, label, defVal] of WHISKEY_TRACKED_DEFAULTS) {
+    const cur = cfg[key];
+    const isBool = typeof defVal === "boolean";
+    const changed = isBool ? Boolean(cur) !== defVal : String(cur ?? defVal) !== String(defVal);
+    if (changed) {
+      out.push({ key, label, defVal, cur: isBool ? Boolean(cur) : String(cur ?? "") });
+    }
+  }
+  return out;
+}
+
+function updateChangedBadge() {
+  const list = getChangedSettings();
+  const badge = document.getElementById("changed-count");
+  if (badge) badge.textContent = String(list.length);
+  const drawer = document.getElementById("changed-drawer");
+  if (drawer && !drawer.hidden) renderChangedDrawer();
+}
+
+function renderChangedDrawer() {
+  const listEl = document.getElementById("changed-list");
+  if (!listEl) return;
+  const items = getChangedSettings();
+  if (!items.length) {
+    listEl.innerHTML = `<div class="changed-item"><span class="ci-meta">All settings are currently at Whiskey defaults.</span></div>`;
+    return;
+  }
+  listEl.innerHTML = "";
+  for (const it of items) {
+    const row = document.createElement("div");
+    row.className = "changed-item";
+    const fmt = (v) => (typeof v === "boolean" ? (v ? "ON" : "OFF") : (v === "" ? "(empty)" : v));
+    row.innerHTML = `
+      <div>
+        <div><strong>${it.label}</strong></div>
+        <div class="ci-meta">Default: ${fmt(it.defVal)} → <span class="ci-now">${fmt(it.cur)}</span></div>
+      </div>
+      <button type="button" class="btn btn-soft btn-sm">Reset</button>
+    `;
+    row.querySelector("button").addEventListener("click", async () => {
+      cfg[it.key] = it.defVal;
+      populateForm();
+      await persistConfig();
+      updateChangedBadge();
+      showToast(`Reset ${it.label} to default`);
+    });
+    listEl.appendChild(row);
+  }
+}
+
+let autoLaunchAfterPrepareTimer = null;
+
+async function startPrepareAndPlay() {
+  await openPrepareShaders();
+  showToast("Preparing shaders — game will launch automatically when done!", 4500);
+  if (autoLaunchAfterPrepareTimer) clearInterval(autoLaunchAfterPrepareTimer);
+  autoLaunchAfterPrepareTimer = setInterval(async () => {
+    try {
+      const st = await invoke("get_prepare_status");
+      if (!st || !st.running) {
+        clearInterval(autoLaunchAfterPrepareTimer);
+        autoLaunchAfterPrepareTimer = null;
+        if (st && st.done && !st.failed) {
+          document.getElementById("btn-play")?.click();
+        }
+      }
+    } catch {
+      clearInterval(autoLaunchAfterPrepareTimer);
+      autoLaunchAfterPrepareTimer = null;
+    }
+  }, 2000);
+}
+
+let swStep = 1;
+function renderWizardStep() {
+  for (let i = 1; i <= 3; i++) {
+    const p = document.getElementById(`sw-pane-${i}`);
+    const ind = document.getElementById(`sw-ind-${i}`);
+    if (p) p.hidden = i !== swStep;
+    if (ind) ind.classList.toggle("active", i === swStep);
+  }
+  const back = document.getElementById("sw-back");
+  const next = document.getElementById("sw-next");
+  if (back) back.hidden = swStep === 1;
+  if (next) next.textContent = swStep === 3 ? "Finish & Open Whiskey" : "Next →";
+  if (swStep === 1) {
+    const inp = document.getElementById("sw-game-dir");
+    if (inp) inp.value = cfg.game_dir || "";
+    const st = document.getElementById("sw-game-status");
+    if (st && lastSysInfo) {
+      st.className = "sw-status" + (lastSysInfo.game_found ? " ok" : "");
+      st.textContent = lastSysInfo.game_found
+        ? "✓ game_scarlett_master.exe detected and ready!"
+        : "game_scarlett_master.exe not found yet — click Browse or Auto-Scan.";
+    }
+  } else if (swStep === 2 && lastSysInfo) {
+    const box = document.getElementById("sw-hw-box");
+    const rec = computeRecommendedProfile(lastSysInfo);
+    if (box) {
+      box.innerHTML = `<strong>${lastSysInfo.gpu_name}</strong> (${lastSysInfo.gpu_vram_gb.toFixed(1)} GB VRAM)<br/>` +
+        `${lastSysInfo.ram_total_gb.toFixed(1)} GB RAM · ${lastSysInfo.cpu_threads} Threads<br/>` +
+        `<span style="color:var(--accent,#ebb134)">Recommended Profile: ${rec.tier}</span>`;
+    }
+  } else if (swStep === 3) {
+    const sum = document.getElementById("sw-summary-box");
+    if (sum) {
+      sum.innerHTML = `Game Folder: <code>${cfg.game_dir || "Not set"}</code><br/>` +
+        `Runtime Root: <code>${cfg.runtime_root || "Auto"}</code><br/>` +
+        `Edition: <strong>${(lastSysInfo?.edition || "nvidia").toUpperCase()}</strong>`;
+    }
+  }
+}
+
+function openSetupWizard(force = false) {
+  const modal = document.getElementById("setup-wizard");
+  if (!modal) return;
+  if (!force && cfg.has_configured) return;
+  swStep = 1;
+  modal.hidden = false;
+  renderWizardStep();
+}
+
+function wirePaketBUx() {
+  // 1. Show Changed drawer
+  const btnChanged = document.getElementById("btn-show-changed");
+  const drawer = document.getElementById("changed-drawer");
+  if (btnChanged && drawer) {
+    btnChanged.addEventListener("click", () => {
+      const opening = drawer.hidden;
+      drawer.hidden = !opening;
+      btnChanged.classList.toggle("active", opening);
+      if (opening) renderChangedDrawer();
+    });
+    document.getElementById("btn-close-changed")?.addEventListener("click", () => {
+      drawer.hidden = true;
+      btnChanged.classList.remove("active");
+    });
+    document.getElementById("btn-reset-all-changed")?.addEventListener("click", async () => {
+      for (const [key, , defVal] of WHISKEY_TRACKED_DEFAULTS) cfg[key] = defVal;
+      populateForm();
+      await persistConfig();
+      updateChangedBadge();
+      showToast("All tracked settings reset to defaults");
+    });
+    document.addEventListener("change", () => setTimeout(updateChangedBadge, 30));
+    document.addEventListener("click", (e) => {
+      if (e.target.closest?.(".seg-btn")) setTimeout(updateChangedBadge, 30);
+    });
+    updateChangedBadge();
+  }
+
+  // 2. Split-Button PLAY menu
+  const btnCaret = document.getElementById("btn-play-menu");
+  const playMenu = document.getElementById("play-menu");
+  const closePlayMenu = () => {
+    if (playMenu) playMenu.hidden = true;
+    if (btnCaret) btnCaret.classList.remove("open");
+  };
+  if (btnCaret && playMenu) {
+    btnCaret.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const open = playMenu.hidden;
+      playMenu.hidden = !open;
+      btnCaret.classList.toggle("open", open);
+    });
+    document.getElementById("pm-play-now")?.addEventListener("click", () => {
+      closePlayMenu();
+      document.getElementById("btn-play")?.click();
+    });
+    document.getElementById("pm-prepare-play")?.addEventListener("click", () => {
+      closePlayMenu();
+      startPrepareAndPlay();
+    });
+    document.getElementById("pm-prepare-only")?.addEventListener("click", () => {
+      closePlayMenu();
+      openPrepareShaders();
+    });
+    document.getElementById("pm-launch-opts")?.addEventListener("click", () => {
+      closePlayMenu();
+      document.querySelector('.nav-item[data-tab="settings"]')?.click();
+      setTimeout(() => document.querySelector('.subtab[data-subtab="advanced"]')?.click(), 40);
+    });
+    document.getElementById("pm-mods")?.addEventListener("click", () => {
+      closePlayMenu();
+      document.querySelector('.nav-item[data-tab="addons"]')?.click();
+    });
+  }
+
+  // 3. Check Update opens unified Whiskey Updater + Version Vault (Rollback) popup
+  document.getElementById("btn-check-update")?.addEventListener("click", () => {
+    openUpdateCheck(false);
+  });
+
+  // Close Launch Deck on outside click
+  document.addEventListener("click", (e) => {
+    if (playMenu && !playMenu.hidden && !e.target.closest?.("#play-split-wrap")) closePlayMenu();
+  });
+
+  // 4. First-Time Setup Wizard wiring
+  const wiz = document.getElementById("setup-wizard");
+  if (wiz) {
+    document.getElementById("sw-skip")?.addEventListener("click", async () => {
+      cfg.has_configured = true;
+      await persistConfig();
+      wiz.hidden = true;
+    });
+    document.getElementById("sw-back")?.addEventListener("click", () => {
+      if (swStep > 1) { swStep--; renderWizardStep(); }
+    });
+    document.getElementById("sw-next")?.addEventListener("click", async () => {
+      if (swStep === 2 && document.getElementById("sw-apply-rec")?.checked && lastSysInfo) {
+        const rec = computeRecommendedProfile(lastSysInfo);
+        Object.assign(cfg, rec.patch);
+        populateForm();
+      }
+      if (swStep < 3) {
+        swStep++;
+        renderWizardStep();
+      } else {
+        cfg.has_configured = true;
+        await persistConfig();
+        updateChangedBadge();
+        wiz.hidden = true;
+        showToast("Whiskey setup complete!");
+      }
+    });
+    document.getElementById("sw-browse-game")?.addEventListener("click", async () => {
+      const dir = await invoke("pick_folder", { title: "Select Game Folder (game_scarlett_master.exe)", initialDir: cfg.game_dir || "" });
+      if (dir) {
+        const resolved = await invoke("resolve_game_folder", { path: dir });
+        cfg.game_dir = resolved || dir;
+        await persistConfig();
+        await refreshSystemInfo();
+        renderWizardStep();
+      }
+    });
+    document.getElementById("sw-autoscan-game")?.addEventListener("click", async () => {
+      await runAutoScanGame(true);
+      await refreshSystemInfo();
+      renderWizardStep();
+    });
+  }
 }
 
 let prevGameLocale = "auto";

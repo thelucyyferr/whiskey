@@ -591,11 +591,23 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
     COUNT[1].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Grace period before an idle empty `Kind::Card` / `Kind::CardTiles` spare
+/// heap is returned to WDDM while under target VRAM: long enough to avoid
+/// frame-to-frame CreateHeap churn during bursts, short enough that idle spares
+/// do not sit pinned across long sessions on any GPU (6–24 GB+).
+const CARD_EMPTY_HOLD: Duration = Duration::from_secs(30);
+
+fn card_empty_reclaimable(over_target: bool, empty_since: Option<Instant>, now: Instant) -> bool {
+    over_target || empty_since.is_some_and(|t| now.saturating_duration_since(t) >= CARD_EMPTY_HOLD)
+}
+
 /// A piece free again: joined with the free pieces beside it. Card VRAM heaps
-/// release immediately when empty (except one spare for `Card`/`CardTiles`);
-/// PC system-memory heaps (`Upload`, `ReadBack`, `Shared`) retain 1 spare and
-/// hold extra empty heaps for [`PC_EMPTY_HOLD`] (60 s, PR #3571) to eliminate
-/// upload-heap churn stutters on streaming bursts.
+/// release immediately when empty (except one spare for `Card`/`CardTiles`,
+/// which is stamped with `empty_since` and reclaimed after [`CARD_EMPTY_HOLD`]
+/// or immediately when over target); PC system-memory heaps (`Upload`,
+/// `ReadBack`, `Shared`) retain 1 spare and hold extra empty heaps for
+/// [`PC_EMPTY_HOLD`] (60 s, PR #3571) to eliminate upload-heap churn stutters
+/// on streaming bursts.
 fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
     let on_card = kind == Kind::Card as usize
         || kind == Kind::CardTiles as usize
@@ -619,6 +631,8 @@ fn put_back(kind: usize, heap: usize, at: u64, len: u64) {
                     if let Some(gone) = pool.heaps[heap].take() {
                         released.push(gone);
                     }
+                } else {
+                    pool.heaps[heap].as_mut().unwrap().empty_since = Some(Instant::now());
                 }
             } else {
                 let now = Instant::now();
@@ -663,10 +677,20 @@ fn reap_expired_pc_locked(pool: &mut Pool, now: Instant, force_immediate: bool, 
     }
 }
 
+/// Cooldown after a trim pass that freed nothing so critical/over-budget VRAM
+/// pressure does not spin-lock heap pools every frame when nothing is empty.
+const EMPTY_TRIM_COOLDOWN_MS: u64 = 2_000;
+static LAST_EMPTY_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+
 /// Reclaims extra empty PC (`Upload`, `ReadBack`, `Shared`) heaps whose 60 s
 /// [`PC_EMPTY_HOLD`] grace period has expired (or immediately for `Upload` under
 /// >75% VRAM budget pressure). Called once per second from `host::sweep()`.
 pub(crate) fn trim_idle() {
+    let now_ms = crate::host::now_ms();
+    let last_empty = LAST_EMPTY_TRIM_MS.load(Ordering::Relaxed);
+    if last_empty != 0 && now_ms.saturating_sub(last_empty) < EMPTY_TRIM_COOLDOWN_MS {
+        return;
+    }
     let pressure = crate::host::host()
         .and_then(|h| h.video_memory())
         .is_some_and(|[_, _, shared_budget, shared_used]| shared_budget > 0 && shared_used > shared_budget / 4 * 3);
@@ -683,17 +707,24 @@ pub(crate) fn trim_idle() {
             reap_expired_pc_locked(&mut pools[kind as usize], now, force, &mut released_pc);
         }
         // 1 Hz sweep of completely empty (`Heap::empty()`) RT tile & BLAS slab
-        // heaps; when local VRAM is over target, also reclaim empty `Kind::Card`
-        // (`buffer_heaps`, 32 MiB) & `Kind::CardTiles` (16 MiB) idle spares so
-        // zero-use heaps do not sit pinned against the WDDM budget.
-        let card_kinds: &[Kind] = if card_over_target {
-            &[Kind::CardRtTiles, Kind::CardSlabs, Kind::Card, Kind::CardTiles]
-        } else {
-            &[Kind::CardRtTiles, Kind::CardSlabs]
-        };
-        for &kind in card_kinds {
+        // heaps (always immediate), plus `Kind::Card` (32 MiB) & `Kind::CardTiles`
+        // (16 MiB) spares once they sit empty for `CARD_EMPTY_HOLD` (30 s) on
+        // any GPU — or immediately whenever local VRAM is over target.
+        for kind in [Kind::CardRtTiles, Kind::CardSlabs] {
             for slot in &mut pools[kind as usize].heaps {
                 if slot.as_ref().is_some_and(Heap::empty) {
+                    if let Some(gone) = slot.take() {
+                        released_card.push(gone);
+                    }
+                }
+            }
+        }
+        for kind in [Kind::Card, Kind::CardTiles] {
+            for slot in &mut pools[kind as usize].heaps {
+                if slot
+                    .as_ref()
+                    .is_some_and(|h| h.empty() && card_empty_reclaimable(card_over_target, h.empty_since, now))
+                {
                     if let Some(gone) = slot.take() {
                         released_card.push(gone);
                     }
@@ -711,8 +742,10 @@ pub(crate) fn trim_idle() {
     }
     released_pc.extend(released_card);
     if released_pc.is_empty() {
+        LAST_EMPTY_TRIM_MS.store(now_ms.max(1), Ordering::Relaxed);
         return;
     }
+    LAST_EMPTY_TRIM_MS.store(0, Ordering::Relaxed);
     if !pressure && async_heap_reap() {
         offload_heap_release(released_pc);
     } else {

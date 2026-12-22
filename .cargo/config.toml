@@ -3,3 +3,8 @@
 # layer asks for none, and on Windows their set-up loads every module's
 # symbols through DbgHelp and changes `_NT_SYMBOL_PATH`.
 TRACY_CLIENT_SYS_CXXFLAGS = "-DTRACY_NO_CALLSTACK"
+
+[target.x86_64-pc-windows-msvc]
+# Enable AVX2, FMA, BMI1/2, F16C for faster draw-call recording, culling, and
+# texture detiling on all Intel 4th-gen (2013)+ and AMD Ryzen CPUs.
+rustflags = ["-C", "target-cpu=x86-64-v3"]

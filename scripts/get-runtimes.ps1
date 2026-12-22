@@ -3,7 +3,7 @@
     Whiskey Runtime Downloader (SHA-256 verified)
 .DESCRIPTION
     Downloads official upscaler and Frame Generation runtimes into the Whiskey root folder:
-    - NVIDIA Edition: DLSS 310.9.16 Super Resolution (nvngx_dlss.dll) & Frame Generation (nvngx_dlssg.dll), Streamline 2.14.16, optional MFG Unlocker 1.7.3 & Reflex 2 Frame Warp (nvngx_latewarp.dll)
+    - NVIDIA Edition: DLSS 310.9.16 Super Resolution (nvngx_dlss.dll) & Frame Generation (nvngx_dlssg.dll), optional MFG Unlocker 1.7.3 & Reflex 2 Frame Warp (nvngx_latewarp.dll)
     - AMD Edition: AMD FidelityFX FSR 3.1.6
 .EXAMPLE
     .\scripts\get-runtimes.ps1 -Edition NVIDIA

@@ -1,9 +1,8 @@
-//! **Nothing Dot Pro** modular LED dot-matrix in-game HUD renderer for Whiskey:
-//! anti-aliased SDF capsules, matte obsidian + Whiskey theme surfaces with
-//! hardware micro-dot grid, procedural 5x7 LED dot-matrix hero digits (zero
-//! external font files), 34-column LED dot-matrix frametime equalizer, circular
-//! dot hardware gauges, supersampled Windows GDI monospace/sans typography, and
-//! a matching capsule pipeline compilation banner.
+//! **SF90 Modena Deck** in-game HUD renderer for Whiskey:
+//! anti-aliased SDF surfaces with Modena Gold / theme accent top edge,
+//! slanted `-12°` motorsport speed-bar frametime trace, crisp supersampled
+//! Windows GDI typography (zero dot-matrix), Shown + Real FPS readouts,
+//! compact 3-column hardware bars, and a matching pipeline compilation banner.
 //!
 //! Draws on the CPU (worker thread at 4 Hz for F9; on change for banners) into
 //! float32 premultiplied RGBA and emits straight RGBA8 for D3D12 alpha blending
@@ -223,6 +222,33 @@ impl Canvas {
             let cy = ((py as f32 + 1.0).min(y + h) - (py as f32).max(y)).clamp(0.0, 1.0);
             for px in x0..x1 {
                 let cx = ((px as f32 + 1.0).min(x + w) - (px as f32).max(x)).clamp(0.0, 1.0);
+                self.put(px, py, color, alpha * cx * cy);
+            }
+        }
+    }
+
+    /// Anti-aliased parallelogram slanted right by `skew_dx` from bottom to top
+    /// (positive `skew_dx` matches CSS `skewX(-deg)`).
+    #[allow(clippy::too_many_arguments)]
+    fn fill_skew_rect(&mut self, x: f32, y: f32, w: f32, h: f32, skew_dx: f32, color: [u8; 3], alpha: f32) {
+        if w <= 0.0 || h <= 0.0 || alpha <= 0.001 {
+            return;
+        }
+        let y0 = (y.floor() as i32).max(0);
+        let y1 = ((y + h).ceil() as i32).min(self.h as i32);
+        let half_s = skew_dx * 0.5;
+        for py in y0..y1 {
+            let fy = py as f32 + 0.5;
+            let cy = ((py as f32 + 1.0).min(y + h) - (py as f32).max(y)).clamp(0.0, 1.0);
+            let t = ((fy - y) / h).clamp(0.0, 1.0);
+            // Top (t=0) shifts right by +half_s; bottom (t=1) shifts left by -half_s.
+            let shift = half_s * (1.0 - 2.0 * t);
+            let lx = x + shift;
+            let rx = lx + w;
+            let x0 = (lx.floor() as i32).max(0);
+            let x1 = (rx.ceil() as i32).min(self.w as i32);
+            for px in x0..x1 {
+                let cx = ((px as f32 + 1.0).min(rx) - (px as f32).max(lx)).clamp(0.0, 1.0);
                 self.put(px, py, color, alpha * cx * cy);
             }
         }
@@ -604,73 +630,56 @@ fn draw_dot_matrix(
     }
 }
 
-/// Blends Nothing matte obsidian `#0E0E10` with a subtle 22% tint from the
-/// active Whiskey `PanelTheme` so all 11 themes feel authentic and cohesive.
-fn nothing_shell_corners(t: &PanelTheme) -> [[f32; 3]; 4] {
+/// Blends SF90 carbon `#0C0C0E` with a subtle 22% tint from the
+/// active Whiskey `PanelTheme` so all 11 themes stay cohesive.
+fn sf90_shell_corners(t: &PanelTheme) -> [[f32; 3]; 4] {
     let base: [[f32; 3]; 4] = [
         [14.0, 14.0, 16.0],
-        [20.0, 20.0, 23.0],
+        [18.0, 18.0, 21.0],
         [10.0, 10.0, 12.0],
-        [15.0, 15.0, 18.0],
+        [13.0, 13.0, 16.0],
     ];
     std::array::from_fn(|i| {
         std::array::from_fn(|ch| base[i][ch] * 0.78 + t.corners[i][ch] * 0.22)
     })
 }
 
-fn draw_nothing_shell(c: &mut Canvas, t: &PanelTheme, op: f32, radius: f32, k: f32) {
+fn draw_sf90_shell(c: &mut Canvas, t: &PanelTheme, op: f32, radius: f32, k: f32) {
     let w = c.w as f32;
     let h = c.h as f32;
     let r = radius.min(w * 0.5).min(h * 0.5);
     let shell_op = (op * 1.12).clamp(0.0, 0.96);
-    c.fill_rrect_grad(0.0, 0.0, w, h, r, nothing_shell_corners(t), shell_op);
+    c.fill_rrect_grad(0.0, 0.0, w, h, r, sf90_shell_corners(t), shell_op);
 
-    // Subtle Nothing hardware micro-dot matrix across the matte obsidian shell.
-    if shell_op > 0.08 {
-        let step = (10.0 * k).max(6.0);
-        let dot_r = (0.75 * k).max(0.65);
-        let (cx, cy, hx, hy) = (w * 0.5, h * 0.5, w * 0.5 - 3.0 * k, h * 0.5 - 3.0 * k);
-        let dot_a = (shell_op * 0.055).min(0.06);
-        let mut gy = step * 0.75;
-        while gy < h - 2.0 {
-            let mut gx = step * 0.75;
-            while gx < w - 2.0 {
-                if Canvas::sd_rrect(gx, gy, cx, cy, hx.max(1.0), hy.max(1.0), (r - 2.0 * k).max(1.0)) < 0.0 {
-                    c.fill_circle(gx, gy, dot_r, [255, 255, 255], dot_a);
-                }
-                gx += step;
-            }
-            gy += step;
-        }
+    // Crisp 2.5px SF90 top accent edge.
+    if shell_op > 0.05 {
+        let bar_h = (2.6 * k).max(2.0);
+        let inset = (r * 0.45).max(2.0);
+        c.fill_rect(inset, 0.0, (w - inset * 2.0).max(1.0), bar_h, t.accent, (shell_op * 1.05).min(0.98));
     }
 
-    let bdr_a = (shell_op * 0.24).max(if op > 0.02 { 0.14 } else { 0.0 });
+    let bdr_a = (shell_op * 0.28).max(if op > 0.02 { 0.16 } else { 0.0 });
     if bdr_a > 0.0 {
         c.stroke_rrect(0.5, 0.5, w - 1.0, h - 1.0, r, (1.0 * k).max(1.0), t.border, bdr_a);
     }
 }
 
-fn draw_dot_card(c: &mut Canvas, op: f32, x: f32, y: f32, w: f32, h: f32, r: f32, k: f32) {
+fn draw_sf90_well(c: &mut Canvas, op: f32, x: f32, y: f32, w: f32, h: f32, r: f32, k: f32) {
     if op <= 0.02 {
         return;
     }
-    let fill_a = (op * 0.56).clamp(0.14, 0.68);
+    let fill_a = (op * 0.52).clamp(0.14, 0.62);
     c.fill_rrect(x, y, w, h, r, [0, 0, 0], fill_a);
-    c.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r, (1.0 * k).max(1.0), [255, 255, 255], (op * 0.11).max(0.06));
+    c.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r, (1.0 * k).max(1.0), [255, 255, 255], (op * 0.09).max(0.05));
 }
 
-fn draw_dotted_rule(c: &mut Canvas, x0: f32, x1: f32, y: f32, k: f32) {
-    let step = (5.0 * k).max(3.5);
-    let r = (0.75 * k).max(0.65);
-    let mut x = x0 + r;
-    while x <= x1 - r {
-        c.fill_circle(x, y, r, [255, 255, 255], 0.14);
-        x += step;
-    }
+fn draw_sf90_rule(c: &mut Canvas, x0: f32, x1: f32, y: f32, k: f32) {
+    c.fill_rect(x0, y, (x1 - x0).max(0.0), (1.0 * k).max(1.0), [255, 255, 255], 0.10);
 }
 
+/// **Frame Trace B — SF90 Skewed Speed-Bars (`-12°`)** with dashed mid-line.
 #[allow(clippy::too_many_arguments)]
-fn draw_dot_equalizer(
+fn draw_sf90_skew_trace(
     c: &mut Canvas,
     x: f32,
     y: f32,
@@ -678,93 +687,84 @@ fn draw_dot_equalizer(
     h: f32,
     bars: &[(u8, bool)],
     cols: usize,
-    rows: usize,
     accent: [u8; 3],
+    accent2: [u8; 3],
     k: f32,
 ) {
-    if cols < 2 || rows < 2 || w <= 4.0 || h <= 4.0 {
+    if cols < 2 || w <= 6.0 || h <= 6.0 {
         return;
     }
-    let pad = (2.0 * k).max(1.5);
-    let pw = (w - pad * 2.0).max(1.0);
-    let ph = (h - pad * 2.0).max(1.0);
-    let r_unlit = (1.15 * k).max(0.8);
-    let r_body = (1.55 * k).max(1.0);
-    let r_cap = (1.95 * k).max(1.25);
+    // Subtle dashed horizontal reference line at mid-height.
+    let mid_y = y + h * 0.5;
+    let dash = (4.0 * k).max(3.0);
+    let mut dx = x;
+    while dx < x + w - 1.0 {
+        c.fill_rect(dx, mid_y, dash.min(x + w - dx), (1.0 * k).max(1.0), accent, 0.24);
+        dx += dash * 1.85;
+    }
+
+    let pad_x = (4.0 * k).max(3.0);
+    let usable_w = (w - pad_x * 2.0).max(4.0);
+    let slot = usable_w / cols as f32;
+    let bar_w = (slot - (2.2 * k).max(1.4)).max(1.8);
+    let start = bars.len().saturating_sub(cols);
+    let active_len = bars.len() - start;
+    let pad_left = cols - active_len;
 
     for i in 0..cols {
-        let sample = if bars.is_empty() {
+        let (tall, is_hitch) = if i < pad_left || bars.is_empty() {
             (0u8, false)
         } else {
-            let start = bars.len().saturating_sub(cols);
-            let active_len = bars.len() - start;
-            let pad_left = cols - active_len;
-            if i < pad_left {
-                (0u8, false)
-            } else {
-                bars[start + (i - pad_left)]
-            }
+            bars[start + (i - pad_left)]
         };
-        let (tall, is_hitch) = sample;
-        let lit = if tall == 0 {
-            0usize
-        } else {
-            ((f32::from(tall) / 255.0) * rows as f32).round().clamp(1.0, rows as f32) as usize
-        };
-        let cx = x + pad + (i as f32 / (cols - 1) as f32) * pw;
-        for row in 0..rows {
-            let cy = y + h - pad - (row as f32 / (rows - 1) as f32) * ph;
-            let on = row < lit;
-            let is_cap = on && row + 1 == lit;
-            if !on {
-                c.fill_circle(cx, cy, r_unlit, [255, 255, 255], 0.065);
-            } else if is_hitch {
-                let col = if tall >= 220 { FG_DANGER } else { accent };
-                c.fill_circle(cx, cy, if is_cap { r_cap } else { r_body }, col, if is_cap { 0.98 } else { 0.82 });
-            } else if is_cap {
-                c.fill_circle(cx, cy, r_cap, [255, 255, 255], 0.98);
-            } else {
-                c.fill_circle(cx, cy, r_body, [255, 255, 255], 0.44);
-            }
+        if tall == 0 {
+            continue;
         }
+        let frac = (f32::from(tall) / 255.0).clamp(0.10, 1.0);
+        let bh = (frac * (h - 2.0 * k)).max(2.0 * k);
+        let bx = x + pad_x + i as f32 * slot;
+        let by = y + h - bh;
+        // ~12° right-leaning parallelogram (tan(12°) ≈ 0.212).
+        let skew = bh * 0.212;
+        let (col, alpha) = if is_hitch || tall >= 220 {
+            (FG_DANGER, 0.98)
+        } else if tall >= 165 {
+            (accent2, 0.95)
+        } else {
+            (accent, 0.52)
+        };
+        c.fill_skew_rect(bx, by, bar_w, bh, skew, col, alpha);
     }
 }
 
+/// Crisp flat SF90 hardware progress bar with optional white WDDM budget notch.
 #[allow(clippy::too_many_arguments)]
-fn draw_dot_meter(
+fn draw_sf90_bar(
     c: &mut Canvas,
     x: f32,
-    cy: f32,
+    y: f32,
     w: f32,
-    count: usize,
+    h: f32,
     pct: f32,
     accent: [u8; 3],
     hot_end: bool,
     mark_frac: Option<f32>,
     k: f32,
 ) {
-    if count < 2 || w <= 4.0 {
+    if w <= 4.0 || h <= 1.0 {
         return;
     }
-    let lit = ((pct.clamp(0.0, 100.0) / 100.0) * count as f32).round() as usize;
-    let r = (2.55 * k).max(1.6);
-    let span = (w - r * 2.0).max(1.0);
-    for i in 0..count {
-        let cx = x + r + (i as f32 / (count - 1) as f32) * span;
-        let on = i < lit;
-        let is_hot = hot_end && i + 2 >= count;
-        if on {
-            let col = if is_hot { FG_DANGER } else { accent };
-            c.fill_circle(cx, cy, r, col, 0.96);
-        } else {
-            c.fill_circle(cx, cy, (r * 0.86).max(1.2), [255, 255, 255], 0.12);
-        }
+    let frac = pct.clamp(0.0, 100.0) / 100.0;
+    c.fill_rect(x, y, w, h, [255, 255, 255], 0.09);
+    let fill_w = (w * frac).min(w);
+    if fill_w > 0.5 {
+        let col = if hot_end && pct >= 93.0 { FG_DANGER } else { accent };
+        c.fill_rect(x, y, fill_w, h, col, 0.96);
     }
-    if let Some(frac) = mark_frac {
-        let mx = x + frac.clamp(0.0, 1.0) * w;
+    if let Some(mf) = mark_frac {
+        let mx = x + mf.clamp(0.0, 1.0) * w;
         let mw = (1.8 * k).max(1.2);
-        let mh = (r * 3.4).max(6.0);
-        c.fill_rrect((mx - mw * 0.5).clamp(x, x + w - mw), cy - mh * 0.5, mw, mh, 0.9 * k, [255, 255, 255], 0.95);
+        c.fill_rect((mx - mw * 0.5).clamp(x, x + w - mw), y - 1.5 * k, mw, h + 3.0 * k, [255, 255, 255], 0.94);
     }
 }
 
@@ -794,17 +794,17 @@ fn short_pool_name(name: &str) -> &str {
 }
 
 fn fallback_rgb(t: &PanelTheme) -> [u8; 3] {
-    let corners = nothing_shell_corners(t);
+    let corners = sf90_shell_corners(t);
     [corners[2][0] as u8, corners[2][1] as u8, corners[2][2] as u8]
 }
 
-/// Logical unscaled size of the Nothing Dot Pro Compiling Pipelines banner.
+/// Logical unscaled size of the SF90 Modena Compiling Pipelines banner.
 pub(crate) fn pipeline_base_size(p: &PipelineProgress) -> (u32, u32) {
-    let h = if p.pressure.is_some() { 70 } else { 52 };
-    (356, h)
+    let h = if p.pressure.is_some() { 64 } else { 48 };
+    (364, h)
 }
 
-/// Renders the **Nothing Dot Pro** Compiling Pipelines capsule banner.
+/// Renders the **SF90 Modena** Compiling Pipelines banner.
 pub(crate) fn render_pipeline_banner(p: &PipelineProgress, scale: f32) -> Picture {
     let k = scale.clamp(0.5, 4.0);
     let t = panels::theme();
@@ -812,50 +812,49 @@ pub(crate) fn render_pipeline_banner(p: &PipelineProgress, scale: f32) -> Pictur
     let (bw, bh) = pipeline_base_size(p);
     let (w, h) = ((bw as f32 * k).round() as u32, (bh as f32 * k).round() as u32);
     let mut c = Canvas::new(w, h, op);
-    let radius = if p.pressure.is_some() { 18.0 * k } else { 26.0 * k };
-    draw_nothing_shell(&mut c, t, op, radius, k);
+    draw_sf90_shell(&mut c, t, op, 6.0 * k, k);
 
-    let ix = 16.0 * k;
-    let ir = c.w as f32 - 16.0 * k;
-    let ty = 10.0 * k;
+    let ix = 14.0 * k;
+    let ir = c.w as f32 - 14.0 * k;
+    let ty = 11.0 * k;
 
-    c.fill_circle(ix + 3.5 * k, ty + 7.5 * k, (3.2 * k).max(2.0), t.accent, 0.98);
-    c.text(ix + 12.0 * k, ty, 11.0 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, "COMPILING PIPELINES");
+    let ww = c.text(ix, ty, 11.0 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
+    c.text(ix + ww + 7.0 * k, ty, 10.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, "COMPILING PIPELINES");
     let count = format!("{} / {}", format_commas(p.made), format_commas(p.of));
-    c.text(ir, ty, 11.0 * k, 700, Face::Mono, t.accent2, 1.0, Align::Right, &count);
+    c.text(ir, ty, 10.5 * k, 700, Face::Mono, t.accent2, 1.0, Align::Right, &count);
 
     let frac = if p.of == 0 { 1.0 } else { (p.made as f32 / p.of as f32).clamp(0.0, 1.0) };
-    draw_dot_meter(&mut c, ix, 35.0 * k, ir - ix, 26, frac * 100.0, t.accent, false, None, k);
+    draw_sf90_bar(&mut c, ix, 31.0 * k, ir - ix, 5.0 * k, frac * 100.0, t.accent, false, None, k);
 
     if let Some(msg) = &p.pressure {
-        c.text(ix, 47.0 * k, 10.0 * k, 600, Face::Mono, FG_WARN, 0.96, Align::Left, msg);
+        c.text(ix, 43.0 * k, 9.8 * k, 600, Face::Mono, FG_WARN, 0.96, Align::Left, msg);
     }
 
     c.into_picture(fallback_rgb(t))
 }
 
-/// Logical unscaled dimensions of the **Nothing Dot Pro** F9 HUD (Compact or Full).
+/// Logical unscaled dimensions of the **SF90 Modena** F9 HUD (Compact or Full).
 pub(crate) fn perf_base_size(d: &PerfData) -> (u32, u32) {
     if d.compact {
         let has_tip = d.limiter.as_ref().is_some_and(|l| l.1.is_some());
-        let h = if has_tip { 86 } else { 52 };
-        return (348, h);
+        let h = if has_tip { 82 } else { 58 };
+        return (392, h);
     }
-    let w = 344u32;
-    let mut h = 24u32; // outer top + bottom padding
-    h += 22; // Header: WHISKEY // MATRIX + FG badge
-    h += 8 + 70; // Hero 5x7 dot-matrix FPS card
-    h += 8 + 86; // Frame Trace 34x8 dot-matrix equalizer card
+    let w = 420u32;
+    let mut h = 22u32; // outer top + bottom padding
+    h += 22; // Header: W WHISKEY // v0.7.6 + slanted FG badge
+    h += 8 + 64; // 3 slanted SF90 hero cells (FPS+REAL | FRAMETIME | VRAM)
+    h += 8 + 78; // Frame Trace B (Skewed Speed-Bars) + 1% / 0.1% / FG MULT
     if d.limiter.as_ref().is_some_and(|l| l.1.is_some()) {
-        h += 26; // optional actionable tip strip
+        h += 24;
     }
-    h += 10 + 62 + (d.framewarp.len() as u32 * 16); // Hardware circular dot gauges (GPU / CPU / VRAM + optional Frame Warp)
+    h += 8 + 30 + (d.framewarp.len() as u32 * 16); // Compact 3-col GPU/CPU/VRAM horizontal bars
     let pool_rows = d.vram.as_ref().map_or(0, |v| v.pools.len().min(6).div_ceil(2) as u32);
-    h += 10 + pool_rows * 16 + 22; // 2-col VRAM breakdown + RAM/PSO footer
+    h += 8 + pool_rows * 15 + 22; // 2-col VRAM breakdown + RAM/DXGI/PSO footer
     (w, h)
 }
 
-/// Renders either Compact or Full **Nothing Dot Pro** Performance HUD (F9).
+/// Renders either Compact or Full **SF90 Modena** Performance HUD (F9).
 pub(crate) fn render_perf(d: &PerfData, scale: f32) -> Picture {
     if d.compact {
         render_perf_compact(d, scale)
@@ -871,7 +870,7 @@ fn whiskey_version() -> &'static str {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.5").to_owned());
+            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.6").to_owned());
         let trimmed = raw.trim_start_matches(['v', 'V']);
         format!("v{trimmed}")
     })
@@ -896,83 +895,90 @@ fn render_perf_compact(d: &PerfData, scale: f32) -> Picture {
     let (bw, bh) = perf_base_size(d);
     let (w, h) = ((bw as f32 * k).round() as u32, (bh as f32 * k).round() as u32);
     let mut c = Canvas::new(w, h, op);
-    let has_tip = d.limiter.as_ref().is_some_and(|l| l.1.is_some());
-    let shell_r = if has_tip { 18.0 * k } else { 26.0 * k };
-    draw_nothing_shell(&mut c, t, op, shell_r, k);
+    draw_sf90_shell(&mut c, t, op, 6.0 * k, k);
 
-    let top_cy = 26.0 * k;
-    let mut x = 15.0 * k;
+    let pad = 13.0 * k;
+    let ir = c.w as f32 - pad;
+    let top_y = 11.0 * k;
+    let mut x = pad;
 
-    // Accent monogram "W" in the panel's monospace font
-    let w_w = c.text(x, top_cy - 6.5 * k, 11.0 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
+    // Monogram "W"
+    let w_w = c.text(x, top_y + 3.0 * k, 11.5 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
     x += w_w + 8.0 * k;
 
-    // 5x7 LED dot-matrix hero FPS (shows FG rate when active, else real FPS)
+    // Crisp Shown FPS + optional "(REAL)" in parentheses when FG is active
     let hero_fps = d.fg_fps.or(d.fps);
     let fps_str = hero_fps.map_or_else(|| "--".into(), |f| format!("{:.0}", f.clamp(0.0, 999.0)));
-    let dot_r = (1.35 * k).max(0.95);
-    let pitch = (3.8 * k).max(2.6);
-    let (_, mh) = dot_matrix_size(&fps_str, dot_r, pitch);
-    let mw = draw_dot_matrix(&mut c, x, top_cy - mh * 0.5, &fps_str, dot_r, pitch, FG_PRIMARY, 0.10);
-    x += mw + 9.0 * k;
+    let fw = c.text(x, top_y - 2.0 * k, 18.5 * k, 700, Face::Sans, FG_PRIMARY, 1.0, Align::Left, &fps_str);
+    x += fw + 4.0 * k;
 
-    // Solid accent capsule badge (FG 3X / NATIVE)
-    let badge = fg_badge_label(d);
-    let (bw_txt, _) = c.measure_text(9.5 * k, 700, Face::Mono, &badge);
-    let pill_w = bw_txt + 12.0 * k;
-    let pill_h = 18.0 * k;
-    c.fill_rrect(x, top_cy - pill_h * 0.5, pill_w, pill_h, pill_h * 0.5, t.accent, 0.96);
-    c.text(x + pill_w * 0.5, top_cy - 6.0 * k, 9.5 * k, 700, Face::Mono, FG_DARK_INK, 1.0, Align::Center, &badge);
-    x += pill_w + 9.0 * k;
-
-    // Right readout (VRAM or frame ms)
-    let ir = c.w as f32 - 14.0 * k;
-    let (right_txt, right_col) = if let Some(v) = &d.vram {
-        (
-            format!("{:.1}/{:.1}G", v.used_gb, v.budget_gb),
-            if v.over_budget { FG_DANGER } else { FG_SOFT },
-        )
-    } else if let Some(ms) = d.frame_ms {
-        (format!("{ms:.1}ms"), t.accent2)
+    if let (Some(base), Some(_)) = (d.fps, d.fg_fps) {
+        let real_s = format!("({base:.0})");
+        let rw = c.text(x, top_y + 4.0 * k, 10.0 * k, 600, Face::Mono, t.accent2, 0.95, Align::Left, &real_s);
+        x += rw + 7.0 * k;
     } else {
-        ("-".into(), FG_MUTED)
-    };
-    let (rw_txt, _) = c.measure_text(10.5 * k, 700, Face::Mono, &right_txt);
-    c.text(ir, top_cy - 6.5 * k, 10.5 * k, 700, Face::Mono, right_col, 1.0, Align::Right, &right_txt);
-
-    // Mini 14x6 LED dot-matrix equalizer in the middle slot
-    let eq_right = ir - rw_txt - 9.0 * k;
-    let eq_w = (eq_right - x).max(0.0);
-    if eq_w >= 34.0 * k {
-        draw_dot_equalizer(&mut c, x, top_cy - 11.0 * k, eq_w, 22.0 * k, &d.bars, 14, 6, t.accent, k * 0.86);
+        x += 4.0 * k;
     }
+
+    // Slanted SF90 FG badge
+    let badge = fg_badge_label(d);
+    let is_fg = d.fg_fps.is_some();
+    let (bw_txt, _) = c.measure_text(9.0 * k, 700, Face::Mono, &badge);
+    let pill_w = bw_txt + 12.0 * k;
+    let pill_h = 16.0 * k;
+    if is_fg {
+        c.fill_skew_rect(x, top_y + 2.0 * k, pill_w, pill_h, 3.6 * k, t.accent, 0.96);
+        c.text(x + pill_w * 0.5, top_y + 4.0 * k, 9.0 * k, 700, Face::Mono, FG_DARK_INK, 1.0, Align::Center, &badge);
+    } else {
+        c.fill_skew_rect(x, top_y + 2.0 * k, pill_w, pill_h, 3.6 * k, [255, 255, 255], 0.12);
+        c.text(x + pill_w * 0.5, top_y + 4.0 * k, 9.0 * k, 700, Face::Mono, FG_PRIMARY, 0.95, Align::Center, &badge);
+    }
+    x += pill_w + 8.0 * k;
+
+    // Right readout: frametime + VRAM
+    let vram_txt = d.vram.as_ref().map_or_else(
+        || "-".into(),
+        |v| format!("{:.1}/{:.1}G", v.used_gb, v.budget_gb),
+    );
+    let vram_col = if d.vram.as_ref().is_some_and(|v| v.over_budget) { FG_DANGER } else { FG_SOFT };
+    let vw = c.text(ir, top_y + 3.5 * k, 10.0 * k, 700, Face::Mono, vram_col, 1.0, Align::Right, &vram_txt);
+    let ms_txt = d.frame_ms.map_or_else(|| "-ms".into(), |m| format!("{m:.1}ms"));
+    let mw = c.text(ir - vw - 8.0 * k, top_y + 3.5 * k, 10.0 * k, 700, Face::Mono, t.accent2, 1.0, Align::Right, &ms_txt);
+
+    // Mini Skewed Speed-Bars trace in the center gap
+    let eq_right = ir - vw - mw - 16.0 * k;
+    let eq_w = (eq_right - x).max(0.0);
+    if eq_w >= 36.0 * k {
+        draw_sf90_skew_trace(&mut c, x, top_y + 1.0 * k, eq_w, 18.0 * k, &d.bars, 14, t.accent, t.accent2, k * 0.85);
+    }
+
+    // Sub-row: Render resolution on left, 1% low + GPU% on right
+    let sub_y = 36.0 * k;
+    draw_sf90_rule(&mut c, pad, ir, sub_y - 3.5 * k, k);
+    if let Some(ren) = d.render {
+        let r_txt = format!("Render {}", format_render_short(ren));
+        c.text(pad, sub_y, 9.2 * k, 600, Face::Mono, FG_MUTED, 0.92, Align::Left, &r_txt);
+    }
+    let low1_s = d.low1_ms.map_or_else(|| "-".into(), format_fps_only);
+    let gpu_s = d.gpu.map_or_else(|| "-".into(), |(b, _)| format!("{b:.0}%"));
+    let right_sub = format!("1% {low1_s} fps · GPU {gpu_s}");
+    c.text(ir, sub_y, 9.2 * k, 600, Face::Mono, FG_SOFT, 0.92, Align::Right, &right_sub);
 
     // Optional bottom actionable tip pill when memory limiter fires
     if let Some((short, Some(tip), is_danger)) = &d.limiter {
-        let ty = 54.0 * k;
-        let th = 22.0 * k;
+        let ty = 56.0 * k;
+        let th = 19.0 * k;
         let (fill_col, txt_col) = if *is_danger {
             ([248, 113, 113], FG_DANGER_SOFT)
         } else {
             ([251, 191, 36], [254, 240, 138])
         };
         if op > 0.02 {
-            c.fill_rrect(12.0 * k, ty, c.w as f32 - 24.0 * k, th, th * 0.5, fill_col, 0.16);
-            c.stroke_rrect(
-                12.5 * k,
-                ty + 0.5,
-                c.w as f32 - 25.0 * k,
-                th - 1.0,
-                th * 0.5,
-                (1.0 * k).max(1.0),
-                fill_col,
-                0.38,
-            );
+            c.fill_rrect(pad, ty, c.w as f32 - pad * 2.0, th, 4.0 * k, fill_col, 0.16);
         }
-        let tip_line = format!("Tip: {tip}");
-        c.text(22.0 * k, ty + 4.5 * k, 9.8 * k, 600, Face::Mono, txt_col, 1.0, Align::Left, &tip_line);
+        c.text(pad + 8.0 * k, ty + 3.0 * k, 9.2 * k, 600, Face::Mono, txt_col, 1.0, Align::Left, &format!("Tip: {tip}"));
         let tag = if short.starts_with("VRAM") { "VRAM" } else if short.starts_with("RAM") { "RAM" } else { "MEM" };
-        c.text(c.w as f32 - 22.0 * k, ty + 4.5 * k, 9.2 * k, 700, Face::Mono, txt_col, 0.88, Align::Right, tag);
+        c.text(ir - 6.0 * k, ty + 3.0 * k, 8.8 * k, 700, Face::Mono, txt_col, 0.9, Align::Right, tag);
     }
 
     c.into_picture(fallback_rgb(t))
@@ -985,135 +991,152 @@ fn render_perf_full(d: &PerfData, scale: f32) -> Picture {
     let (bw, bh) = perf_base_size(d);
     let (w, h) = ((bw as f32 * k).round() as u32, (bh as f32 * k).round() as u32);
     let mut c = Canvas::new(w, h, op);
-    draw_nothing_shell(&mut c, t, op, 22.0 * k, k);
+    draw_sf90_shell(&mut c, t, op, 6.0 * k, k);
 
-    let pad = 12.0 * k;
+    let pad = 13.0 * k;
     let inner_w = c.w as f32 - pad * 2.0;
     let mut y = pad;
 
-    // ===== HEADER: W WHISKEY // vX.Y.Z + Solid Accent FG Capsule =====
-    let w_w = c.text(pad + 2.0 * k, y + 2.0 * k, 11.0 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
+    // ===== HEADER: W WHISKEY // v0.7.6 + Slanted FG Badge =====
+    let w_w = c.text(pad, y + 1.0 * k, 11.5 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
     let hdr_txt = format!("WHISKEY // {}", whiskey_version());
-    c.text(pad + 2.0 * k + w_w + 7.0 * k, y + 2.5 * k, 10.0 * k, 700, Face::Mono, FG_SOFT, 0.88, Align::Left, &hdr_txt);
+    c.text(pad + w_w + 7.0 * k, y + 1.5 * k, 10.0 * k, 700, Face::Mono, FG_SOFT, 0.90, Align::Left, &hdr_txt);
     let badge = fg_badge_label(d);
-    let (badge_w, _) = c.measure_text(9.5 * k, 700, Face::Mono, &badge);
+    let is_fg = d.fg_fps.is_some();
+    let (badge_w, _) = c.measure_text(9.2 * k, 700, Face::Mono, &badge);
     let pill_w = badge_w + 14.0 * k;
-    let pill_h = 18.0 * k;
-    let pill_x = pad + inner_w - pill_w;
-    c.fill_rrect(pill_x, y, pill_w, pill_h, pill_h * 0.5, t.accent, 0.96);
-    c.text(pill_x + pill_w * 0.5, y + 3.0 * k, 9.5 * k, 700, Face::Mono, FG_DARK_INK, 1.0, Align::Center, &badge);
+    let pill_h = 17.0 * k;
+    let pill_x = pad + inner_w - pill_w - 2.0 * k;
+    if is_fg {
+        c.fill_skew_rect(pill_x, y, pill_w, pill_h, 3.8 * k, t.accent, 0.96);
+        c.text(pill_x + pill_w * 0.5, y + 2.5 * k, 9.2 * k, 700, Face::Mono, FG_DARK_INK, 1.0, Align::Center, &badge);
+    } else {
+        c.fill_skew_rect(pill_x, y, pill_w, pill_h, 3.8 * k, [255, 255, 255], 0.12);
+        c.text(pill_x + pill_w * 0.5, y + 2.5 * k, 9.2 * k, 700, Face::Mono, FG_PRIMARY, 0.95, Align::Center, &badge);
+    }
     y += 22.0 * k + 8.0 * k;
 
-    // ===== BLOCK 1: Procedural 5x7 LED Dot-Matrix Hero Stage =====
-    let hero_h = 70.0 * k;
-    draw_dot_card(&mut c, op, pad, y, inner_w, hero_h, 15.0 * k, k);
-    let hx = pad + 12.0 * k;
-    let hr = pad + inner_w - 12.0 * k;
+    // ===== BLOCK 1: 3 Slanted SF90 Hero Cells (FPS+REAL | FRAMETIME | VRAM) =====
+    let cell_h = 64.0 * k;
+    let gap = 7.0 * k;
+    let c1_w = (inner_w - gap * 2.0) * 0.42;
+    let c2_w = (inner_w - gap * 2.0) * 0.29;
+    let c3_w = (inner_w - gap * 2.0) - c1_w - c2_w;
+    let skew_c = 7.5 * k;
 
+    // Cell 1: Shown + Real FPS + Render
+    let c1_x = pad + 3.0 * k;
+    c.fill_skew_rect(c1_x, y, c1_w, cell_h, skew_c, t.accent, if op > 0.02 { 0.14 } else { 0.0 });
+    c.fill_skew_rect(c1_x, y, (2.5 * k).max(2.0), cell_h, skew_c, t.accent, 0.96);
+    let lbl1 = if d.fg_fps.is_some() { "SHOWN · REAL FPS" } else { "NATIVE FPS" };
+    c.text(c1_x + 10.0 * k, y + 6.0 * k, 8.2 * k, 700, Face::Mono, t.accent, 0.95, Align::Left, lbl1);
     let hero_fps = d.fg_fps.or(d.fps);
     let fps_str = hero_fps.map_or_else(|| "--".into(), |f| format!("{:.0}", f.clamp(0.0, 999.0)));
-    let dot_r = if fps_str.len() >= 3 { (1.75 * k).max(1.1) } else { (2.05 * k).max(1.25) };
-    let pitch = if fps_str.len() >= 3 { (4.8 * k).max(3.0) } else { (5.8 * k).max(3.6) };
-    let (_, mh) = dot_matrix_size(&fps_str, dot_r, pitch);
-    let mw = draw_dot_matrix(&mut c, hx, y + (hero_h - mh) * 0.5, &fps_str, dot_r, pitch, FG_PRIMARY, 0.085);
-
-    let lbl_x = hx + mw + 8.0 * k;
-    c.text(lbl_x, y + 20.0 * k, 10.5 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "FPS");
+    let fw = c.text(c1_x + 9.0 * k, y + 17.0 * k, 24.0 * k, 700, Face::Sans, FG_PRIMARY, 1.0, Align::Left, &fps_str);
     if let (Some(base), Some(_)) = (d.fps, d.fg_fps) {
-        c.text(lbl_x, y + 35.0 * k, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.95, Align::Left, &format!("{base:.0} REAL"));
+        let real_txt = format!("{base:.0} REAL");
+        let rx = c1_x + 9.0 * k + fw + 6.0 * k;
+        let (rtw, _) = c.measure_text(8.8 * k, 700, Face::Mono, &real_txt);
+        c.fill_rrect(rx, y + 25.0 * k, rtw + 8.0 * k, 15.0 * k, 2.5 * k, t.accent, 0.20);
+        c.text(rx + 4.0 * k, y + 27.0 * k, 8.8 * k, 700, Face::Mono, t.accent2, 1.0, Align::Left, &real_txt);
     }
-
-    // Subtle vertical divider separating hero FPS from right metrics
-    let div_x = pad + inner_w * 0.54;
-    c.fill_rect(div_x, y + 11.0 * k, (1.0 * k).max(1.0), hero_h - 22.0 * k, [255, 255, 255], 0.11);
-
-    let ms_txt = d.frame_ms.map_or_else(|| "- ms".into(), |m| format!("{m:.1} ms"));
-    c.text(hr, y + 10.0 * k, 12.0 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Right, &ms_txt);
     if let Some(ren) = d.render {
         let r_txt = format_render_short(ren);
-        c.text(hr, y + 27.0 * k, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.92, Align::Right, &r_txt);
+        c.text(c1_x + 10.0 * k, y + 47.0 * k, 8.6 * k, 600, Face::Mono, FG_MUTED, 0.92, Align::Left, &r_txt);
     }
-    if let Some((short, _, is_danger)) = &d.limiter {
-        let short_tag = short.to_ascii_uppercase();
-        let col = if *is_danger { FG_DANGER } else { t.accent2 };
-        let bdr = if *is_danger { FG_DANGER } else { t.accent };
-        let (tw, _) = c.measure_text(8.8 * k, 700, Face::Mono, &short_tag);
-        let lw = (tw + 12.0 * k).min(hr - div_x - 8.0 * k);
-        let lh = 16.0 * k;
-        let lx = hr - lw;
-        let ly = y + 45.0 * k;
-        c.stroke_rrect(lx, ly, lw, lh, lh * 0.5, (1.0 * k).max(1.0), bdr, 0.65);
-        c.text(lx + lw * 0.5, ly + 2.5 * k, 8.8 * k, 700, Face::Mono, col, 1.0, Align::Center, &short_tag);
-    }
-    y += hero_h + 8.0 * k;
 
-    // ===== BLOCK 2: 34-Column LED Dot-Matrix Frametime Equalizer =====
-    let has_tip = d.limiter.as_ref().is_some_and(|l| l.1.is_some());
-    let trace_h = (86.0 + if has_tip { 26.0 } else { 0.0 }) * k;
-    draw_dot_card(&mut c, op, pad, y, inner_w, trace_h, 15.0 * k, k);
-    let tx = pad + 11.0 * k;
-    let tr = pad + inner_w - 11.0 * k;
-
-    c.text(tx, y + 7.5 * k, 9.0 * k, 700, Face::Mono, FG_MUTED, 0.9, Align::Left, "FRAME TRACE");
+    // Cell 2: Frametime + Spike
+    let c2_x = c1_x + c1_w + gap;
+    c.fill_skew_rect(c2_x, y, c2_w, cell_h, skew_c, [255, 255, 255], if op > 0.02 { 0.045 } else { 0.0 });
+    c.fill_skew_rect(c2_x, y, (2.0 * k).max(1.5), cell_h, skew_c, [255, 255, 255], 0.16);
+    c.text(c2_x + 9.0 * k, y + 6.0 * k, 8.2 * k, 700, Face::Mono, FG_MUTED, 0.92, Align::Left, "FRAMETIME");
+    let ms_txt = d.frame_ms.map_or_else(|| "-".into(), |m| format!("{m:.1}ms"));
+    c.text(c2_x + 9.0 * k, y + 21.0 * k, 16.0 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, &ms_txt);
     let spike_txt = d.longest_ms.map_or_else(|| "SPIKE -".into(), |m| format!("SPIKE {m:.0}ms"));
-    c.text(tr, y + 7.5 * k, 9.0 * k, 700, Face::Mono, t.accent, 1.0, Align::Right, &spike_txt);
+    c.text(c2_x + 9.0 * k, y + 47.0 * k, 8.6 * k, 700, Face::Mono, t.accent2, 0.95, Align::Left, &spike_txt);
 
-    draw_dot_equalizer(&mut c, tx, y + 22.0 * k, tr - tx, 42.0 * k, &d.bars, 34, 8, t.accent, k);
+    // Cell 3: VRAM + Target
+    let c3_x = c2_x + c2_w + gap;
+    c.fill_skew_rect(c3_x, y, c3_w - 3.0 * k, cell_h, skew_c, [255, 255, 255], if op > 0.02 { 0.045 } else { 0.0 });
+    c.fill_skew_rect(c3_x, y, (2.0 * k).max(1.5), cell_h, skew_c, [255, 255, 255], 0.16);
+    c.text(c3_x + 9.0 * k, y + 6.0 * k, 8.2 * k, 700, Face::Mono, FG_MUTED, 0.92, Align::Left, "VRAM");
+    let (v_main, v_sub, v_col) = match &d.vram {
+        Some(v) => (
+            format!("{:.1}/{:.1}G", v.used_gb, v.budget_gb),
+            v.target_gb.map_or_else(|| "BUDGET".into(), |tg| format!("TGT {tg:.1}G")),
+            if v.over_budget { FG_DANGER } else { t.accent2 },
+        ),
+        None => ("-".into(), "-".into(), FG_MUTED),
+    };
+    c.text(c3_x + 9.0 * k, y + 21.0 * k, 14.5 * k, 700, Face::Mono, v_col, 1.0, Align::Left, &v_main);
+    c.text(c3_x + 9.0 * k, y + 47.0 * k, 8.6 * k, 600, Face::Mono, FG_MUTED, 0.92, Align::Left, &v_sub);
+    y += cell_h + 8.0 * k;
 
-    // Bottom stats strip: 1% low | 0.1% low | Longest / Warp
-    let stat_y = y + 68.5 * k;
+    // ===== BLOCK 2: Frame Trace B (SF90 Skewed Speed-Bars -12°) =====
+    let has_tip = d.limiter.as_ref().is_some_and(|l| l.1.is_some());
+    let trace_h = (78.0 + if has_tip { 24.0 } else { 0.0 }) * k;
+    draw_sf90_well(&mut c, op, pad, y, inner_w, trace_h, 5.0 * k, k);
+    let tx = pad + 10.0 * k;
+    let tr = pad + inner_w - 10.0 * k;
+
+    c.text(tx, y + 6.5 * k, 8.8 * k, 700, Face::Mono, FG_MUTED, 0.92, Align::Left, "FRAME TRACE");
+    if let Some(ms) = d.low1_ms {
+        c.text(tr, y + 6.5 * k, 8.8 * k, 700, Face::Mono, t.accent2, 1.0, Align::Right, &format!("P99 {ms:.0}ms"));
+    }
+
+    draw_sf90_skew_trace(&mut c, tx, y + 20.0 * k, tr - tx, 38.0 * k, &d.bars, 36, t.accent, t.accent2, k);
+
+    let stat_y = y + 62.0 * k;
     let low1 = d.low1_ms.map_or_else(|| "-".into(), format_fps_only);
     let low01 = d.low01_ms.map_or_else(|| "-".into(), format_fps_only);
-    let l1_w = c.text(tx, stat_y, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Left, "1% ");
-    c.text(tx + l1_w, stat_y, 9.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, &low1);
+    let l1_w = c.text(tx, stat_y, 9.2 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Left, "1% LOW ");
+    c.text(tx + l1_w, stat_y, 9.2 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, &low1);
 
-    let mid_x = pad + inner_w * 0.44;
-    let l01_w = c.text(mid_x, stat_y, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Left, "0.1% ");
-    c.text(mid_x + l01_w, stat_y, 9.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, &low01);
+    let mid_x = pad + inner_w * 0.42;
+    let l01_w = c.text(mid_x, stat_y, 9.2 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Left, "0.1% LOW ");
+    c.text(mid_x + l01_w, stat_y, 9.2 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, &low01);
 
-    if let Some(ms) = d.low1_ms {
-        let ms_s = format!("{ms:.0}ms");
-        let vw = c.text(tr, stat_y, 9.5 * k, 700, Face::Mono, t.accent2, 1.0, Align::Right, &ms_s);
-        c.text(tr - vw - 4.0 * k, stat_y, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Right, "P99");
-    }
+    let fg_mult_txt = match (d.fps, d.fg_fps) {
+        (Some(b), Some(f)) if b > 1.0 && f > b * 1.2 => format!("FG {:.1}x", (f / b).clamp(1.5, 6.0)),
+        _ => "NATIVE".into(),
+    };
+    c.text(tr, stat_y, 9.2 * k, 700, Face::Mono, t.accent, 0.98, Align::Right, &fg_mult_txt);
 
     if let Some((_, Some(tip), is_danger)) = &d.limiter {
-        let tip_y = y + 86.0 * k;
-        let tip_h = 20.0 * k;
+        let tip_y = y + 78.0 * k;
+        let tip_h = 19.0 * k;
         let (bg_c, fg_c) = if *is_danger { ([248, 113, 113], FG_DANGER_SOFT) } else { ([251, 191, 36], [254, 240, 138]) };
         if op > 0.02 {
-            c.fill_rrect(tx, tip_y, tr - tx, tip_h, tip_h * 0.5, bg_c, 0.15);
-            c.stroke_rrect(tx + 0.5, tip_y + 0.5, tr - tx - 1.0, tip_h - 1.0, tip_h * 0.5, (1.0 * k).max(1.0), bg_c, 0.36);
+            c.fill_rrect(tx, tip_y, tr - tx, tip_h, 4.0 * k, bg_c, 0.15);
         }
-        c.text(tx + 8.0 * k, tip_y + 3.5 * k, 9.5 * k, 600, Face::Mono, fg_c, 1.0, Align::Left, &format!("TIP: {tip}"));
+        c.text(tx + 7.0 * k, tip_y + 3.0 * k, 9.2 * k, 600, Face::Mono, fg_c, 1.0, Align::Left, &format!("TIP: {tip}"));
     }
-    y += trace_h + 10.0 * k;
+    y += trace_h + 8.0 * k;
 
-    // ===== BLOCK 3: Circular LED Dot Hardware Gauges (GPU / CPU / VRAM) =====
-    let gx_lbl = pad + 4.0 * k;
-    let gx_bar = pad + 46.0 * k;
-    let gx_val = pad + inner_w - 4.0 * k;
-    let bar_w = inner_w - 102.0 * k;
+    // ===== BLOCK 3: Compact 3-Column Horizontal Bars (GPU | CPU | VRAM) =====
+    let col3_gap = 10.0 * k;
+    let col3_w = (inner_w - col3_gap * 2.0) / 3.0;
+    let bar_h = 4.5 * k;
 
-    // GPU Row
+    // GPU
     let gpu_pct = d.gpu.map_or(0.0, |(b, _)| b);
     let gpu_txt = d.gpu.map_or_else(|| "-".into(), |(b, _)| format!("{b:.0}%"));
-    c.text(gx_lbl, y, 10.0 * k, 700, Face::Mono, FG_MUTED, 0.95, Align::Left, "GPU");
-    draw_dot_meter(&mut c, gx_bar, y + 6.5 * k, bar_w, 16, gpu_pct, t.accent, true, None, k);
-    c.text(gx_val, y, 10.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Right, &gpu_txt);
-    y += 19.0 * k;
+    c.text(pad, y, 9.2 * k, 700, Face::Mono, FG_MUTED, 0.95, Align::Left, "GPU");
+    c.text(pad + col3_w, y, 9.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Right, &gpu_txt);
+    draw_sf90_bar(&mut c, pad, y + 15.0 * k, col3_w, bar_h, gpu_pct, t.accent, true, None, k);
 
-    // CPU Row
+    // CPU
+    let cpu_x = pad + col3_w + col3_gap;
     let (cpu_pct, cpu_txt, cpu_col) = match d.cpu {
         Some((own, pc, _)) => (own.max(pc), format!("{own:.0}%"), if pc >= 90.0 { FG_WARN } else { FG_PRIMARY }),
         None => (0.0, "-".into(), FG_MUTED),
     };
-    c.text(gx_lbl, y, 10.0 * k, 700, Face::Mono, FG_MUTED, 0.95, Align::Left, "CPU");
-    draw_dot_meter(&mut c, gx_bar, y + 6.5 * k, bar_w, 16, cpu_pct, t.accent, false, None, k);
-    c.text(gx_val, y, 10.5 * k, 700, Face::Mono, cpu_col, 1.0, Align::Right, &cpu_txt);
-    y += 19.0 * k;
+    c.text(cpu_x, y, 9.2 * k, 700, Face::Mono, FG_MUTED, 0.95, Align::Left, "CPU");
+    c.text(cpu_x + col3_w, y, 9.5 * k, 700, Face::Mono, cpu_col, 1.0, Align::Right, &cpu_txt);
+    draw_sf90_bar(&mut c, cpu_x, y + 15.0 * k, col3_w, bar_h, cpu_pct, t.accent, false, None, k);
 
-    // VRAM Row with crisp white WDDM budget notch
+    // VRAM with WDDM budget notch
+    let vram_x = cpu_x + col3_w + col3_gap;
     let (vram_pct, vram_txt, vram_col, vram_mark) = match &d.vram {
         Some(v) => {
             let denom = v.budget_gb.max(v.used_gb).max(0.1);
@@ -1123,10 +1146,10 @@ fn render_perf_full(d: &PerfData, scale: f32) -> Picture {
         }
         None => (0.0, "-".into(), FG_MUTED, None),
     };
-    c.text(gx_lbl, y, 10.0 * k, 700, Face::Mono, FG_MUTED, 0.95, Align::Left, "VRAM");
-    draw_dot_meter(&mut c, gx_bar, y + 6.5 * k, bar_w, 16, vram_pct, t.accent, true, vram_mark, k);
-    c.text(gx_val, y, 10.5 * k, 700, Face::Mono, vram_col, 1.0, Align::Right, &vram_txt);
-    y += 20.0 * k;
+    c.text(vram_x, y, 9.2 * k, 700, Face::Mono, t.accent, 0.95, Align::Left, "VRAM");
+    c.text(vram_x + col3_w, y, 9.5 * k, 700, Face::Mono, vram_col, 1.0, Align::Right, &vram_txt);
+    draw_sf90_bar(&mut c, vram_x, y + 15.0 * k, col3_w, bar_h, vram_pct, t.accent, true, vram_mark, k);
+    y += 26.0 * k;
 
     // Optional Frame Warp detail rows
     for (lbl, val, tone_v) in &d.framewarp {
@@ -1136,21 +1159,21 @@ fn render_perf_full(d: &PerfData, scale: f32) -> Picture {
             Tone::Dim => FG_MUTED,
             _ => t.accent2,
         };
-        c.text(gx_lbl, y, 9.8 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Left, lbl);
-        c.text(gx_val, y, 9.8 * k, 700, Face::Mono, col, 1.0, Align::Right, val);
+        c.text(pad, y, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.9, Align::Left, lbl);
+        c.text(pad + inner_w, y, 9.5 * k, 700, Face::Mono, col, 1.0, Align::Right, val);
         y += 16.0 * k;
     }
 
-    // ===== BLOCK 4: Dotted Divider + 2-Column VRAM Pools + Footer =====
+    // ===== BLOCK 4: Hairline Divider + 2-Column VRAM Pools + Footer =====
     y += 4.0 * k;
-    draw_dotted_rule(&mut c, pad + 2.0 * k, pad + inner_w - 2.0 * k, y, k);
-    y += 8.0 * k;
+    draw_sf90_rule(&mut c, pad, pad + inner_w, y, k);
+    y += 7.0 * k;
 
     if let Some(v) = &d.vram {
         let shown_pools = v.pools.len().min(6);
-        let col_gap = 14.0 * k;
-        let col_w = (inner_w - 8.0 * k - col_gap) * 0.5;
-        let dot_r = (2.6 * k).max(1.8);
+        let col_gap = 16.0 * k;
+        let col_w = (inner_w - col_gap) * 0.5;
+        let sq = (5.0 * k).max(3.5);
         for pair in (0..shown_pools).step_by(2) {
             for col_i in 0..2 {
                 let idx = pair + col_i;
@@ -1158,27 +1181,28 @@ fn render_perf_full(d: &PerfData, scale: f32) -> Picture {
                     break;
                 }
                 let (name, sz, col) = &v.pools[idx];
-                let cx0 = pad + 4.0 * k + col_i as f32 * (col_w + col_gap);
+                let cx0 = pad + col_i as f32 * (col_w + col_gap);
                 let cx1 = cx0 + col_w;
-                c.fill_circle(cx0 + dot_r, y + 6.0 * k, dot_r, *col, 0.96);
-                c.text(cx0 + dot_r * 2.0 + 5.0 * k, y, 9.5 * k, 600, Face::Mono, FG_MUTED, 0.95, Align::Left, short_pool_name(name));
-                c.text(cx1, y, 9.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Right, sz);
+                c.fill_rect(cx0, y + 3.5 * k, sq, sq, *col, 0.96);
+                c.text(cx0 + sq + 6.0 * k, y, 9.2 * k, 600, Face::Mono, FG_MUTED, 0.95, Align::Left, short_pool_name(name));
+                c.text(cx1, y, 9.2 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Right, sz);
             }
-            y += 16.0 * k;
+            y += 15.0 * k;
         }
     }
 
-    // Footer: RAM & Budget on left, PSO count on right
+    draw_sf90_rule(&mut c, pad, pad + inner_w, y + 1.0 * k, k);
+    y += 5.0 * k;
     let left_footer = match &d.vram {
         Some(v) => format!("RAM {:.1}G · DXGI {:.1}G", d.ram_gb, v.budget_gb),
         None => format!("RAM {:.1}G", d.ram_gb),
     };
-    c.text(pad + 4.0 * k, y + 2.0 * k, 9.2 * k, 600, Face::Mono, FG_MUTED, 0.85, Align::Left, &left_footer);
+    c.text(pad, y, 9.0 * k, 600, Face::Mono, FG_MUTED, 0.88, Align::Left, &left_footer);
     let pipe_str = match d.compiling {
         Some((making, queued)) => format!("PSO {} (+{})", format_commas(d.pipelines_total), making + queued),
         None => format!("PSO {}", format_commas(d.pipelines_total)),
     };
-    c.text(pad + inner_w - 4.0 * k, y + 2.0 * k, 9.2 * k, 700, Face::Mono, t.accent2, 0.95, Align::Right, &pipe_str);
+    c.text(pad + inner_w, y, 9.0 * k, 700, Face::Mono, t.accent2, 0.95, Align::Right, &pipe_str);
 
     c.into_picture(fallback_rgb(t))
 }

@@ -425,22 +425,40 @@ fn slept(us: u64) {
     LONGEST_US.fetch_max(us, Relaxed);
 }
 
-/// The game tick [`tick_begin`] opened has returned.
-pub fn tick_end() {
-    let frame = TICK.swap(0, Relaxed);
-    if frame != 0
-        && let Some(api) = api()
-    {
-        mark(api, frame, Kind::SimulationEnd);
+/// Consumes the open tick's simulation frame at most once, shared between
+/// the first frame-heap flip (`frame_built`) and tick return (`tick_end`).
+fn finish_simulation_with(tick: &AtomicU64, mut emit: impl FnMut(u64)) -> Option<u64> {
+    let frame = tick.swap(0, Relaxed);
+    if frame != 0 {
+        emit(frame);
+        Some(frame)
+    } else {
+        None
     }
 }
 
-/// The update thread flips the frame heaps: the tick it is in has a frame
-/// for the render thread. Outside a tick (the title's start and end) and at
-/// a tick's second flip, nothing.
+/// The game tick [`tick_begin`] opened has returned (covers ticks that never
+/// flipped frame heaps, e.g. state changes).
+pub fn tick_end() {
+    let _ = finish_simulation_with(&TICK, |frame| {
+        if let Some(api) = api() {
+            mark(api, frame, Kind::SimulationEnd);
+        }
+    });
+}
+
+/// The update thread is about to flip the frame heaps: end Reflex simulation
+/// at the first flip before waiting on the render thread (3b36363). Outside a
+/// tick or at a tick's second flip, nothing.
 pub fn frame_built() {
-    let frame = TICK.load(Relaxed);
-    if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
+    let Some(frame) = finish_simulation_with(&TICK, |frame| {
+        if let Some(api) = api() {
+            mark(api, frame, Kind::SimulationEnd);
+        }
+    }) else {
+        return;
+    };
+    if FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
         NOT_BEGUN.fetch_add(1, Relaxed);
     }
 }
@@ -646,6 +664,22 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::parse_sleep_enabled;
+
+    #[test]
+    fn first_flip_ends_simulation_once_and_tick_end_covers_no_flip() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let tick = AtomicU64::new(42);
+        let mut ended = Vec::new();
+        assert_eq!(super::finish_simulation_with(&tick, |f| ended.push(f)), Some(42));
+        // Second flip or subsequent tick_end emits nothing.
+        assert_eq!(super::finish_simulation_with(&tick, |f| ended.push(f)), None);
+        assert_eq!(super::finish_simulation_with(&tick, |f| ended.push(f)), None);
+        assert_eq!(ended, vec![42]);
+        // A tick without a flip closes cleanly on tick_end.
+        tick.store(43, Relaxed);
+        assert_eq!(super::finish_simulation_with(&tick, |f| ended.push(f)), Some(43));
+        assert_eq!(ended, vec![42, 43]);
+    }
 
     #[test]
     fn reflex_sleep_defaults_on_and_honors_disable_values() {
