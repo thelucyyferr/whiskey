@@ -5086,6 +5086,12 @@ try {{
         Copy-Item -Path (Join-Path $newD3d.FullName '*') -Destination $legacyD3d -Recurse -Force -ErrorAction SilentlyContinue
       }}
     }}
+    $newXess = Get-ChildItem -Path $tmpDir -Recurse -Directory -Filter 'xess' | Select-Object -First 1
+    if ($newXess -and '{exe_dir}') {{
+      $dstXess = Join-Path '{exe_dir}' 'xess'
+      New-Item -ItemType Directory -Force -Path $dstXess | Out-Null
+      Copy-Item -Path (Join-Path $newXess.FullName '*') -Destination $dstXess -Recurse -Force -ErrorAction SilentlyContinue
+    }}
   }} else {{
     for ($i = 0; $i -lt 6; $i++) {{
       try {{ Copy-Item -Force $tmpZip '{exe_esc}'; break }} catch {{ Start-Sleep -Milliseconds 600 }}
