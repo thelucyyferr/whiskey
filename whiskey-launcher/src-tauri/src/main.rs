@@ -4817,7 +4817,35 @@ try {{
     assets = $assets
   }} | ConvertTo-Json -Depth 4 -Compress
 }} catch {{
-  [PSCustomObject]@{{ ok = $false; error = [string]$_.Exception.Message; gpu_vendor = [string]$gpuVendor }} | ConvertTo-Json -Compress
+  try {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $req = [System.Net.HttpWebRequest]::Create('https://github.com/{GITHUB_REPO}/releases/latest')
+    $req.UserAgent = 'Whiskey-Launcher'
+    $req.Timeout = 15000
+    $req.AllowAutoRedirect = $true
+    $resp = $req.GetResponse()
+    $finalUrl = $resp.ResponseUri.AbsoluteUri
+    $resp.Close()
+    if ($finalUrl -match '/releases/tag/([^/?#]+)$') {{
+      $ftag = $Matches[1]
+      $fassets = @(
+        [PSCustomObject]@{{ name = "Whiskey-$ftag-NVIDIA-windows.zip"; url = "https://github.com/{GITHUB_REPO}/releases/download/$ftag/Whiskey-$ftag-NVIDIA-windows.zip" }},
+        [PSCustomObject]@{{ name = "Whiskey-$ftag-AMD-windows.zip"; url = "https://github.com/{GITHUB_REPO}/releases/download/$ftag/Whiskey-$ftag-AMD-windows.zip" }}
+      )
+      [PSCustomObject]@{{
+        ok = $true
+        tag = [string]$ftag
+        notes = ''
+        html_url = [string]$finalUrl
+        gpu_vendor = [string]$gpuVendor
+        assets = $fassets
+      }} | ConvertTo-Json -Depth 4 -Compress
+    }} else {{
+      [PSCustomObject]@{{ ok = $false; error = [string]$_.Exception.Message; gpu_vendor = [string]$gpuVendor }} | ConvertTo-Json -Compress
+    }}
+  }} catch {{
+    [PSCustomObject]@{{ ok = $false; error = [string]$_.Exception.Message; gpu_vendor = [string]$gpuVendor }} | ConvertTo-Json -Compress
+  }}
 }}
 "#,
         gpu_vendor_ps = GPU_VENDOR_PS
@@ -4933,7 +4961,33 @@ try {{
   elseif ($out.Count -eq 1) {{ '[' + ($out[0] | ConvertTo-Json -Depth 4 -Compress) + ']' }}
   else {{ $out | ConvertTo-Json -Depth 4 -Compress }}
 }} catch {{
-  '[]'
+  try {{
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $xml = [xml](Invoke-WebRequest -Uri 'https://github.com/{GITHUB_REPO}/releases.atom' -UseBasicParsing -Headers @{{ 'User-Agent' = 'Whiskey-Launcher' }} -TimeoutSec 20).Content
+    $out = @()
+    foreach ($e in @($xml.feed.entry)) {{
+      $href = [string]$e.link.href
+      if ($href -match '/releases/tag/([^/?#]+)$') {{
+        $ftag = $Matches[1]
+        $fassets = @(
+          [PSCustomObject]@{{ name = "Whiskey-$ftag-NVIDIA-windows.zip"; url = "https://github.com/{GITHUB_REPO}/releases/download/$ftag/Whiskey-$ftag-NVIDIA-windows.zip" }},
+          [PSCustomObject]@{{ name = "Whiskey-$ftag-AMD-windows.zip"; url = "https://github.com/{GITHUB_REPO}/releases/download/$ftag/Whiskey-$ftag-AMD-windows.zip" }}
+        )
+        $out += [PSCustomObject]@{{
+          tag = $ftag
+          name = [string]$e.title
+          published_at = [string]$e.updated
+          html_url = $href
+          assets = $fassets
+        }}
+      }}
+    }}
+    if ($out.Count -eq 0) {{ '[]' }}
+    elseif ($out.Count -eq 1) {{ '[' + ($out[0] | ConvertTo-Json -Depth 4 -Compress) + ']' }}
+    else {{ $out | ConvertTo-Json -Depth 4 -Compress }}
+  }} catch {{
+    '[]'
+  }}
 }}
 "#
     );
