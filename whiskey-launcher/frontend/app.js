@@ -1720,6 +1720,9 @@ function switchTab(tabId) {
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
   document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabId}`));
   document.getElementById("settings-subtabs").hidden = tabId !== "settings";
+  if (tabId !== "settings" && typeof closeChangedSheet === "function") {
+    closeChangedSheet();
+  }
 
   if (tabId === "console") {
     reloadLog(true);
@@ -2073,7 +2076,7 @@ function computeRecommendedProfile(info) {
   );
   const isLowRam = ram <= 13;
   const pipeWorkers = isLowRam ? "4" : (threads >= 12 ? "6" : "4");
-  const dsCache = isLowRam ? "4" : "6";
+  const dsCache = "8";
 
   if (vram <= 6.5) {
     return {
@@ -2198,7 +2201,7 @@ function computeRecommendedProfile(info) {
       inflate_cache_mb: "192",
       kept_mips_mb: "256",
       stream_budget: "Auto",
-      dstorage_cache_gb: "6",
+      dstorage_cache_gb: "8",
       pipeline_workers: pipeWorkers,
       controls_mode: "auto",
       prompts: "auto",
@@ -3991,6 +3994,9 @@ async function init() {
   document.getElementById("btn-check-update-folders").addEventListener("click", () => openUpdateCheck(false));
   const btnRunWiz = document.getElementById("btn-run-setup-wizard");
   if (btnRunWiz) btnRunWiz.addEventListener("click", () => openSetupWizard(true));
+  document.getElementById("btn-kofi")?.addEventListener("click", async () => {
+    await invoke("open_url", { url: "https://ko-fi.com/imlucyfer" });
+  });
   document.getElementById("btn-github").addEventListener("click", async () => {
     await invoke("open_url", { url: "https://github.com/thelucyyferr/whiskey" });
   });
@@ -4001,86 +4007,143 @@ async function init() {
   }
 }
 
-// ==================== PAKET B UX: SHOW CHANGED, SPLIT PLAY, UPDATE POPOVER, SETUP WIZARD ====================
+// ==================== SHOW CHANGED SLIDE-OVER SHEET, SPLIT PLAY, UPDATER, SETUP WIZARD ====================
 const WHISKEY_TRACKED_DEFAULTS = [
-  ["resolution", "Resolution", "1920x1080"],
-  ["display_mode", "Display Mode", "borderless"],
-  ["console", "Console Profile", "series-s"],
-  ["fps_cap", "FPS Cap", "30"],
-  ["upscaler", "Upscaler", "dlss"],
-  ["upscaler_scale", "Upscaler Scale", "0.6667"],
-  ["dlss_preset", "DLSS Model Preset", "K"],
-  ["sharpening", "Sharpening", "0.5"],
-  ["frame_gen", "Frame Generation", "off"],
-  ["fg_backend", "Frame Gen Backend", "ngx"],
-  ["reflex", "NVIDIA Reflex", "on"],
-  ["mfg_unlocker", "MFG Unlocker", false],
-  ["frame_warp", "Reflex 2 Frame Warp", false],
-  ["texture_detail", "Texture Detail", "0"],
-  ["crowd_density", "Crowd Density", "100%"],
-  ["traffic_density", "Traffic Density", "100%"],
-  ["optimize_6gb_vram", "6 GB VRAM Optimization", false],
-  ["ui_half_res", "UI Half-Res Targets", false],
-  ["shader_rt_profile", "Shader & RT Profile", "stock"],
-  ["vol_raymarch_low", "Lower Volumetric Raymarch", false],
-  ["alpha_trans_low", "Lower Alpha Transmission", false],
-  ["rt_fast_trace", "RT Fast-Trace TLAS", false],
-  ["vrs_enabled", "Variable-Rate Shading (VRS)", false],
-  ["keep_drawn_pipelines", "Keep Drawn Pipelines", false],
-  ["anti_freeze_wait", "Anti-Freeze Shader Wait", false],
-  ["streamline_vram_guard", "6 GB VRAM Anti-Spill Guard", false],
-  ["async_heap_reap", "Background GPU Heap Teardown", false],
-  ["dstorage_burst", "DirectStorage Burst Unpack", false],
-  ["whiskey_low_ram_12gb", "Whiskey <=12 GB RAM Mode", false],
-  ["kept_mips_mb", "Kept Mips VRAM Cap", "Auto"],
-  ["dstorage_cache_gb", "DirectStorage NVMe Cache", "Auto"],
-  ["force_af", "Force Anisotropic Filtering", "16"],
-  ["no_tearing", "Disable DXGI Tearing", false],
-  ["extra_switches", "Extra Environment Switches", ""],
+  ["resolution", "Resolution", "1920x1080", "Graphics", "graphics"],
+  ["display_mode", "Display Mode", "borderless", "Graphics", "graphics"],
+  ["console", "Console Profile", "series-s", "Graphics", "graphics"],
+  ["fps_cap", "FPS Cap", "30", "Graphics", "graphics"],
+  ["texture_detail", "Texture Detail", "full", "Graphics", "graphics"],
+  ["crowd_density", "Crowd Density", "100%", "Graphics", "graphics"],
+  ["traffic_density", "Traffic Density", "100%", "Graphics", "graphics"],
+  ["upscaler", "Upscaler", "dlss", "Upscaling & FG", "upscaling"],
+  ["upscaler_scale", "Upscaler Scale", "default", "Upscaling & FG", "upscaling"],
+  ["dlss_preset", "DLSS Model Preset", "K", "Upscaling & FG", "upscaling"],
+  ["sharpening", "Sharpening", "0.3", "Upscaling & FG", "upscaling"],
+  ["frame_gen", "Frame Generation", "off", "Upscaling & FG", "upscaling"],
+  ["fg_backend", "Frame Gen Backend", "ngx", "Upscaling & FG", "upscaling"],
+  ["reflex", "NVIDIA Reflex", "on", "Upscaling & FG", "upscaling"],
+  ["mfg_unlocker", "MFG Unlocker", false, "Upscaling & FG", "upscaling"],
+  ["frame_warp", "Reflex 2 Frame Warp", false, "Upscaling & FG", "upscaling"],
+  ["optimize_6gb_vram", "6 GB VRAM Optimization", false, "Whiskey Tuning", "tuning"],
+  ["ui_half_res", "UI Half-Res Targets", false, "Whiskey Tuning", "tuning"],
+  ["shader_rt_profile", "Shader & RT Profile", "stock", "Whiskey Tuning", "tuning"],
+  ["vol_raymarch_low", "Lower Volumetric Raymarch", false, "Whiskey Tuning", "tuning"],
+  ["alpha_trans_low", "Lower Alpha Transmission", false, "Whiskey Tuning", "tuning"],
+  ["rt_fast_trace", "RT Fast-Trace TLAS", false, "Whiskey Tuning", "tuning"],
+  ["vrs_enabled", "Variable-Rate Shading (VRS)", false, "Whiskey Tuning", "tuning"],
+  ["keep_drawn_pipelines", "Keep Drawn Pipelines", false, "Whiskey Tuning", "tuning"],
+  ["anti_freeze_wait", "Anti-Freeze Shader Wait", false, "Whiskey Tuning", "tuning"],
+  ["streamline_vram_guard", "6 GB VRAM Anti-Spill Guard", false, "Whiskey Tuning", "tuning"],
+  ["async_heap_reap", "Background GPU Heap Teardown", false, "Whiskey Tuning", "tuning"],
+  ["dstorage_burst", "DirectStorage Burst Unpack", false, "Whiskey Tuning", "tuning"],
+  ["whiskey_low_ram_12gb", "Whiskey <=12 GB RAM Mode", false, "Whiskey Tuning", "tuning"],
+  ["kept_mips_mb", "Kept Mips VRAM Cap", "Auto", "Whiskey Tuning", "tuning"],
+  ["dstorage_cache_gb", "DirectStorage NVMe Cache", "Auto", "Whiskey Tuning", "tuning"],
+  ["force_af", "Force Anisotropic Filtering", "16", "Advanced", "advanced"],
+  ["no_tearing", "Disable DXGI Tearing", false, "Advanced", "advanced"],
+  ["after_launch", "After Launch Behavior", "minimize", "Advanced", "advanced"],
+  ["extra_switches", "Extra Environment Switches", "", "Advanced", "advanced"],
 ];
+
+let changedFilterCat = "All";
+
+function escChanged(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
 
 function getChangedSettings() {
   const out = [];
-  for (const [key, label, defVal] of WHISKEY_TRACKED_DEFAULTS) {
+  for (const [key, label, defVal, cat, subtab] of WHISKEY_TRACKED_DEFAULTS) {
     const cur = cfg[key];
     const isBool = typeof defVal === "boolean";
     const changed = isBool ? Boolean(cur) !== defVal : String(cur ?? defVal) !== String(defVal);
     if (changed) {
-      out.push({ key, label, defVal, cur: isBool ? Boolean(cur) : String(cur ?? "") });
+      out.push({ key, label, defVal, cat, subtab, cur: isBool ? Boolean(cur) : String(cur ?? "") });
     }
   }
   return out;
+}
+
+function closeChangedSheet() {
+  const drawer = document.getElementById("changed-drawer");
+  const backdrop = document.getElementById("changed-backdrop");
+  const btn = document.getElementById("btn-show-changed");
+  if (drawer) drawer.hidden = true;
+  if (backdrop) backdrop.hidden = true;
+  if (btn) btn.classList.remove("active");
 }
 
 function updateChangedBadge() {
   const list = getChangedSettings();
   const badge = document.getElementById("changed-count");
   if (badge) badge.textContent = String(list.length);
+  const pill = document.getElementById("changed-sheet-count");
+  if (pill) pill.textContent = String(list.length);
   const drawer = document.getElementById("changed-drawer");
   if (drawer && !drawer.hidden) renderChangedDrawer();
 }
 
 function renderChangedDrawer() {
   const listEl = document.getElementById("changed-list");
+  const filterEl = document.getElementById("changed-filter-bar");
+  const pill = document.getElementById("changed-sheet-count");
   if (!listEl) return;
   const items = getChangedSettings();
-  if (!items.length) {
-    listEl.innerHTML = `<div class="changed-item"><span class="ci-meta">All settings are currently at Whiskey defaults.</span></div>`;
+  if (pill) pill.textContent = String(items.length);
+
+  // Build category filter chips
+  const counts = { All: items.length };
+  for (const it of items) counts[it.cat] = (counts[it.cat] || 0) + 1;
+  if (!counts[changedFilterCat]) changedFilterCat = "All";
+  if (filterEl) {
+    filterEl.innerHTML = "";
+    const cats = ["All", ...Object.keys(counts).filter((c) => c !== "All")];
+    for (const c of cats) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "changed-chip" + (c === changedFilterCat ? " active" : "");
+      chip.textContent = `${c} (${counts[c]})`;
+      chip.addEventListener("click", () => {
+        changedFilterCat = c;
+        renderChangedDrawer();
+      });
+      filterEl.appendChild(chip);
+    }
+    filterEl.hidden = items.length === 0;
+  }
+
+  const visible = changedFilterCat === "All" ? items : items.filter((i) => i.cat === changedFilterCat);
+  if (!visible.length) {
+    listEl.innerHTML = `<div class="changed-empty">All settings are currently at Whiskey defaults.</div>`;
     return;
   }
   listEl.innerHTML = "";
-  for (const it of items) {
+  const fmt = (v) => (typeof v === "boolean" ? (v ? "ON" : "OFF") : (v === "" ? "(empty)" : String(v)));
+  for (const it of visible) {
     const row = document.createElement("div");
     row.className = "changed-item";
-    const fmt = (v) => (typeof v === "boolean" ? (v ? "ON" : "OFF") : (v === "" ? "(empty)" : v));
     row.innerHTML = `
-      <div>
-        <div><strong>${it.label}</strong></div>
-        <div class="ci-meta">Default: ${fmt(it.defVal)} → <span class="ci-now">${fmt(it.cur)}</span></div>
+      <div class="changed-item-main" title="Jump to ${escChanged(it.cat)}">
+        <div class="changed-item-top">
+          <span class="changed-item-name">${escChanged(it.label)}</span>
+          <span class="changed-item-cat">${escChanged(it.cat)}</span>
+        </div>
+        <div class="changed-item-diff">
+          <span class="changed-def">${escChanged(fmt(it.defVal))}</span>
+          <span class="changed-arrow">→</span>
+          <span class="changed-now">${escChanged(fmt(it.cur))}</span>
+        </div>
       </div>
-      <button type="button" class="btn btn-soft btn-sm">Reset</button>
+      <button type="button" class="btn-undo-item">Undo</button>
     `;
-    row.querySelector("button").addEventListener("click", async () => {
+    row.querySelector(".changed-item-main").addEventListener("click", () => {
+      switchTab("settings");
+      switchSubtab(it.subtab);
+      closeChangedSheet();
+    });
+    row.querySelector(".btn-undo-item").addEventListener("click", async (e) => {
+      e.stopPropagation();
       cfg[it.key] = it.defVal;
       populateForm();
       await persistConfig();
@@ -4164,19 +4227,22 @@ function openSetupWizard(force = false) {
 }
 
 function wirePaketBUx() {
-  // 1. Show Changed drawer
+  // 1. Show Changed Slide-Over Sheet
   const btnChanged = document.getElementById("btn-show-changed");
   const drawer = document.getElementById("changed-drawer");
+  const backdrop = document.getElementById("changed-backdrop");
   if (btnChanged && drawer) {
     btnChanged.addEventListener("click", () => {
       const opening = drawer.hidden;
       drawer.hidden = !opening;
+      if (backdrop) backdrop.hidden = !opening;
       btnChanged.classList.toggle("active", opening);
       if (opening) renderChangedDrawer();
     });
-    document.getElementById("btn-close-changed")?.addEventListener("click", () => {
-      drawer.hidden = true;
-      btnChanged.classList.remove("active");
+    document.getElementById("btn-close-changed")?.addEventListener("click", closeChangedSheet);
+    backdrop?.addEventListener("click", closeChangedSheet);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !drawer.hidden) closeChangedSheet();
     });
     document.getElementById("btn-reset-all-changed")?.addEventListener("click", async () => {
       for (const [key, , defVal] of WHISKEY_TRACKED_DEFAULTS) cfg[key] = defVal;

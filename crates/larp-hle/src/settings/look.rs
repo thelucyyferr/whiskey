@@ -1638,7 +1638,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let f10_w = c.width("F10", f10_f);
     c.text(bx + (bw - f10_w) * 0.5, by + bh * 0.5, "F10", f10_f, INK);
     c.text(geo.x(mx0_ref + 98.0), geo.y(my0_ref + 35.0), &v.title, (TITLE_FACE, geo.px(22.0), 700), WHITE);
-    let ver = std::env::var("LARP_WHISKEY_VERSION").unwrap_or_else(|_| "0.7.8".into());
+    let ver = std::env::var("LARP_WHISKEY_VERSION").unwrap_or_else(|_| "0.7.9".into());
     let right_tag = format!("WHISKEY // v{}", ver.trim_start_matches(['v', 'V']));
     c.text_right(geo.x(mx1_ref - 26.0), geo.y(my0_ref + 35.0), "W", (TITLE_FACE, geo.px(16.0), 700), pal.accent);
     c.text_right(geo.x(mx1_ref - 46.0), geo.y(my0_ref + 35.0), &right_tag, (TITLE_FACE, geo.px(15.0), 700), DIM);

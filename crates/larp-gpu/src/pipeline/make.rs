@@ -882,8 +882,8 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 // ---- Conservative Fence-Gated Frame-LRU PSO Residency Policy ----
 
-const DEFAULT_LRU_HIGH_WATER: usize = 2048;
-const DEFAULT_LRU_COLD_FRAMES: u64 = 3600;
+const DEFAULT_LRU_HIGH_WATER: usize = 3584;
+const DEFAULT_LRU_COLD_FRAMES: u64 = 7200;
 const MIN_LRU_COLD_FRAMES: u64 = 60;
 const DEFAULT_LRU_MAX_EVICT: usize = 16;
 const DEFAULT_LRU_VRAM_PCT: u64 = 90;

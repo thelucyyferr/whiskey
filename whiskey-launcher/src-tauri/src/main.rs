@@ -2289,7 +2289,7 @@ fn launch_game(cfg: WhiskeyConfig, state: State<AppState>, app: AppHandle) -> Ac
         let logical_cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
         cmd.env("LARP_DSTORAGE_WORKERS", if logical_cpus >= 12 { "6" } else { "4" });
         if cfg.dstorage_cache_gb == "Auto" {
-            cmd.env("LARP_DSTORAGE_CACHE_GB", "2");
+            cmd.env("LARP_DSTORAGE_CACHE_GB", "8");
         }
     }
 

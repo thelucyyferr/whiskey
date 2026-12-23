@@ -2564,10 +2564,13 @@ fn compact_look() {
     let mut cooled = COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
     cooled.retain(|_, &mut until| until > now);
     let over_budget = crate::cardmem::figures().is_some_and(|f| f.used > f.budget);
-    let max_textures = if over_budget { COMPACT_MOST_TEXTURES * 3 } else { COMPACT_MOST_TEXTURES };
-    let max_bytes = if over_budget { COMPACT_MOST_BYTES * 3 } else { COMPACT_MOST_BYTES };
-    let max_refused = if over_budget { COMPACT_MOST_REFUSED * 3 } else { COMPACT_MOST_REFUSED };
-    let heap_cooldown = if over_budget { COMPACT_HEAP_COOLDOWN / 2 } else { COMPACT_HEAP_COOLDOWN };
+    // Do NOT escalate compaction or halve cooldown when over WDDM budget: full
+    // heaps reject relocations (`no_room`), which otherwise spins the `MIPS`
+    // mutex and blocks DirectStorage texture landings during high-speed driving.
+    let max_textures = COMPACT_MOST_TEXTURES;
+    let max_bytes = COMPACT_MOST_BYTES;
+    let max_refused = COMPACT_MOST_REFUSED;
+    let heap_cooldown = if over_budget { COMPACT_HEAP_COOLDOWN * 5 } else { COMPACT_HEAP_COOLDOWN };
     let (mut moved, mut bytes, mut refused) = (0usize, 0u64, 0u32);
     let mut placed = Vec::new();
     for g in order {

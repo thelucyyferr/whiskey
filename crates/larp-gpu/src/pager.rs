@@ -237,32 +237,19 @@ fn budget_from(from: u8) -> &'static str {
 /// multiple of 64 KiB, as the title counts its use (a small page is
 /// refused where the use equals the budget). Only lower: one at or above
 /// the title's leaves the title's.
-/// Small streaming categories at or below this threshold (`16 MiB`, upstream
-/// #3895) stay at the title's own budget when [`lower_budget`] lowers the pool
-/// budget so mandatory small categories (e.g. world map) never starve or hang.
-const KEEP_CATEGORY_AT_OR_UNDER: u64 = 16 << 20;
-
 fn scaled_category_budget(index: usize, category: u64, asked: u64, own: u64) -> u64 {
     if own == 0 || asked >= own {
         return category;
     }
-    // Small mandatory categories (<= 16 MiB: world map, core UI/animations) stay 100% native.
-    if index != 0 && category <= KEEP_CATEGORY_AT_OR_UNDER {
+    // Keep ALL non-texture categories (Categories 1..9: animations, vehicles,
+    // buildings, world map, collision bounds .ybn) 100% native so fast driving
+    // never evicts nearby collision meshes or despawns vehicles. Only Category 0
+    // (streamed textures) scales proportionally to keep VRAM under budget.
+    if index != 0 {
         return category;
     }
     let uniform = ((u128::from(category) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
-    if index == 0 {
-        // Category 0 (streamed textures): scale proportionally so the title's priority fitter
-        // thins distant mipmaps cleanly before card VRAM overflows into shared RAM.
-        uniform.min(category)
-    } else {
-        // Non-texture categories (animations, vehicles, buildings, map/collision bounds):
-        // protect at >=90% of native budget so nearby collision meshes (.ybn) and world
-        // geometry never get evicted into pass-through pop-in during fast driving, while
-        // Category 0 (textures) scales proportionally to keep 6 GB VRAM under budget.
-        let floor_90 = ((u128::from(category) * 90 / 100) as u64) & !0xFFFF;
-        uniform.max(floor_90).min(category)
-    }
+    uniform.min(category)
 }
 
 /// Lowers per-category soft targets while preserving the title's native total pool (`t.budget`)
@@ -1936,9 +1923,9 @@ mod tests {
         // Category 0 (textures) scales proportionally.
         let tex = scaled_category_budget(0, 1000 * MIB, asked, own);
         assert!(tex < 450 * MIB && tex > 400 * MIB, "tex={tex}");
-        // Non-texture category (map/collision .ybn/buildings/animations) is protected at >= 90% of native.
+        // Non-texture category (map/collision .ybn/buildings/vehicles/animations) stays 100% native.
         let anim = scaled_category_budget(1, 500 * MIB, asked, own);
-        assert_eq!(anim, (500 * MIB * 90 / 100) & !0xFFFF);
+        assert_eq!(anim, 500 * MIB);
         // Small mandatory category (<= 16 MiB) stays 100% native.
         let map = scaled_category_budget(2, 12 * MIB, asked, own);
         assert_eq!(map, 12 * MIB);
@@ -2108,10 +2095,10 @@ mod tests {
         let scaled = scaled_category_budget(0, 128 * MIB, asked, own);
         assert_eq!(scaled, 90 * MIB);
         assert_eq!(scaled & 0xFFFF, 0);
-        // Non-texture categories (map/collision/buildings/vehicles) hold >=90% floor
-        // even under tight 6 GB targets so nearby collision bounds do not pop out.
+        // Non-texture categories (map/collision/buildings/vehicles) stay 100% native
+        // even under tight 6 GB targets so nearby collision bounds & cars do not pop out.
         let tight = scaled_category_budget(2, 100 * MIB, 1717 * MIB, 3977 * MIB);
-        assert_eq!(tight, 90 * MIB);
+        assert_eq!(tight, 100 * MIB);
         assert_eq!(tight & 0xFFFF, 0);
     }
 
