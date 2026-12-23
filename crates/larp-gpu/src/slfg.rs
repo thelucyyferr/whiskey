@@ -1286,6 +1286,12 @@ fn switch(
         unsafe { set_options(&viewport, &options) }
     };
     let was_on = state.on;
+    if on && !was_on && crate::cardmem::streamline_vram_guard() {
+        crate::ownedslab::sweep_empty();
+        crate::pieces::trim_idle();
+        crate::heaps::trim_idle_now();
+        tracing::info!("Streamline: pre-trimmed idle GPU heaps before DLSS-G activation (6 GB VRAM guard)");
+    }
     let code = try_set(on, generated);
     tracing::info!(on, times = if on { generated + 1 } else { 1 }, code, result = abi::result_name(code), "Streamline: DLSS Frame Generation switched");
     if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {

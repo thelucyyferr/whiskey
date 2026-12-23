@@ -226,7 +226,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -2557,7 +2557,7 @@ struct Group {
 /// worker and the submission's look wait for that lock), and the moves made
 /// under it again where nothing changed meanwhile ([`movable`]).
 fn compact_look() {
-    static COOLDOWN: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(Default::default);
+    static COOLDOWN: std::sync::LazyLock<Mutex<crate::host::FastMap<u64, u64>>> = std::sync::LazyLock::new(Default::default);
     let Some(host) = crate::host::host() else { return };
     let Some(order) = with_mips(compact) else { return };
     let now = crate::host::started();
@@ -2689,8 +2689,8 @@ fn compact(m: &mut Mips) -> Option<Vec<Group>> {
     let dropped = m.store.drop_where(frame, |s| rank(s.hosted.heap()).is_some());
     COMPACTED[2].fetch_add(dropped, Relaxed);
     // The shown textures there, by texture: the handles showing each.
-    let mut groups: HashMap<*const Hosted, Group> = HashMap::new();
-    let mut blocked: HashSet<*const Hosted> = HashSet::new();
+    let mut groups: crate::host::FastMap<*const Hosted, Group> = Default::default();
+    let mut blocked: crate::host::FastSet<*const Hosted> = Default::default();
     for (index, slot) in m.slots.iter().enumerate() {
         let Some(r) = slot.record.as_ref() else { continue };
         let Some((_, _, hosted)) = r.shown.as_ref() else { continue };

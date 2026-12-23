@@ -32,11 +32,135 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
+
+/// Residency state stored inside [`PsoSlot`].
+enum MadeState<T> {
+    /// Not yet built, or evicted back to its on-disk cached blob.
+    Unbuilt,
+    /// Built and resident in memory.
+    Resident(Arc<T>),
+    /// Permanently refused, left out, or failed translation (never retried).
+    Refused,
+}
+
+/// Evictable PSO residency slot with lock-free hot-path LRU frame & GPU-fence tracking.
+struct PsoSlot<T> {
+    state: RwLock<MadeState<T>>,
+    last_used_frame: AtomicU64,
+    last_used_fence: AtomicU64,
+    blob_backed: AtomicBool,
+    evicted: AtomicBool,
+    in_resident_list: AtomicBool,
+}
+
+impl<T> PsoSlot<T> {
+    fn new() -> Self {
+        Self {
+            state: RwLock::new(MadeState::Unbuilt),
+            last_used_frame: AtomicU64::new(0),
+            last_used_fence: AtomicU64::new(0),
+            blob_backed: AtomicBool::new(false),
+            evicted: AtomicBool::new(false),
+            in_resident_list: AtomicBool::new(false),
+        }
+    }
+
+    #[inline]
+    fn is_resolved(&self) -> bool {
+        !matches!(*self.state.read().unwrap_or_else(|e| e.into_inner()), MadeState::Unbuilt)
+    }
+
+    #[inline]
+    fn get_resident(&self) -> Option<Arc<T>> {
+        match &*self.state.read().unwrap_or_else(|e| e.into_inner()) {
+            MadeState::Resident(hp) => Some(Arc::clone(hp)),
+            MadeState::Unbuilt | MadeState::Refused => None,
+        }
+    }
+
+    #[inline]
+    fn touch(&self, frame: u64, fence: u64) {
+        if self.last_used_frame.load(Ordering::Relaxed) < frame {
+            self.last_used_frame.fetch_max(frame, Ordering::Relaxed);
+        }
+        if self.last_used_fence.load(Ordering::Relaxed) < fence {
+            self.last_used_fence.fetch_max(fence, Ordering::Relaxed);
+        }
+    }
+
+    fn install(&self, value: Option<T>, frame: u64, fence: u64, blob_backed: bool) -> (bool, bool) {
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if !matches!(*guard, MadeState::Unbuilt) {
+            return (false, false);
+        }
+        match value {
+            Some(v) => {
+                self.touch(frame, fence);
+                self.blob_backed.store(blob_backed, Ordering::Release);
+                let was_rehydrated = self.evicted.swap(false, Ordering::AcqRel);
+                *guard = MadeState::Resident(Arc::new(v));
+                (true, was_rehydrated)
+            }
+            None => {
+                *guard = MadeState::Refused;
+                (false, false)
+            }
+        }
+    }
+
+    fn set_refused(&self) {
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        if matches!(*guard, MadeState::Unbuilt) {
+            *guard = MadeState::Refused;
+        }
+    }
+
+    #[inline]
+    fn is_eviction_candidate(
+        &self,
+        current_frame: u64,
+        completed_fence: u64,
+        cold_frame_threshold: u64,
+    ) -> Option<u64> {
+        if !self.blob_backed.load(Ordering::Acquire) {
+            return None;
+        }
+        let last_frame = self.last_used_frame.load(Ordering::Acquire);
+        if current_frame.saturating_sub(last_frame) < cold_frame_threshold {
+            return None;
+        }
+        if self.last_used_fence.load(Ordering::Acquire) > completed_fence {
+            return None;
+        }
+        Some(last_frame)
+    }
+
+    fn try_evict(
+        &self,
+        current_frame: u64,
+        completed_fence: u64,
+        cold_frame_threshold: u64,
+    ) -> Option<Arc<T>> {
+        self.is_eviction_candidate(current_frame, completed_fence, cold_frame_threshold)?;
+        let mut guard = self.state.write().unwrap_or_else(|e| e.into_inner());
+        self.is_eviction_candidate(current_frame, completed_fence, cold_frame_threshold)?;
+        match std::mem::replace(&mut *guard, MadeState::Unbuilt) {
+            MadeState::Resident(hp) => {
+                self.evicted.store(true, Ordering::Release);
+                Some(hp)
+            }
+            other => {
+                *guard = other;
+                None
+            }
+        }
+    }
+}
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
@@ -47,7 +171,7 @@ pub(crate) struct Pending {
     /// is ([`Queue::pop`] sets it, the worker clears it when done): whose
     /// priority a thread that waits for it raises ([`boost_maker`]).
     maker: AtomicU32,
-    made: OnceLock<Option<HostPipeline>>,
+    made: PsoSlot<HostPipeline>,
     /// What identifies it across runs (shader containers and state).
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -101,7 +225,7 @@ impl Pending {
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
-            made: OnceLock::new(),
+            made: PsoSlot::new(),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -123,7 +247,7 @@ impl Pending {
             graphics: None,
             queue_state: AtomicU8::new(NOT_QUEUED),
             maker: AtomicU32::new(0),
-            made: OnceLock::new(),
+            made: PsoSlot::new(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -148,13 +272,13 @@ impl Pending {
     /// choice is made under the queue's lock, where a first ask queues it
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
-    fn make(&self) {
-        if self.made.get().is_some() {
+    fn make(self: &Arc<Self>) {
+        if self.made.is_resolved() {
             return;
         }
         if let Some(why) = left_out(&self.shaders) {
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
-            let _ = self.made.set(None);
+            self.made.set_refused();
             let (lock, done) = &DONE;
             let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
             done.notify_all();
@@ -185,7 +309,7 @@ impl Pending {
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
         let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
-        let over_vram_target = crate::cardmem::over_target();
+        let over_vram_target = crate::cardmem::over_target() || crate::cardmem::vram_guard_over_target();
         let keep_no_depth =
             !compute && !keep_drawn && !over_vram_target && keep_preload_no_depth(self.graphics.as_deref());
         // A quad mask variant is kept once made, under the same commit
@@ -216,6 +340,7 @@ impl Pending {
             expected.as_deref().is_some_and(super::blobs::on_disk),
         );
         let skip = decision == super::manifest::Warm::Skip;
+        let blob_name = std::cell::RefCell::new(None);
         let warmed = warm_or_make(
             skip,
             || {
@@ -229,6 +354,7 @@ impl Pending {
                     _ => true,
                 };
                 if made.is_some() || passed {
+                    *blob_name.borrow_mut() = name.clone();
                     super::manifest::note(&self.key, name, super::samplers::take_run_own());
                 } else if !checked {
                     super::manifest::forget(&self.key);
@@ -241,6 +367,7 @@ impl Pending {
                 let made = host();
                 if made.is_some() {
                     let name = super::blobs::take_last_name();
+                    *blob_name.borrow_mut() = name.clone();
                     super::manifest::note(&self.key, name, super::samplers::take_run_own());
                 }
                 made
@@ -269,7 +396,24 @@ impl Pending {
             if (keep_drawn || keep_no_depth || keep_quad || world) && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
                 refresh_drawn_commit_guard();
             }
-            let _ = self.made.set(made);
+            let evictable = !compute && !self.lasting();
+            let blob_backed = evictable
+                && super::blobs::entries_dir().is_some()
+                && blob_name.borrow().as_deref().is_some_and(super::blobs::on_disk);
+            let (installed_resident, was_rehydrated) = self.made.install(
+                made,
+                crate::frame::current(),
+                crate::host::started(),
+                blob_backed,
+            );
+            if installed_resident {
+                if was_rehydrated {
+                    REHYDRATED_GRAPHICS.fetch_add(1, Ordering::Relaxed);
+                }
+                if evictable {
+                    register_resident_graphics(self);
+                }
+            }
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
@@ -411,10 +555,10 @@ pub(crate) fn note_dropped(p: &Pending) {
 /// not translate, else "refused" or "being made"; `None` if it has one.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
-    match p.made.get() {
-        Some(Some(_)) => None,
-        None => Some("being made".into()),
-        Some(None) => {
+    match &*p.made.state.read().unwrap_or_else(|e| e.into_inner()) {
+        MadeState::Resident(_) => None,
+        MadeState::Unbuilt => Some("being made".into()),
+        MadeState::Refused => {
             let failed: Vec<String> = p
                 .shaders
                 .iter()
@@ -736,6 +880,236 @@ static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 
+// ---- Conservative Fence-Gated Frame-LRU PSO Residency Policy ----
+
+const DEFAULT_LRU_HIGH_WATER: usize = 2048;
+const DEFAULT_LRU_COLD_FRAMES: u64 = 3600;
+const MIN_LRU_COLD_FRAMES: u64 = 60;
+const DEFAULT_LRU_MAX_EVICT: usize = 16;
+const DEFAULT_LRU_VRAM_PCT: u64 = 90;
+const LRU_SWEEP_INTERVAL_FRAMES: u64 = 60;
+const LRU_LOG_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LruPolicy {
+    enabled: bool,
+    high_water_mark: usize,
+    cold_frame_threshold: u64,
+    max_evict_per_sweep: usize,
+    vram_pressure_pct: u64,
+}
+
+impl LruPolicy {
+    const fn default_conservative(default_enabled: bool) -> Self {
+        Self {
+            enabled: default_enabled,
+            high_water_mark: DEFAULT_LRU_HIGH_WATER,
+            cold_frame_threshold: DEFAULT_LRU_COLD_FRAMES,
+            max_evict_per_sweep: DEFAULT_LRU_MAX_EVICT,
+            vram_pressure_pct: DEFAULT_LRU_VRAM_PCT,
+        }
+    }
+
+    fn from_env_values(
+        default_enabled: bool,
+        enabled_raw: Option<&str>,
+        high_water_raw: Option<&str>,
+        cold_frames_raw: Option<&str>,
+        max_evict_raw: Option<&str>,
+        vram_pct_raw: Option<&str>,
+    ) -> Self {
+        let mut p = Self::default_conservative(default_enabled);
+        if let Some(v) = enabled_raw {
+            p.enabled = matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Some(n) = high_water_raw.and_then(|v| v.trim().parse::<usize>().ok()) {
+            p.high_water_mark = n;
+        }
+        if let Some(n) = cold_frames_raw.and_then(|v| v.trim().parse::<u64>().ok()) {
+            p.cold_frame_threshold = n.max(MIN_LRU_COLD_FRAMES);
+        }
+        if let Some(n) = max_evict_raw.and_then(|v| v.trim().parse::<usize>().ok()) {
+            p.max_evict_per_sweep = n;
+        }
+        if let Some(n) = vram_pct_raw.and_then(|v| v.trim().parse::<u64>().ok()) {
+            p.vram_pressure_pct = n.min(100);
+        }
+        p
+    }
+
+    fn evict_budget(&self, resident_count: usize, vram_figures: Option<(u64, u64)>) -> usize {
+        if !self.enabled || self.max_evict_per_sweep == 0 || resident_count <= self.high_water_mark {
+            return 0;
+        }
+        if self.vram_pressure_pct > 0 {
+            let Some((used, budget)) = vram_figures else {
+                return 0;
+            };
+            if budget == 0 || u128::from(used) * 100 < u128::from(budget) * u128::from(self.vram_pressure_pct) {
+                return 0;
+            }
+        }
+        (resident_count - self.high_water_mark).min(self.max_evict_per_sweep)
+    }
+}
+
+fn lru_policy() -> LruPolicy {
+    static POLICY: OnceLock<LruPolicy> = OnceLock::new();
+    *POLICY.get_or_init(|| {
+        let default_enabled = crate::cardmem::streamline_vram_guard();
+        let p = LruPolicy::from_env_values(
+            default_enabled,
+            std::env::var("LARP_PSO_LRU").ok().as_deref(),
+            std::env::var("LARP_PSO_LRU_HIGH_WATER").ok().as_deref(),
+            std::env::var("LARP_PSO_LRU_COLD_FRAMES").ok().as_deref(),
+            std::env::var("LARP_PSO_LRU_MAX_EVICT").ok().as_deref(),
+            std::env::var("LARP_PSO_LRU_VRAM_PCT").ok().as_deref(),
+        );
+        tracing::info!(
+            enabled = p.enabled,
+            high_water_mark = p.high_water_mark,
+            cold_frame_threshold = p.cold_frame_threshold,
+            max_evict_per_sweep = p.max_evict_per_sweep,
+            vram_pressure_pct = p.vram_pressure_pct,
+            "pipelines: conservative fence-gated frame-LRU eviction policy"
+        );
+        p
+    })
+}
+
+/// Currently resident evictable graphics pipelines (deduplicated via `PsoSlot::in_resident_list`).
+/// Lock ordering: NEVER acquired while holding `QUEUE` or `PsoSlot::state`.
+static RESIDENT_GRAPHICS: Mutex<Vec<Arc<Pending>>> = Mutex::new(Vec::new());
+static RESIDENT_GRAPHICS_COUNT: AtomicUsize = AtomicUsize::new(0);
+static EVICTED_GRAPHICS: AtomicU64 = AtomicU64::new(0);
+static REHYDRATED_GRAPHICS: AtomicU64 = AtomicU64::new(0);
+
+fn register_resident_graphics(p: &Arc<Pending>) {
+    if !p.made.in_resident_list.swap(true, Ordering::AcqRel) {
+        let mut list = RESIDENT_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner());
+        list.push(Arc::clone(p));
+        RESIDENT_GRAPHICS_COUNT.store(list.len(), Ordering::Release);
+    }
+}
+
+/// Periodic conservative fence-gated frame-LRU sweep called once per title frame
+/// from `crate::frame::wait`. Fast-exits with zero locks on 59/60 frames or whenever
+/// residency / VRAM utilization is within budget.
+pub(crate) fn sweep_lru(frame: u64) {
+    let policy = lru_policy();
+    if !policy.enabled
+        || keep_graphics_pipelines()
+        || HOLD.load(Ordering::Relaxed)
+        || !PHASES_DONE.load(Ordering::Relaxed)
+        || frame < policy.cold_frame_threshold
+        || !frame.is_multiple_of(LRU_SWEEP_INTERVAL_FRAMES)
+    {
+        return;
+    }
+    let live_count = RESIDENT_GRAPHICS_COUNT.load(Ordering::Acquire);
+    if live_count <= policy.high_water_mark {
+        return;
+    }
+    let vram_figures = if policy.vram_pressure_pct > 0 {
+        crate::cardmem::figures().map(|f| (f.used, f.budget))
+    } else {
+        None
+    };
+    let budget = policy.evict_budget(live_count, vram_figures);
+    if budget == 0 {
+        return;
+    }
+
+    let completed_fence = crate::host::finished();
+    let mut candidates: Vec<(u64, Arc<Pending>)> = {
+        let Ok(list) = RESIDENT_GRAPHICS.try_lock() else {
+            return;
+        };
+        let actual_budget = policy.evict_budget(list.len(), vram_figures);
+        if actual_budget == 0 {
+            return;
+        }
+        let mut cands: Vec<(u64, Arc<Pending>)> = list
+            .iter()
+            .filter_map(|p| {
+                p.made
+                    .is_eviction_candidate(frame, completed_fence, policy.cold_frame_threshold)
+                    .map(|last_frame| (last_frame, Arc::clone(p)))
+            })
+            .collect();
+        cands.sort_unstable_by_key(|(last_frame, _)| *last_frame);
+        cands.truncate(actual_budget);
+        cands
+    };
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    let mut evicted_hps: Vec<Arc<HostPipeline>> = Vec::with_capacity(candidates.len());
+    let mut evicted_ptrs: Vec<usize> = Vec::with_capacity(candidates.len());
+    for (_, p) in candidates.drain(..) {
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        if p.queue_state.load(Ordering::Relaxed) != MAKING {
+            continue;
+        }
+        if let Some(hp) = p.made.try_evict(frame, completed_fence, policy.cold_frame_threshold) {
+            p.queue_state.store(NOT_QUEUED, Ordering::Release);
+            p.warmed.store(true, Ordering::Relaxed);
+            p.world.store(false, Ordering::Relaxed);
+            evicted_ptrs.push(Arc::as_ptr(&p) as usize);
+            evicted_hps.push(hp);
+        }
+    }
+
+    if evicted_hps.is_empty() {
+        return;
+    }
+
+    let evicted_now = evicted_hps.len() as u64;
+    let remaining = {
+        let mut list = RESIDENT_GRAPHICS.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|p| {
+            let ptr = Arc::as_ptr(p) as usize;
+            if evicted_ptrs.contains(&ptr) {
+                p.made.in_resident_list.store(false, Ordering::Release);
+                false
+            } else {
+                true
+            }
+        });
+        let len = list.len();
+        RESIDENT_GRAPHICS_COUNT.store(len, Ordering::Release);
+        len
+    };
+    let evicted_total = EVICTED_GRAPHICS.fetch_add(evicted_now, Ordering::Relaxed) + evicted_now;
+    crate::host::retire_release(0, evicted_hps);
+
+    static LAST_LOG: Mutex<Option<Instant>> = Mutex::new(None);
+    let should_log = {
+        let mut last = LAST_LOG.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|t| t.elapsed() >= LRU_LOG_COOLDOWN) {
+            *last = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    };
+    if should_log {
+        tracing::info!(
+            frame,
+            evicted_now,
+            evicted_total,
+            rehydrated_total = REHYDRATED_GRAPHICS.load(Ordering::Relaxed),
+            resident_graphics_live = remaining,
+            "pipelines: conservative frame-LRU evicted cold blob-backed graphics PSOs"
+        );
+    }
+}
+
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
@@ -752,8 +1126,9 @@ pub(crate) fn waiting() -> u64 {
 
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
-pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
+pub(crate) fn ready(p: &Arc<Pending>) -> Option<Arc<HostPipeline>> {
     let frame = crate::frame::current();
+    p.made.touch(frame, crate::host::started());
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
     {
@@ -766,7 +1141,10 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             super::created::note_drawn(&p.key);
         }
     }
-    if p.made.get().is_none() {
+    if let Some(hp) = p.made.get_resident() {
+        return Some(hp);
+    }
+    if !p.made.is_resolved() {
         start(p, REQUESTED);
         match budgeted_wait(
             p.lasting(),
@@ -786,7 +1164,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 // so a background worker finishes it within the grace window.
                 bump(p);
                 wait_budgeted(p, frame, budget);
-                if p.made.get().is_none()
+                if !p.made.is_resolved()
                     && p.last_drop_frame.swap(frame, Ordering::Relaxed) != frame
                 {
                     p.dropped_frames.fetch_add(1, Ordering::Relaxed);
@@ -797,14 +1175,14 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     wait_for(p, frame);
                 } else {
                     wait(p, frame);
-                    if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+                    if !p.made.is_resolved() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
                         wait_lasting(p, frame);
                     }
                 }
             }
         }
     }
-    p.made.get()?.as_ref()
+    p.made.get_resident()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1023,7 +1401,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
-        while p.made.get().is_none() {
+        while !p.made.is_resolved() {
             held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
             if started.elapsed() >= said {
                 said *= 2;
@@ -1278,7 +1656,7 @@ fn claim(p: &Pending) -> bool {
 ///
 /// Its creation is counted towards the in-play split
 /// ([`super::blobs::in_play`]).
-fn make_here(p: &Pending) {
+fn make_here(p: &Arc<Pending>) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
     super::blobs::in_play(|| p.make());
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
@@ -1361,7 +1739,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
             *banked = (*banked + (left - waited)).min(LASTING_BANK);
         }
     }
-    let kept = p.made.get().is_some();
+    let kept = p.made.is_resolved();
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         tracing::debug!(
@@ -1394,7 +1772,7 @@ fn until_made(p: &Pending, left: Duration) {
     loop {
         boost_maker(p);
         let held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if p.made.get().is_some() {
+        if p.made.is_resolved() {
             break;
         }
         let rest = left.saturating_sub(started.elapsed());
@@ -1483,7 +1861,7 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
         && g.takes_quad_mask()
     {
         let q = shared(Pending::quad_of(&p));
-        if q.made.get().is_none() {
+        if !q.made.is_resolved() {
             queue(&q);
             QUAD_AT_CREATION.fetch_add(1, Ordering::Relaxed);
         }
@@ -1965,7 +2343,7 @@ fn run_with_frame_budget(
     crate::copystat::add(crate::copystat::C::PipelineWaitUs, whole.as_micros() as u64);
 }
 
-fn wait(p: &Pending, frame: u64) {
+fn wait(p: &Arc<Pending>, frame: u64) {
     let _zone = larp_tracy::zone!("pipeline: wait in the frame's budget");
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
@@ -2695,7 +3073,7 @@ fn boost_on_pop(lock: &Mutex<()>, mark: &AtomicU8, p: &Pending, raise: impl FnOn
 /// Its maker is looked at again under the lock, so a worker that finished
 /// `p` or gave it up to another meanwhile is left as it is.
 fn boost_maker_in(p: &Pending, locks: &[Mutex<()>], marks: &[AtomicU8], raise: impl FnOnce(usize) -> bool) -> bool {
-    let target = || boost_target(p.maker.load(Ordering::SeqCst), p.made.get().is_some());
+    let target = || boost_target(p.maker.load(Ordering::SeqCst), p.made.is_resolved());
     let Some(i) = target() else { return false };
     let (Some(lock), Some(mark)) = (locks.get(i), marks.get(i)) else { return false };
     raise_marked(lock, mark, || target() == Some(i), || raise(i))
@@ -3614,7 +3992,7 @@ mod tests {
                     let _making = Making::new(&p.maker, worker_id(2));
                     p.maker.store(worker_id(3), Ordering::Release);
                 } else {
-                    let _ = p.made.set(None);
+                    p.made.set_refused();
                     drop(Making::new(&p.maker, worker_id(2)));
                 }
                 drop(held);
@@ -3631,7 +4009,7 @@ mod tests {
         // Made before the first look: nothing to raise.
         let p = pending("pixel", "made");
         p.maker.store(worker_id(1), Ordering::Release);
-        let _ = p.made.set(None);
+        p.made.set_refused();
         assert!(!boost_maker_in(&p, &locks, &marks, |_| panic!("made already")));
         // Past the slots: never raised.
         let past = pending("pixel", "past the slots");

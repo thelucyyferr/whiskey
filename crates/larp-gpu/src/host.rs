@@ -1584,7 +1584,7 @@ mod copy_runs_tests {
         if copies.len() == 1 {
             return vec![vec![0]];
         }
-        let mut later: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
+        let mut later: FastMap<usize, Spans> = FastMap::default();
         let mut kept = vec![false; copies.len()];
         let mut scratch = Vec::new();
         for (i, &(to, at, len)) in copies.iter().enumerate().rev() {
@@ -1595,7 +1595,7 @@ mod copy_runs_tests {
             }
         }
         let mut runs: Vec<Vec<usize>> = Vec::new();
-        let mut run: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
+        let mut run: FastMap<usize, Spans> = FastMap::default();
         for (i, &(to, at, len)) in copies.iter().enumerate().filter(|(i, _)| kept[*i]) {
             if runs.is_empty() || run.get(&to).is_some_and(|s| s.meets(at, at + len)) {
                 runs.push(Vec::new());
@@ -6556,7 +6556,7 @@ fn landable(line: &[Option<(usize, u64)>], completed: [u64; 2]) -> usize {
 /// 64 KiB piece; the compare hashes the whole piece for each and stores
 /// the hash, so the second of them may find it stored already and not
 /// flag it.
-fn flagged_pieces(flags: &[(usize, u32, bool)]) -> std::collections::HashSet<(usize, u32)> {
+fn flagged_pieces(flags: &[(usize, u32, bool)]) -> FastSet<(usize, u32)> {
     flags.iter().filter(|f| f.2).map(|f| (f.0, f.1)).collect()
 }
 
@@ -11497,7 +11497,7 @@ impl Host {
                     }
                 }
                 let fetched = flagged_pieces(&flags);
-                let mut seen = std::collections::HashSet::new();
+                let mut seen: FastSet<(usize, usize, usize)> = FastSet::default();
                 for r in &plan.ranges {
                     let copy = Arc::as_ptr(&r.shadow) as usize;
                     for p in 0..r.span.pieces {

@@ -369,6 +369,11 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     if unsafe { emulate_amd_only(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
+    // Recover from two checked story-mission null-object faults (`LARP_SCRIPT_GUARD=0` disables).
+    // SAFETY: the system passed valid non-null exception and context records above.
+    if unsafe { crate::script_guard::recover(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) } {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         // SAFETY: as above.

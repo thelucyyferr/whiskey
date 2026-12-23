@@ -36,8 +36,7 @@ pub(crate) enum Face {
 impl Face {
     fn win_name(self) -> &'static str {
         match self {
-            Face::Sans => "Segoe UI",
-            Face::Mono => "Consolas",
+            Face::Sans | Face::Mono => "Bahnschrift",
         }
     }
 }
@@ -250,6 +249,56 @@ impl Canvas {
             for px in x0..x1 {
                 let cx = ((px as f32 + 1.0).min(rx) - (px as f32).max(lx)).clamp(0.0, 1.0);
                 self.put(px, py, color, alpha * cx * cy);
+            }
+        }
+    }
+
+    /// 3x3 supersampled anti-aliased polygon fill (even-odd rule) for crisp vector emblems.
+    fn fill_poly(&mut self, pts: &[(f32, f32)], color: [u8; 3], alpha: f32) {
+        if pts.len() < 3 || alpha <= 0.001 {
+            return;
+        }
+        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for &(px, py) in pts {
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        let x0 = (min_x.floor() as i32 - 1).max(0);
+        let y0 = (min_y.floor() as i32 - 1).max(0);
+        let x1 = (max_x.ceil() as i32 + 1).min(self.w as i32);
+        let y1 = (max_y.ceil() as i32 + 1).min(self.h as i32);
+        const OFF: [f32; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
+        let n = pts.len();
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let mut hits = 0u32;
+                for &oy in &OFF {
+                    let sy = py as f32 + oy;
+                    for &ox in &OFF {
+                        let sx = px as f32 + ox;
+                        let mut inside = false;
+                        let mut j = n - 1;
+                        for i in 0..n {
+                            let (xi, yi) = pts[i];
+                            let (xj, yj) = pts[j];
+                            if ((yi > sy) != (yj > sy))
+                                && (sx < (xj - xi) * (sy - yi) / (yj - yi) + xi)
+                            {
+                                inside = !inside;
+                            }
+                            j = i;
+                        }
+                        if inside {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    self.put(px, py, color, alpha * (hits as f32 / 9.0));
+                }
             }
         }
     }
@@ -677,6 +726,29 @@ fn draw_sf90_rule(c: &mut Canvas, x0: f32, x1: f32, y: f32, k: f32) {
     c.fill_rect(x0, y, (x1 - x0).max(0.0), (1.0 * k).max(1.0), [255, 255, 255], 0.10);
 }
 
+/// Bold angular GT Twin-Blade `W` vector emblem (viewBox `28x20`).
+fn draw_gt_twin_blade_w(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: [u8; 3], alpha: f32) {
+    const POLY: [(f32, f32); 13] = [
+        (1.5, 2.0),
+        (6.5, 2.0),
+        (10.2, 13.5),
+        (13.5, 3.5),
+        (16.5, 3.5),
+        (19.8, 13.5),
+        (23.5, 2.0),
+        (27.0, 2.0),
+        (21.5, 18.5),
+        (17.3, 18.5),
+        (14.9, 10.6),
+        (12.5, 18.5),
+        (8.3, 18.5),
+    ];
+    let sx = w / 28.0;
+    let sy = h / 20.0;
+    let pts: [(f32, f32); 13] = std::array::from_fn(|i| (x + POLY[i].0 * sx, y + POLY[i].1 * sy));
+    c.fill_poly(&pts, color, alpha);
+}
+
 /// **Frame Trace B — SF90 Skewed Speed-Bars (`-12°`)** with dashed mid-line.
 #[allow(clippy::too_many_arguments)]
 fn draw_sf90_skew_trace(
@@ -818,7 +890,8 @@ pub(crate) fn render_pipeline_banner(p: &PipelineProgress, scale: f32) -> Pictur
     let ir = c.w as f32 - 14.0 * k;
     let ty = 11.0 * k;
 
-    let ww = c.text(ix, ty, 11.0 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
+    let ww = 18.0 * k;
+    draw_gt_twin_blade_w(&mut c, ix, ty + 0.5 * k, ww, 13.0 * k, t.accent, 1.0);
     c.text(ix + ww + 7.0 * k, ty, 10.5 * k, 700, Face::Mono, FG_PRIMARY, 1.0, Align::Left, "COMPILING PIPELINES");
     let count = format!("{} / {}", format_commas(p.made), format_commas(p.of));
     c.text(ir, ty, 10.5 * k, 700, Face::Mono, t.accent2, 1.0, Align::Right, &count);
@@ -842,7 +915,7 @@ pub(crate) fn perf_base_size(d: &PerfData) -> (u32, u32) {
     }
     let w = 420u32;
     let mut h = 22u32; // outer top + bottom padding
-    h += 22; // Header: W WHISKEY // v0.7.6 + slanted FG badge
+    h += 22; // Header: GT Twin-Blade W + WHISKEY pill // v0.7.7 + slanted FG badge
     h += 8 + 64; // 3 slanted SF90 hero cells (FPS+REAL | FRAMETIME | VRAM)
     h += 8 + 78; // Frame Trace B (Skewed Speed-Bars) + 1% / 0.1% / FG MULT
     if d.limiter.as_ref().is_some_and(|l| l.1.is_some()) {
@@ -870,7 +943,7 @@ fn whiskey_version() -> &'static str {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.6").to_owned());
+            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.7").to_owned());
         let trimmed = raw.trim_start_matches(['v', 'V']);
         format!("v{trimmed}")
     })
@@ -902,9 +975,10 @@ fn render_perf_compact(d: &PerfData, scale: f32) -> Picture {
     let top_y = 11.0 * k;
     let mut x = pad;
 
-    // Monogram "W"
-    let w_w = c.text(x, top_y + 3.0 * k, 11.5 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
-    x += w_w + 8.0 * k;
+    // GT Twin-Blade "W" emblem
+    let w_w = 19.0 * k;
+    draw_gt_twin_blade_w(&mut c, x, top_y + 2.5 * k, w_w, 13.5 * k, t.accent, 1.0);
+    x += w_w + 7.5 * k;
 
     // Crisp Shown FPS + optional "(REAL)" in parentheses when FG is active
     let hero_fps = d.fg_fps.or(d.fps);
@@ -997,10 +1071,19 @@ fn render_perf_full(d: &PerfData, scale: f32) -> Picture {
     let inner_w = c.w as f32 - pad * 2.0;
     let mut y = pad;
 
-    // ===== HEADER: W WHISKEY // v0.7.6 + Slanted FG Badge =====
-    let w_w = c.text(pad, y + 1.0 * k, 11.5 * k, 700, Face::Mono, t.accent, 1.0, Align::Left, "W");
-    let hdr_txt = format!("WHISKEY // {}", whiskey_version());
-    c.text(pad + w_w + 7.0 * k, y + 1.5 * k, 10.0 * k, 700, Face::Mono, FG_SOFT, 0.90, Align::Left, &hdr_txt);
+    // ===== HEADER: GT Twin-Blade W + WHISKEY Ember Pill + // v0.7.7 + Slanted FG Badge =====
+    let w_w = 19.5 * k;
+    draw_gt_twin_blade_w(&mut c, pad, y + 1.5 * k, w_w, 14.0 * k, t.accent, 1.0);
+    let brand_x = pad + w_w + 6.5 * k;
+    let brand_txt = "WHISKEY";
+    let (brand_tw, _) = c.measure_text(9.6 * k, 700, Face::Sans, brand_txt);
+    let brand_pw = brand_tw + 14.0 * k;
+    let brand_ph = 17.5 * k;
+    c.fill_rrect(brand_x, y, brand_pw, brand_ph, 4.5 * k, t.accent, 0.22);
+    c.stroke_rrect(brand_x + 0.5, y + 0.5, brand_pw - 1.0, brand_ph - 1.0, 4.5 * k, (1.0 * k).max(1.0), t.accent, 0.48);
+    c.text(brand_x + brand_pw * 0.5, y + 2.5 * k, 9.6 * k, 700, Face::Sans, t.accent2, 1.0, Align::Center, brand_txt);
+    let ver_txt = format!("// {}", whiskey_version());
+    c.text(brand_x + brand_pw + 6.5 * k, y + 2.5 * k, 9.6 * k, 600, Face::Sans, FG_MUTED, 0.90, Align::Left, &ver_txt);
     let badge = fg_badge_label(d);
     let is_fg = d.fg_fps.is_some();
     let (badge_w, _) = c.measure_text(9.2 * k, 700, Face::Mono, &badge);

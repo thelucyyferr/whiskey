@@ -682,6 +682,14 @@ fn reap_expired_pc_locked(pool: &mut Pool, now: Instant, force_immediate: bool, 
 const EMPTY_TRIM_COOLDOWN_MS: u64 = 2_000;
 static LAST_EMPTY_TRIM_MS: AtomicU64 = AtomicU64::new(0);
 
+/// Forces an immediate `trim_idle()` pass bypassing the 2 s empty cooldown
+/// (used once right before Streamline DLSS-G allocates its internal buffers on
+/// 6 GB GPUs so empty loading heaps return to WDDM first).
+pub(crate) fn trim_idle_now() {
+    LAST_EMPTY_TRIM_MS.store(0, Ordering::Relaxed);
+    trim_idle();
+}
+
 /// Reclaims extra empty PC (`Upload`, `ReadBack`, `Shared`) heaps whose 60 s
 /// [`PC_EMPTY_HOLD`] grace period has expired (or immediately for `Upload` under
 /// >75% VRAM budget pressure). Called once per second from `host::sweep()`.

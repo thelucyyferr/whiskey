@@ -259,6 +259,9 @@ fn kind_of(vtable: usize) -> Kind {
 struct Piece {
     /// Which making this is (a copy queued for an older one is dropped).
     id: u64,
+    /// A compute alias may name this piece only after its first upload
+    /// is queued. The object index is needed earlier for retirement.
+    ready: bool,
     /// The slot of its buffer, its offset there and its bytes (on 256).
     slot: u32,
     offset: u64,
@@ -283,6 +286,13 @@ struct Piece {
 }
 
 impl Piece {
+    fn queued(&mut self, refill: Option<u64>) {
+        // A refill can start at zero while the first upload is still in flight.
+        if refill.is_none() {
+            self.ready = true;
+        }
+    }
+
     fn meets(&self, a: usize, b: usize) -> bool {
         self.system < b && a < self.system + self.used.max(1)
     }
@@ -862,6 +872,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             address,
             Piece {
                 id,
+                ready: len == 0,
                 slot,
                 offset,
                 len: plen,
@@ -885,13 +896,23 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     if !settled_drop.is_empty() {
         crate::host::reap_now(0, settled_drop);
     }
+    let uploaded = go_up(address, id, system, len, None);
+    #[cfg(feature = "diagnostics")]
+    add(MADE_US, began.elapsed().as_micros() as u64);
+    if !uploaded {
+        add(REFUSED, 1);
+        let mut g = state();
+        if let Some(s) = g.as_mut()
+            && s.pieces.get(&address).is_some_and(|p| p.id == id)
+        {
+            s.release(address);
+        }
+        return None;
+    }
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
-    go_up(address, id, system, len, 0);
     add(MADE_BYTES, len as u64);
-    #[cfg(feature = "diagnostics")]
-    add(MADE_US, began.elapsed().as_micros() as u64);
     Some(address)
 }
 
@@ -1011,12 +1032,12 @@ pub fn ended(object: usize, system: usize) {
     }
 }
 
-/// `len` bytes of the system copy at `system` go up to `at` bytes into the
-/// piece `id` at `address`, queued for the next submission; dropped if the
-/// piece is gone by then.
-fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
+/// Send `len` bytes at `system` to piece `id` at `address`. Only a refill
+/// has an offset (possibly zero). Returns false when nothing was queued for
+/// a nonempty range so `make()` can reject the piece cleanly.
+fn go_up(address: u64, id: u64, system: usize, len: usize, refill: Option<u64>) -> bool {
     if len == 0 {
-        return;
+        return true;
     }
     wait_for_room(len as u64);
     let upload = upload(len as u64);
@@ -1024,7 +1045,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
         add(NO_UPLOAD, 1);
         said_once(&SAID_UPLOAD, "pieces: no upload memory; a piece's bytes did not go up (said once; counted)");
         release_room(len as u64);
-        return;
+        return false;
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
@@ -1033,21 +1054,26 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     }
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
-    let Some(to) = s.pieces.get(&address).filter(|p| p.id == id).and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
-    else {
+    let Some(piece) = s.pieces.get_mut(&address).filter(|p| p.id == id) else {
         s.bytes = s.bytes.saturating_sub(len as u64);
-        return;
+        return false;
     };
-    let (to, offset_in) = to;
+    let Some(to) = s.buffers.get(&piece.slot).map(|b| b.resource.clone()) else {
+        s.bytes = s.bytes.saturating_sub(len as u64);
+        return false;
+    };
+    let offset_in = piece.offset;
+    piece.queued(refill);
     s.copies.push(crate::host::CopyUp {
         class: crate::host::CopyClass::Pieces,
         to,
         from: buffer,
         offset,
-        at: offset_in + at,
+        at: offset_in + refill.unwrap_or(0),
         len: len as u64,
     });
     HAS_COPIES.store(true, Ordering::Release);
+    true
 }
 
 /// Waits, if upload bytes over the bound wait for a submission, until one
@@ -1132,7 +1158,7 @@ pub(crate) fn filled(system: usize, len: usize) {
         add(FILLS_NO_PIECE, 1);
     }
     for (address, id, from, n, at) in found {
-        go_up(address, id, from, n, at);
+        go_up(address, id, from, n, Some(at));
         add(FILLS, 1);
         add(FILL_BYTES, n as u64);
     }
@@ -1351,7 +1377,11 @@ pub fn alias_source(object: usize, size: u64) -> Option<u64> {
         add(ALIAS_NO_PIECE, 1);
         return None;
     };
-    if s.at(address).is_some_and(|(a, p)| address - a + size > p.len) {
+    let Some(piece) = s.pieces.get(&address).filter(|p| p.ready) else {
+        add(ALIAS_NO_PIECE, 1);
+        return None;
+    };
+    if size > piece.len {
         add(ALIAS_PAST_END, 1);
     }
     Some(address)

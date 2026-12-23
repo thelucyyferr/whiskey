@@ -50,10 +50,11 @@ const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 94] = [
+const RUNTIME_ONLY: [&str; 96] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
+    "LARP_PSO_LRU",
     "LARP_KEEP_WORLD_LOAD",
     "LARP_QUAD_PREWARM",
     "LARP_QUAD_VARIANT_WAIT",
@@ -108,6 +109,7 @@ const RUNTIME_ONLY: [&str; 94] = [
     "LARP_XESS_PATH",
     "LARP_XESS_FG",
     "LARP_XESS_JITTER",
+    "LARP_SCRIPT_GUARD",
     "LARP_SHARPENING",
     "LARP_DISPLAY_MODE",
     "LARP_BORDERLESS_EXACT",
@@ -151,7 +153,7 @@ const RUNTIME_ONLY: [&str; 94] = [
     "LARP_TRACE_FOV",
 ];
 /// Nor do those with these prefixes.
-const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
+const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_PSO_LRU_"];
 /// Nor do these folders and files, which say where larp keeps or finds
 /// things outside the title's pipelines: its data, the blobs' folder (which
 /// is in the identity as the folder itself), captures, the input script,

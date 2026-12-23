@@ -1039,6 +1039,10 @@ fn with_rect_fallback<T>(
 }
 
 /// Logs a pipeline that gets no host pipeline, once per reason.
+// SAFETY: D3D12 PSO, root signature, and pre-cast IUnknown COM handles are free-threaded.
+unsafe impl Send for HostPipeline {}
+unsafe impl Sync for HostPipeline {}
+
 fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline> {
     static SEEN: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());

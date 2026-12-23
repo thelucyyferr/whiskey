@@ -1629,33 +1629,37 @@ pub(crate) fn let_go_idle() {
         // under the same lock, so none is handed out in between.
         let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
         if map.is_empty() {
-            return;
+            Vec::new()
+        } else {
+            let now = crate::host::now_ms();
+            let idle_ms = crate::host::shadow_idle_ms(
+                crate::host::available_physical_ram(),
+                crate::cutscene::prestream_active() || crate::cutscene::recent_shot_cut(now),
+                crate::cutscene::recent_camera_cut(now),
+            );
+            // With the card's memory at its target, a window whose copy is in
+            // it goes after the shortest wait, whatever the PC's memory says.
+            let vram_tight = crate::cardmem::figures().is_some_and(|f| f.used + f.reserve() >= f.target());
+            let vram_idle_ms = if vram_tight { idle_ms.min(2_000) } else { idle_ms };
+            let idle: Vec<(u64, u64)> = map
+                .iter()
+                .filter(|(_, s)| {
+                    // A window of memory the GPU owns holds its bytes alone:
+                    // kept.
+                    let limit_ms = if s.mapped || s.card.is_some() { vram_idle_ms } else { idle_ms };
+                    !s.owned
+                        && Arc::strong_count(s) == 1
+                        && crate::host::long_ago(s.used.load(Ordering::Relaxed), limit_ms, IDLE_FRAMES)
+                        && crate::host::references(&s.buffer) == 1
+                })
+                .map(|(key, _)| *key)
+                .collect();
+            idle.into_iter().filter_map(|key| map.remove(&key)).collect()
         }
-        let now = crate::host::now_ms();
-        let idle_ms = crate::host::shadow_idle_ms(
-            crate::host::available_physical_ram(),
-            crate::cutscene::prestream_active() || crate::cutscene::recent_shot_cut(now),
-            crate::cutscene::recent_camera_cut(now),
-        );
-        // With the card's memory at its target, a window whose copy is in
-        // it goes after the shortest wait, whatever the PC's memory says.
-        let vram_tight = crate::cardmem::figures().is_some_and(|f| f.used + f.reserve() >= f.target());
-        let vram_idle_ms = if vram_tight { idle_ms.min(2_000) } else { idle_ms };
-        let idle: Vec<(u64, u64)> = map
-            .iter()
-            .filter(|(_, s)| {
-                // A window of memory the GPU owns holds its bytes alone:
-                // kept.
-                let limit_ms = if s.mapped || s.card.is_some() { vram_idle_ms } else { idle_ms };
-                !s.owned
-                    && Arc::strong_count(s) == 1
-                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), limit_ms, IDLE_FRAMES)
-                    && crate::host::references(&s.buffer) == 1
-            })
-            .map(|(key, _)| *key)
-            .collect();
-        idle.into_iter().filter_map(|key| map.remove(&key)).collect()
     };
+    // Registered buffers also add weak entries to CARDED; prune dead entries
+    // even when LOOSE is empty so stale shadow entries never accumulate.
+    CARDED.lock().unwrap_or_else(|e| e.into_inner()).retain(|w| w.strong_count() > 0);
     if !gone.is_empty() {
         let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());
         crate::host::trail(|| {
