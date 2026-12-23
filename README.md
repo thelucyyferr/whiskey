@@ -20,7 +20,7 @@
 
   <p>
     <a href="#screenshots">Screenshots</a> &middot;
-    <a href="#whats-new-in-v077">What's New</a> &middot;
+    <a href="#whats-new-in-v078">What's New</a> &middot;
     <a href="#pick-your-edition">Download</a> &middot;
     <a href="#setup--updating">Setup</a> &middot;
     <a href="#common-fixes">Fixes</a> &middot;
@@ -29,7 +29,7 @@
   </p>
 
   <br />
-  <img src="assets/screenshots/play-dashboard.png" alt="Whiskey v0.7.7 Dashboard" width="92%" />
+  <img src="assets/screenshots/play-dashboard.png" alt="Whiskey v0.7.8 Dashboard" width="92%" />
 </div>
 
 > **Bring your own files:** No copyrighted assets, title binaries, or proprietary upscaler SDKs (`dlss/`, `fsr/`, `streamline/`) ship in this repo or its releases.
@@ -42,10 +42,10 @@ Every release ships two clean root-level ZIPs (plus optional NSIS `.exe` install
 
 | Edition | Download Package | Built For |
 | :--- | :--- | :--- |
-| **NVIDIA Edition** | `Whiskey-v0.7.7-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR (Full Presets + Smart Auto), Intel XeSS SR/FG, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
-| **AMD Edition** | `Whiskey-v0.7.7-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4, Intel XeSS SR/FG (2x–4x), MVFG (up to 6x), AMD RT tuning |
+| **NVIDIA Edition** | `Whiskey-v0.7.8-NVIDIA-windows.zip` | RTX 20 / 30 / 40 / 50 — DLSS SR (Full Presets + Smart Auto), Intel XeSS SR/FG, Native NGX &amp; Streamline FG (2x–6x), Reflex 2 Frame Warp, opt-in DLSS 5 Neural Rendering |
+| **AMD Edition** | `Whiskey-v0.7.8-AMD-windows.zip` | Radeon RX 6000 / 7000 / 9000 — FSR 3/4, Intel XeSS SR/FG (2x–4x), MVFG (up to 6x), AMD RT tuning |
 
-> **Already on v0.7.0 – v0.7.6?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It opens the unified **Whiskey Updater &amp; Version Vault** popup — pull the latest release for your GPU or **1-click Rollback** to any previous GitHub version without touching your saves, config, shader cache, or SDK folders.
+> **Already on v0.7.0 – v0.7.7?** Open Whiskey and click **Check Update** in the bottom-left sidebar. It opens the unified **Whiskey Updater &amp; Version Vault** popup — pull the latest release for your GPU or **1-click Rollback** to any previous GitHub version without touching your saves, config, shader cache, or SDK folders.
 >
 > **Clean fresh-install defaults:** Every Whiskey Tuning toggle, Dynamic Weather / Rain Fix, Frame Generation, Reflex 2 Frame Warp, and DLSS 5 starts **OFF / Stock / Auto** on a fresh install so you decide what to turn on (or hit **Auto-Apply Recommended** for your hardware).
 
@@ -66,7 +66,7 @@ Every release ships two clean root-level ZIPs (plus optional NSIS `.exe` install
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/screenshots/whiskey-tuning.png" alt="Whiskey Tuning v0.7.7" />
+      <img src="assets/screenshots/whiskey-tuning.png" alt="Whiskey Tuning v0.7.8" />
       <br /><sub><b>Whiskey Tuning</b> &mdash; 6 GB VRAM Guard, VRS, Kept Mips, Show Changed &amp; clean Play split-menu</sub>
     </td>
     <td width="50%" align="center">
@@ -88,18 +88,16 @@ Every release ships two clean root-level ZIPs (plus optional NSIS `.exe` install
 
 ---
 
-## What's New in v0.7.7
+## What's New in v0.7.8
 
-A complete summary of what landed in `v0.7.7` (**0% shader cache rebuild** — keep your existing shader cache warm):
+A complete summary of what landed in `v0.7.8` (**0% shader cache rebuild** — keep your existing shader cache warm):
 
 | Area | What Changed |
 | :--- | :--- |
-| **Gate 2.2 Frame-LRU PSO Eviction** | Conservative fence-gated LRU eviction for cold graphics PSOs (`pipeline/make.rs`, `frame.rs`) — auto-enabled when the 6 GB VRAM Guard is active (`HIGH_WATER=2048`, `COLD_FRAMES=3600`, `MAX_EVICT=16`, `VRAM_PCT=90%`; override via `LARP_PSO_LRU=0/1`). Keeps `in_no_pool_mb` flat during long sessions and holds 6 GB VRAM under budget (`5,063 / 5,152 MB` median at `7,207 draws/frame`) with `0` dropped draws. |
-| **Pre-FG Idle GPU Heap Trim** | Immediately sweeps empty slabs, idle pieces, and empty GPU heaps (`heaps::trim_idle_now()`, bypassing the 2s cooldown) right before enabling Streamline DLSS-G (`slfg.rs`). Frees local VRAM before Optical Flow / FG buffers allocate, slashing Streamline `manageVRAM` overflow warnings by ~97%. |
-| **CPU Hot-Path `FastMap` / `FastSet`** | Replaced SipHash maps/sets across 6 per-frame GPU hot paths (`descriptor/host.rs` with capacity-reusing `drain()`, `host.rs`, `draw.rs`, `mips.rs`, `memory.rs`, `list.rs`) to trim CPU frame-prep overhead (`7.5–8.0 ms`). |
-| **Memory &amp; Upload Safety** | Pruned stale weak `CARDED` shadow references (`shadow.rs`), re-checked texture upload arena state (`texevents.rs`), and added piece upload failure rejection + `ready` guards (`pieces.rs`) to prevent long-session leaks and upload stalls. |
-| **Story Mission Crash Guards &amp; Input** | Added runtime crash guards for known story-mission script traps (`+0x3de5030`, `+0x4aad563` in `script_guard.rs` / `script_report.rs`) and throttled idle SDL GameInput polling to `16 ms` (`sdl.rs`). |
-| **SF90 F9 DIN Motorsport Redesign** | Switched F9 overlay typography to native Windows **DIN Motorsport (`Bahnschrift`)**, added the bold angular **GT Twin-Blade `W`** vector emblem across Compiling, Compact, and Detailed headers, and highlighted **`WHISKEY`** in an ember-amber rounded pill (`cask.rs`, `font.rs`). |
+| **Zero Collision / Vehicle Refusals (`pager.rs`)** | Keeps the title's native total streaming pool (`3,977 MB`) 100% intact under the 6 GB VRAM Guard instead of shrinking `g_mem_stream_pool_budget` to `3,328 MB`. Eliminates streaming pager refusal storms that caused pass-through fences (missing `.ybn` collision) and disappearing vehicles (`.yft`) during fast driving, while Category 0 distant textures still scale smoothly. |
+| **Faster High-Speed Streaming (`dstorage.rs`)** | Enabled `LARP_DSTORAGE_LAND_PROTECT=1` by default (elevates urgent/aged-barrier `.ybn`/`.ydr`/`.yft` decompression to `THREAD_PRIORITY_NORMAL`) and raised default decompression workers from `4` to `6` on `>=12`-thread CPUs. |
+| **No Low-Poly Pop-Out (`cardmem.rs`)** | Raised the 6 GB Guard Auto-LOD floor from `65%` to a single gentle `85%` step (triggered only above `budget + 128 MiB`) so buildings, fences, and cars stay solid at high speed. |
+| **Crisp Near-Band + Anti-Flicker Hysteresis (`cardmem.rs`)** | Protected near-camera Band 3 textures from early `-1 mip` cuts (now only triggers above `budget + 384 MiB`), and added `900`-frame calm hysteresis on mid-distance Band 2 to eliminate mid-distance mip-flicker flip-flops on 6 GB cards. |
 
 ---
 
@@ -134,7 +132,7 @@ A complete summary of what landed in `v0.7.7` (**0% shader cache rebuild** — k
 
 ## Setup &amp; Updating
 
-1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.7-NVIDIA-windows.zip` or `Whiskey-v0.7.7-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
+1. Download the ZIP matching your GPU from [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest) (`Whiskey-v0.7.8-NVIDIA-windows.zip` or `Whiskey-v0.7.8-AMD-windows.zip`) and check `SHA256SUMS.txt` if you like.
 2. Extract to an internal SSD folder (e.g. `D:\WHISKEY LAUNCHER`). Everything needed (`Whiskey.exe`, `larp.exe`, `D3D12\`, `SDL3.dll`, `shader-replace\`) is already at the root.
 3. Drop your own upscaler SDK folders (`dlss\`, `fsr\`, and optionally `streamline\`) next to `larp.exe`.
 4. Launch **`Whiskey.exe`**:
@@ -142,7 +140,7 @@ A complete summary of what landed in `v0.7.7` (**0% shader cache rebuild** — k
    - Clear any yellow warnings in the **System** tab (NVIDIA Shader Heap 1024 MiB, High-Perf GPU, SSD Pagefile).
    - Optionally tune **Whiskey Tuning** or click **Auto-Apply Recommended**, run **Prepare Shaders** on a fresh setup, then click **Play**.
 
-**Updating from v0.7.0 – v0.7.6:** Just open Whiskey Launcher and click **Check Update** at the bottom-left (or open **Version Vault** to rollback to any previous release in 1 click).
+**Updating from v0.7.0 – v0.7.7:** Just open Whiskey Launcher and click **Check Update** at the bottom-left (or open **Version Vault** to rollback to any previous release in 1 click).
 
 ---
 
@@ -186,12 +184,10 @@ Open **NVIDIA Control Panel &rarr; Manage 3D Settings**, set **Vertical sync** t
 
 - **Edisi NVIDIA &amp; AMD terpisah:** Unduh ZIP sesuai GPU yang dipakai. User `v0.7.0` / `v0.7.1` / `v0.7.2` bisa langsung klik **Check Update** di pojok kiri bawah launcher — update otomatis tanpa menghapus save, config, shader cache, atau folder SDK.
 - **Default bersih di v0.7.3:** Semua toggle **Whiskey Tuning**, Dynamic Weather / Rain Fix, Frame Generation, Reflex 2 Frame Warp, dan DLSS 5 mulai dalam kondisi **OFF / Stock / Auto** untuk instalasi baru. Bebas atur sendiri, atau klik **Auto-Apply Recommended** biar disesuaikan sama hardware.
-- **Baru di v0.7.7 (0% rebuild shader cache):**
-  - **Gate 2.2 Frame-LRU PSO Eviction:** Pembersihan otomatis PSO grafis yang lama tidak terpakai saat 6 GB VRAM Guard aktif (`HIGH_WATER=2048`, `COLD_FRAMES=3600`, override `LARP_PSO_LRU=0/1`). Menahan `in_no_pool_mb` tetap rata saat sesi panjang dan menjaga VRAM 6 GB di bawah budget (`5,063 / 5,152 MB` median di `7,207 draws/frame`) dengan `0` dropped draws.
-  - **Pre-FG Idle GPU Heap Trim:** Mengosongkan slab, piece, dan GPU heap idle tepat sebelum Streamline DLSS-G mengalokasikan buffer Optical Flow / FG, memangkas spam warning `manageVRAM` hingga ~97%.
-  - **Optimasi CPU Hot-Path + Keamanan Memori:** Konversi 6 hot-path GPU dari SipHash ke `FastMap`/`FastSet`, pruning weak-ref `CARDED` di `shadow.rs`, re-check upload arena di `texevents.rs`, dan `ready` guard di `pieces.rs`.
-  - **Story Mission Crash Guards + SDL Idle Polling:** Proteksi crash skrip misi cerita (`+0x3de5030`, `+0x4aad563`) dan throttling polling SDL GameInput saat idle ke `16 ms`.
-  - **Redesign Tipografi &amp; Header F9:** Font utama overlay F9 beralih ke **DIN Motorsport (`Bahnschrift` native Windows)**, emblem vektor **GT Twin-Blade `W`** baru di header Compiling/Compact/Detailed, serta highlight pill **`WHISKEY`** ember-amber.
+- **Baru di v0.7.8 (0% rebuild shader cache):**
+  - **Bebas Tembus Pagar &amp; Mobil Hilang (`pager.rs`):** Total pool streaming native (`3,977 MB`) tetap utuh di 6 GB Guard — tidak lagi dipangkas ke `3,328 MB` yang memicu ribuan refusal collision (`.ybn`) &amp; kendaraan (`.yft`), sementara `Category 0` tekstur jauh tetap ditipiskan otomatis.
+  - **Streaming Lebih Cepat Saat Ngebut (`dstorage.rs`):** `LARP_DSTORAGE_LAND_PROTECT=1` aktif default (`THREAD_PRIORITY_NORMAL` untuk chunk urgent/collision) + `6` worker dekompresi default untuk CPU `&ge;12` threads.
+  - **Anti Low-Poly &amp; Anti Mip-Flicker (`cardmem.rs`):** Floor Auto-LOD dinaikkan dari `65%` &rarr; `85%`, Band 3 (tekstur tepat di depan mobil) dilindungi sampai spill ekstrem (`> budget + 384 MiB`), dan ditambah hysteresis `900` frame pada Band 2 untuk menghentikan texture flicker jarak menengah.
 
 **Cara pasang singkat:**
 1. Unduh ZIP sesuai GPU dari [**Releases**](https://github.com/thelucyyferr/whiskey/releases/latest), ekstrak ke SSD internal (misal `D:\WHISKEY LAUNCHER`).

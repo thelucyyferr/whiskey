@@ -307,27 +307,19 @@ fn lower_budget() {
         );
         return;
     }
-    // Keep the native total pool intact at startup so loading & mandatory assets
-    // (animations, map, phone) never fail. For `< 7 GiB` cards running under the
-    // 6 GB VRAM guard (`LARP_STREAMLINE_VRAM_GUARD=1`) with auto budget, arm the
-    // elastic pool ceiling (`ELASTIC_BASE` = 3328 MiB safe floor, `ELASTIC_MOST` = `own`)
-    // in over-budget-only mode: it trims post-cutscene Geometry/RT/Streamed spikes
-    // ONLY when card VRAM actually exceeds WDDM budget (never on calm/loading), and
-    // expands immediately on any refusal while card VRAM is under budget.
+    // Keep the native total pool (`g_mem_stream_pool_budget`) 100% intact for
+    // `< 7 GiB` cards under the 6 GB VRAM guard: shrinking the total pool below
+    // `own` (`3977 MiB`) triggers thousands of pager refusals during fast driving
+    // (dropping `.ybn` collision bounds and `.yft` vehicles), while scaling only
+    // Category 0 (distant streamed textures) protects VRAM without refusals.
     if ASKED.load(Relaxed) == 0
         && physical != 0
         && physical < (7 << 30)
         && crate::cardmem::streamline_vram_guard()
     {
-        const ELASTIC_6GB_FLOOR: u64 = 3328 << 20;
-        let floor = ELASTIC_6GB_FLOOR.min(own) & !0xFFFF;
-        ELASTIC_BASE.store(floor, Relaxed);
-        ELASTIC_MOST.store(own, Relaxed);
-        ELASTIC_OVER_BUDGET_ONLY.store(true, Relaxed);
         tracing::info!(
-            floor_mb = floor >> 20,
-            ceiling_mb = own >> 20,
-            "streamed memory: 6 GB guard armed elastic pool ceiling (over-budget-only shrink, immediate expand under budget)"
+            pool_mb = own >> 20,
+            "streamed memory: 6 GB guard keeps native total pool intact (zero collision/vehicle refusals; Category 0 textures scaled)"
         );
     }
     // SAFETY: title init is paused in `open` before any hand-out.

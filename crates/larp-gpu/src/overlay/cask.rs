@@ -915,7 +915,7 @@ pub(crate) fn perf_base_size(d: &PerfData) -> (u32, u32) {
     }
     let w = 420u32;
     let mut h = 22u32; // outer top + bottom padding
-    h += 22; // Header: GT Twin-Blade W + WHISKEY pill // v0.7.7 + slanted FG badge
+    h += 22; // Header: GT Twin-Blade W + WHISKEY pill // v0.7.8 + slanted FG badge
     h += 8 + 64; // 3 slanted SF90 hero cells (FPS+REAL | FRAMETIME | VRAM)
     h += 8 + 78; // Frame Trace B (Skewed Speed-Bars) + 1% / 0.1% / FG MULT
     if d.limiter.as_ref().is_some_and(|l| l.1.is_some()) {
@@ -943,7 +943,7 @@ fn whiskey_version() -> &'static str {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.7").to_owned());
+            .unwrap_or_else(|| option_env!("WHISKEY_VERSION").unwrap_or("0.7.8").to_owned());
         let trimmed = raw.trim_start_matches(['v', 'V']);
         format!("v{trimmed}")
     })
@@ -1071,7 +1071,7 @@ fn render_perf_full(d: &PerfData, scale: f32) -> Picture {
     let inner_w = c.w as f32 - pad * 2.0;
     let mut y = pad;
 
-    // ===== HEADER: GT Twin-Blade W + WHISKEY Ember Pill + // v0.7.7 + Slanted FG Badge =====
+    // ===== HEADER: GT Twin-Blade W + WHISKEY Ember Pill + // v0.7.8 + Slanted FG Badge =====
     let w_w = 19.5 * k;
     draw_gt_twin_blade_w(&mut c, pad, y + 1.5 * k, w_w, 14.0 * k, t.accent, 1.0);
     let brand_x = pad + w_w + 6.5 * k;

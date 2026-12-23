@@ -452,7 +452,7 @@ impl Scheduling {
     fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
         Self {
             barrier_prio: storage_default_on(get("LARP_DSTORAGE_BARRIER_PRIO").as_deref()),
-            land_protect: storage_default_off(get("LARP_DSTORAGE_LAND_PROTECT").as_deref()),
+            land_protect: storage_default_on(get("LARP_DSTORAGE_LAND_PROTECT").as_deref()),
             title_prio: storage_default_on(get("LARP_DSTORAGE_TITLE_PRIO").as_deref()),
         }
     }
@@ -698,7 +698,11 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
 }
 
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
-    parallelism.max(1).min(memory_cap(ram_gib))
+    let cap = match ram_gib {
+        Some(gb) if gb <= 16 && parallelism >= 12 => 6,
+        _ => memory_cap(ram_gib),
+    };
+    parallelism.max(1).min(cap)
 }
 
 /// The scheduler, with its workers started on first use; `None` if not
@@ -2094,8 +2098,9 @@ mod queue_tests {
 
     #[test]
     fn dstorage_workers_are_capped_by_installed_memory() {
-        assert_eq!(dstorage_workers_for(Some(15), 16), 4);
-        assert_eq!(dstorage_workers_for(Some(16), 16), 4);
+        assert_eq!(dstorage_workers_for(Some(15), 16), 6);
+        assert_eq!(dstorage_workers_for(Some(16), 16), 6);
+        assert_eq!(dstorage_workers_for(Some(16), 8), 4);
         assert_eq!(dstorage_workers_for(Some(17), 16), 6);
         assert_eq!(dstorage_workers_for(Some(23), 16), 6);
         assert_eq!(dstorage_workers_for(Some(24), 16), 6);
@@ -2138,16 +2143,16 @@ mod queue_tests {
     fn barrier_priority_and_land_protection_default_on_with_opt_outs() {
         let def = Scheduling::from_env(|_| None);
         assert!(def.barrier_prio);
-        assert!(!def.land_protect);
+        assert!(def.land_protect);
         assert!(def.title_prio);
         let toggled = Scheduling::from_env(|k| match k {
             "LARP_DSTORAGE_BARRIER_PRIO" => Some("0".to_owned()),
-            "LARP_DSTORAGE_LAND_PROTECT" => Some("1".to_owned()),
+            "LARP_DSTORAGE_LAND_PROTECT" => Some("0".to_owned()),
             "LARP_DSTORAGE_TITLE_PRIO" => Some("0".to_owned()),
             _ => None,
         });
         assert!(!toggled.barrier_prio);
-        assert!(toggled.land_protect);
+        assert!(!toggled.land_protect);
         assert!(!toggled.title_prio);
     }
 
